@@ -43,7 +43,9 @@ Stages consume immutable artifact IDs and produce new artifacts; versions of cam
 
 ## GPU runtime contract
 
-`DeviceContext` owns SYCL device/context, queues, async error handler and capabilities. `Buffer<T>` move-only owns allocation via allocator; `BufferView<T>` borrows shape/offset; `submit` accepts explicit dependencies and returns event; buffer tracks last read/write uses so free only after all consumers complete. A `MemoryLease` limits per-stage allocation; scratch pool with event-tagged reuse; pinned staging ring. If shared queue uses oneDNN/Embree, prove correct interop context and lifetime. Keep host references alive across async copy. No unbounded allocations inside kernels; overflow flags propagate to scheduler and retry smaller batch.
+T002 implements [`DeviceContext` and `Buffer<T>`](../../src/gpu/runtime.h) for one worker and one in-order queue. `allocate<T>(count)` returns a move-only buffer. Pass every touched buffer to `submit`; its command group receives the corresponding typed pointers. `wait(event)` completes submitted work before reporting failure or cancellation, and `checkpoint()` checks for both between work units. A caller may request cancellation through its `std::stop_source`; in-flight kernels are allowed to finish. The first async failure stays recorded and prevents further allocations or submissions on that context.
+
+Later additions include borrowed `BufferView<T>` shapes and offsets, explicit cross-queue dependencies, per-stage `MemoryLease` limits, scratch reuse after events complete, and pinned staging. Prove context and lifetime compatibility before sharing a queue with oneDNN or Embree. Keep allocations out of kernels; propagate overflow flags to the scheduler so it can retry a smaller batch.
 
 ## Error taxonomy
 

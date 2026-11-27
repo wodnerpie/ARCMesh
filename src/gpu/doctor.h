@@ -1,5 +1,7 @@
 #pragma once
 
+#include "device_info.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -7,18 +9,6 @@
 #include <vector>
 
 namespace arcmesh {
-
-struct DeviceInfo {
-    std::string name;
-    std::string platform;
-    std::string backend;
-    std::string driver;
-    std::string pciAddress;
-    std::uint32_t vendorId;
-    std::optional<std::uint32_t> deviceId;
-    std::uint64_t globalMemoryBytes;
-    bool gpu;
-};
 
 struct KernelProbe {
     int expectedValue;
@@ -38,6 +28,7 @@ struct DoctorReport {
     std::vector<DeviceInfo> devices;
     std::optional<std::size_t> selectedDevice;
     std::optional<KernelProbe> probe;
+    std::optional<MemoryStats> memory;
     std::string error;
 };
 

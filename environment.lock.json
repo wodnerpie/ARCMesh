@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "verified_date": "2026-11-27",
-  "scope": "T001: native build and Level Zero scalar smoke check",
+  "scope": "T001–T002: native build, Level Zero scalar smoke check, and GPU runtime",
   "os": {
     "name": "Windows 11 Pro x64",
     "build": "26300.10075",
@@ -49,6 +49,9 @@
     "level_zero_device_usm_readback": 12345,
     "kernel_profiling": "passed",
     "opencl_only_rejected": true,
-    "ctest_passed_per_preset": 3
+    "dxgi_local_budget_matched_by_level_zero_luid": true,
+    "device_usm_lifetime_and_budget": "passed",
+    "cooperative_cancellation_and_injected_async_failure": "passed",
+    "ctest_passed_per_preset": 4
   }
 }

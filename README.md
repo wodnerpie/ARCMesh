@@ -18,7 +18,7 @@ build\windows-debug\arcmesh.exe doctor
 
 Use `windows-relwithdebinfo` in the preset commands and executable path for an optimized build with debug symbols. Tests labeled `gpu` need the target environment; use `ctest --preset windows-debug -LE gpu` to run only the CLI smoke test.
 
-Pass `doctor --json` to write a machine-readable report to stdout. See the [Windows toolchain guide](Docs/02_platform/windows_toolchain.md) for setup and diagnostics and [environment.lock.json](environment.lock.json) for the verified combination of toolchain, driver, and runtime.
+Pass `doctor --json` to write a machine-readable report to stdout, including the current WDDM memory budget and ARC Mesh allocation counters. See the [Windows toolchain guide](Docs/02_platform/windows_toolchain.md) for setup and diagnostics and [environment.lock.json](environment.lock.json) for the verified combination of toolchain, driver, and runtime.
 
 ## Project docs
 

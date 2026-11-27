@@ -27,6 +27,10 @@ Illustrative GiB allocations for heavy surface stage **if OS budget allows**; ca
 
 ## Allocation architecture
 
+The T002 runtime owns device USM through move-only `Buffer<T>` objects. One profiled, in-order SYCL queue tracks the last event for each buffer declared at submission. Moving over or destroying a buffer waits for those uses before releasing the allocation and its budget charge. The caller still owns the lifetime of host memory borrowed for asynchronous copies.
+
+The runtime matches the selected Arc adapter by its Level Zero LUID and samples DXGI local-memory budget and process usage before each allocation. Admission is limited by both the configured owned-byte cap and WDDM headroom after the safety margin. Headroom uses the larger of tracked bytes and DXGI usage to account for delayed WDDM updates without double-counting; driver allocation can still fail. Budget exhaustion, invalid sizes and driver allocation errors are distinct. `arcmesh doctor --json` reports both WDDM values and the runtime-owned peak.
+
 Use `malloc_device` for persistent hot GPU arrays, `malloc_host` or verified pinned memory for transfers, ordinary CPU RAM for cold caches, and `malloc_shared` selectively after measuring migration/page faults. A single allocator owns aligned arenas with typed handles and event-lifetime tracking. Use RAII and a memory lease; reject allocation before crossing budget. Libraries must expose scratch size or be profiled conservatively. Never free or reuse memory until all consumers complete.
 
 Use tile cache keys `(image_id, pyramid_level, tile, photometric_version)`, LRU weighted by reuse, async prefetch; evict inactive depth/feature chunks to SSD. Store depth and confidence in lossless or bounded-error encodings; keep FP32 geometry when depth precision matters. For huge scenes use submaps with overlapping anchors; schedule one heavy stage at a time.

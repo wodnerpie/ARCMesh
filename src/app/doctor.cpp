@@ -77,6 +77,19 @@ void writeJsonReport(std::ostream& out, const arcmesh::DoctorReport& report)
     } else {
         out << "null";
     }
+    out << ",\n  \"memory\": ";
+    if (report.memory) {
+        const auto& memory = *report.memory;
+        out << "{\"limit_bytes\": " << memory.limitBytes
+            << ", \"margin_bytes\": " << memory.marginBytes
+            << ", \"owned_bytes\": " << memory.ownedBytes
+            << ", \"peak_owned_bytes\": " << memory.peakOwnedBytes
+            << ", \"wddm_budget_bytes\": " << memory.wddmBudgetBytes
+            << ", \"wddm_usage_bytes\": " << memory.wddmUsageBytes
+            << ", \"available_bytes\": " << memory.availableBytes << '}';
+    } else {
+        out << "null";
+    }
     out << ",\n  \"error\": ";
     if (report.error.empty()) {
         out << "null";
@@ -102,6 +115,11 @@ void writeTextReport(std::ostream& out, const arcmesh::DoctorReport& report)
         out << "Device-to-host result: " << report.probe->actualValue
             << " (expected " << report.probe->expectedValue
             << "); kernel time: " << report.probe->kernelNanoseconds << " ns\n";
+    }
+    if (report.memory) {
+        out << "WDDM local budget: " << report.memory->wddmBudgetBytes
+            << " bytes; process usage: " << report.memory->wddmUsageBytes
+            << " bytes; ARC Mesh peak owned: " << report.memory->peakOwnedBytes << " bytes\n";
     }
     if (!report.error.empty()) {
         out << report.error << '\n';

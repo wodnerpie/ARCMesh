@@ -37,8 +37,12 @@ string(JSON memory GET "${report}" devices ${selected} global_memory_bytes)
 string(JSON expected GET "${report}" probe expected_value)
 string(JSON actual GET "${report}" probe actual_value)
 string(JSON duration GET "${report}" probe kernel_ns)
+string(JSON budget GET "${report}" memory wddm_budget_bytes)
+string(JSON owned GET "${report}" memory owned_bytes)
+string(JSON peak GET "${report}" memory peak_owned_bytes)
 if(NOT backend STREQUAL "level_zero" OR NOT vendor EQUAL 0x8086 OR
    NOT device EQUAL 0x56a0 OR address STREQUAL "" OR memory LESS 16106127360 OR
-   NOT expected EQUAL 12345 OR NOT actual EQUAL expected OR duration LESS_EQUAL 0)
-    message(FATAL_ERROR "Expected an A770 on Level Zero and a profiled device-to-host result.")
+   NOT expected EQUAL 12345 OR NOT actual EQUAL expected OR duration LESS_EQUAL 0 OR
+   budget LESS_EQUAL 0 OR NOT owned EQUAL 0 OR NOT peak EQUAL 4)
+    message(FATAL_ERROR "Expected a profiled A770 readback and a released, budgeted allocation.")
 endif()
