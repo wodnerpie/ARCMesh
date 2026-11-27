@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "verified_date": "2026-11-27",
-  "scope": "T001–T005 and T010–T012: native build, Level Zero execution, GPU runtime, kernel benchmarks, library conformance, bounded soak/restart, CPU image ingestion, camera/SE(3) math with GPU parity, and COLMAP text model import",
+  "scope": "T001–T005 and T010–T013: native build, Level Zero execution, GPU runtime, kernel benchmarks, library conformance, bounded soak/restart, CPU image ingestion, camera/SE(3) math with GPU parity, COLMAP text model import, and the CPU scalar plane sweep",
   "os": {
     "name": "Windows 11 Pro x64",
     "build": "26300.10075",
@@ -64,6 +64,14 @@
     "pixel_convention": "COLMAP corner (0.5,0.5) converted to ARC Mesh integer centers",
     "real_model": "COLMAP south-building, 128 images, 61514 points, 5 local JPEGs"
   },
+  "sweep_stack": {
+    "implementation": "src/geometry/sweep.{h,cpp}, float64 CPU, CTest arcmesh_sweep",
+    "depth_convention": "reference camera-z output, hypothesis planes uniform in inverse depth, inverseDepth = 1/depth",
+    "cost": "patch ZNCC on linear-light Rec.709 luminance, bilinear at integer pixel centers",
+    "invalid_rules": "border, flat patch (variance epsilon), support < minSupport",
+    "occlusion": "optional per-source camera-z depth map; sample rejected when mapped source depth < source z * (1 - occlusionMargin)",
+    "cli": "arcmesh sweep --model DIR --images DIR --reference ID --sources ID[,ID] [--planes N] [--patch N] [--min-support N] [--scale S] [--json]"
+  },
   "optional_probes": {
     "build_type": "RelWithDebInfo",
     "onednn": {
@@ -96,6 +104,9 @@
     "gpu_camera_projection_and_unprojection_parity": "passed on Arc A770",
     "colmap_text_import_and_reprojection_parity": "passed; south-building mean reprojection 0.5236 px, COLMAP error delta mean 0.0018 px",
     "colmap_baseline": "benchmarks/colmap/t012-south-building.json",
-    "ctest_passed_per_preset": 11
+    "cpu_plane_sweep_exact_geometry_occlusion_flat_conventions": "passed; two-view plane max depth error 0.0084 (< plane step 0.013), occlusion band 2390/3016 wrong without check and 3011/3016 recovered with third view",
+    "sweep_real_data": "south-building ref 128 sources 124,126 at scale 0.25: 390230/442368 valid, sparse-check depth error median 0.0064 mean 0.0921 p95 0.4665 mean relative 3.65%, 16.7 s",
+    "sweep_baseline": "benchmarks/sweep/t013-south-building.json",
+    "ctest_passed_per_preset": 12
   }
 }

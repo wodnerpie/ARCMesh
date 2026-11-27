@@ -6,6 +6,7 @@ int runGpuBench(bool json);
 int runGpuSoak(int count, wchar_t* const args[]);
 int runImage(int count, wchar_t* const args[]);
 int runColmap(int count, wchar_t* const args[]);
+int runSweep(int count, wchar_t* const args[]);
 
 int wmain(int argc, wchar_t* argv[])
 {
@@ -17,7 +18,10 @@ int wmain(int argc, wchar_t* argv[])
                      "       arcmesh soak --run DIRECTORY --steps N "
                      "[--checkpoint-every N] [--stop-after N] [--resume]\n"
                      "       arcmesh image --input PATH [--json]\n"
-                     "       arcmesh colmap --model DIRECTORY [--images DIRECTORY] [--json]\n";
+                     "       arcmesh colmap --model DIRECTORY [--images DIRECTORY] [--json]\n"
+                     "       arcmesh sweep --model DIRECTORY --images DIRECTORY --reference ID\n"
+                     "           --sources ID[,ID] [--planes N] [--patch N] [--min-support N]\n"
+                     "           [--scale S] [--depth-min D] [--depth-max D] [--json]\n";
         return 0;
     }
 
@@ -52,6 +56,9 @@ int wmain(int argc, wchar_t* argv[])
     }
     if (command == L"colmap") {
         return runColmap(argc - 2, argv + 2);
+    }
+    if (command == L"sweep") {
+        return runSweep(argc - 2, argv + 2);
     }
 
     std::cerr << "Invalid arguments. Run arcmesh --help for usage.\n";

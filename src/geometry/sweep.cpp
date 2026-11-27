@@ -1,0 +1,372 @@
+#include "geometry/sweep.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+namespace arcmesh {
+namespace {
+
+// Rec. 709 weights applied to linear-light RGB.
+constexpr double kLuminanceR = 0.2126;
+constexpr double kLuminanceG = 0.7152;
+constexpr double kLuminanceB = 0.0722;
+
+[[nodiscard]] double luminance(const float* rgb)
+{
+    return kLuminanceR * rgb[0] + kLuminanceG * rgb[1] + kLuminanceB * rgb[2];
+}
+
+// Bilinear sample at pixel-center coordinates; the inclusive valid domain is
+// [0, width-1] x [0, height-1].
+[[nodiscard]] bool sampleLuminance(const SweepImage& image, double u, double v, double& out)
+{
+    if (!std::isfinite(u) || !std::isfinite(v)) {
+        return false;
+    }
+    const double maxX = static_cast<double>(image.width - 1);
+    const double maxY = static_cast<double>(image.height - 1);
+    if (u < 0.0 || v < 0.0 || u > maxX || v > maxY) {
+        return false;
+    }
+    const auto x0 = static_cast<std::uint32_t>(std::floor(u));
+    const auto y0 = static_cast<std::uint32_t>(std::floor(v));
+    const auto x1 = std::min(x0 + 1, image.width - 1);
+    const auto y1 = std::min(y0 + 1, image.height - 1);
+    const double fx = u - static_cast<double>(x0);
+    const double fy = v - static_cast<double>(y0);
+    const float* p00 = image.pixels + (static_cast<std::size_t>(y0) * image.width + x0) * 3;
+    const float* p01 = image.pixels + (static_cast<std::size_t>(y0) * image.width + x1) * 3;
+    const float* p10 = image.pixels + (static_cast<std::size_t>(y1) * image.width + x0) * 3;
+    const float* p11 = image.pixels + (static_cast<std::size_t>(y1) * image.width + x1) * 3;
+    const double top = luminance(p00) * (1.0 - fx) + luminance(p01) * fx;
+    const double bottom = luminance(p10) * (1.0 - fx) + luminance(p11) * fx;
+    out = top * (1.0 - fy) + bottom * fy;
+    return true;
+}
+
+// Bilinear depth over the valid entries of an occlusion map; unknown when no
+// neighbor is valid.
+[[nodiscard]] double sampleOcclusionDepth(const SweepSourceView& source, double u, double v,
+                                          bool& known)
+{
+    known = false;
+    if (source.occlusionDepth == nullptr || !std::isfinite(u) || !std::isfinite(v)) {
+        return 0.0;
+    }
+    const double maxX = static_cast<double>(source.image.width - 1);
+    const double maxY = static_cast<double>(source.image.height - 1);
+    if (u < 0.0 || v < 0.0 || u > maxX || v > maxY) {
+        return 0.0;
+    }
+    const auto x0 = static_cast<std::uint32_t>(std::floor(u));
+    const auto y0 = static_cast<std::uint32_t>(std::floor(v));
+    const auto x1 = std::min(x0 + 1, source.image.width - 1);
+    const auto y1 = std::min(y0 + 1, source.image.height - 1);
+    const double fx = u - static_cast<double>(x0);
+    const double fy = v - static_cast<double>(y0);
+    const std::uint32_t corners[4][2] = {{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}};
+    const double weights[4] = {(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy),
+                               (1.0 - fx) * fy, fx * fy};
+    double sum = 0.0;
+    double weight = 0.0;
+    for (int corner = 0; corner < 4; ++corner) {
+        const auto& entry =
+            source.occlusionDepth[static_cast<std::size_t>(corners[corner][1]) *
+                                      source.image.width +
+                                  corners[corner][0]];
+        if (entry.valid && weights[corner] > 0.0) {
+            sum += weights[corner] * entry.depth;
+            weight += weights[corner];
+        }
+    }
+    if (weight <= 0.0) {
+        return 0.0;
+    }
+    known = true;
+    return sum / weight;
+}
+
+void checkImageMatchesCamera(const Camera& camera, const SweepImage& image,
+                             const char* what)
+{
+    if (image.pixels == nullptr) {
+        throw std::invalid_argument(std::string(what) + " image has no pixels.");
+    }
+    if (image.width != camera.width || image.height != camera.height) {
+        throw std::invalid_argument(std::string(what) +
+                                    " image dimensions must match its camera.");
+    }
+}
+
+void validateSweepInputs(const Camera& reference, const SweepImage& referenceImage,
+                         const std::vector<SweepSourceView>& sources,
+                         const SweepOptions& options)
+{
+    requireValidCamera(reference);
+    checkImageMatchesCamera(reference, referenceImage, "Reference");
+    if (sources.empty()) {
+        throw std::invalid_argument("At least one source view is required.");
+    }
+    for (const auto& source : sources) {
+        requireValidCamera(source.camera);
+        checkImageMatchesCamera(source.camera, source.image, "Source");
+    }
+    if (!std::isfinite(options.minDepth) || options.minDepth <= 0.0) {
+        throw std::invalid_argument("minDepth must be finite and positive.");
+    }
+    if (!std::isfinite(options.maxDepth) || options.maxDepth <= options.minDepth) {
+        throw std::invalid_argument("maxDepth must be finite and greater than minDepth.");
+    }
+    if (options.planeCount < 2) {
+        throw std::invalid_argument("planeCount must be at least 2.");
+    }
+    if (options.patchRadius < 1) {
+        throw std::invalid_argument("patchRadius must be at least 1.");
+    }
+    if (options.minSupport < 1) {
+        throw std::invalid_argument("minSupport must be at least 1.");
+    }
+    if (!std::isfinite(options.flatVarianceEpsilon) || options.flatVarianceEpsilon < 0.0) {
+        throw std::invalid_argument("flatVarianceEpsilon must be finite and non-negative.");
+    }
+    if (!std::isfinite(options.occlusionMargin) || options.occlusionMargin < 0.0 ||
+        options.occlusionMargin >= 1.0) {
+        throw std::invalid_argument("occlusionMargin must be finite and in [0, 1).");
+    }
+}
+
+} // namespace
+
+SweepResult sweepPlanes(const Camera& reference, const SweepImage& referenceImage,
+                        const std::vector<SweepSourceView>& sources,
+                        const SweepOptions& options)
+{
+    validateSweepInputs(reference, referenceImage, sources, options);
+
+    SweepResult result;
+    result.width = reference.width;
+    result.height = reference.height;
+    result.stats.pixelCount = static_cast<std::size_t>(reference.width) * reference.height;
+
+    // Hypothesis table: uniform in inverse depth over [1/maxDepth, 1/minDepth],
+    // stored so that camera-z depths ascend from minDepth to maxDepth.
+    const double rhoMin = 1.0 / options.maxDepth;
+    const double rhoMax = 1.0 / options.minDepth;
+    result.planeInverseDepths.resize(options.planeCount);
+    result.planeDepths.resize(options.planeCount);
+    for (std::uint32_t k = 0; k < options.planeCount; ++k) {
+        const double fraction =
+            static_cast<double>(k) / static_cast<double>(options.planeCount - 1);
+        const double rho = rhoMax - (rhoMax - rhoMin) * fraction;
+        result.planeInverseDepths[k] = rho;
+        result.planeDepths[k] = 1.0 / rho;
+        if (k > 0) {
+            result.stats.maxPlaneStep =
+                std::max(result.stats.maxPlaneStep, result.planeDepths[k] - result.planeDepths[k - 1]);
+        }
+    }
+
+    result.pixels.assign(result.stats.pixelCount, SweepPixel{});
+    const std::uint32_t radius = options.patchRadius;
+    const std::size_t patchSize = static_cast<std::size_t>(2 * radius + 1) * (2 * radius + 1);
+    std::vector<double> referencePatch(patchSize);
+    std::vector<double> sourcePatch(patchSize);
+
+    for (std::uint32_t y = 0; y < reference.height; ++y) {
+        for (std::uint32_t x = 0; x < reference.width; ++x) {
+            SweepPixel& pixel = result.pixels[static_cast<std::size_t>(y) * reference.width + x];
+            if (x < radius || x >= reference.width - radius || y < radius ||
+                y >= reference.height - radius) {
+                ++result.stats.borderCount;
+                continue;
+            }
+
+            double sum = 0.0;
+            for (std::int32_t dy = -static_cast<std::int32_t>(radius);
+                 dy <= static_cast<std::int32_t>(radius); ++dy) {
+                for (std::int32_t dx = -static_cast<std::int32_t>(radius);
+                     dx <= static_cast<std::int32_t>(radius); ++dx) {
+                    double value = 0.0;
+                    const bool ok = sampleLuminance(referenceImage,
+                                                    static_cast<double>(x) + dx,
+                                                    static_cast<double>(y) + dy, value);
+                    if (!ok) {
+                        throw std::logic_error("Interior reference patch left the image.");
+                    }
+                    const auto index =
+                        static_cast<std::size_t>(dy + static_cast<std::int32_t>(radius)) *
+                            (2 * radius + 1) +
+                        static_cast<std::size_t>(dx + static_cast<std::int32_t>(radius));
+                    referencePatch[index] = value;
+                    sum += value;
+                }
+            }
+            const double meanA = sum / static_cast<double>(patchSize);
+            double varA = 0.0;
+            for (const double value : referencePatch) {
+                const double delta = value - meanA;
+                varA += delta * delta;
+            }
+            varA /= static_cast<double>(patchSize);
+            if (varA < options.flatVarianceEpsilon) {
+                // Flat patch: reject rather than report a perfect match.
+                ++result.stats.flatCount;
+                continue;
+            }
+
+            double bestCost = std::numeric_limits<double>::infinity();
+            double secondCost = std::numeric_limits<double>::infinity();
+            std::uint32_t bestIndex = 0;
+            std::uint32_t bestSupport = 0;
+            for (std::uint32_t k = 0; k < options.planeCount; ++k) {
+                const auto unprojected = unproject(reference, static_cast<double>(x),
+                                                   static_cast<double>(y), result.planeDepths[k]);
+                if (!unprojected.valid) {
+                    continue;
+                }
+                double costSum = 0.0;
+                std::uint32_t support = 0;
+                for (const auto& source : sources) {
+                    const Vec3 cameraPoint = source.camera.worldToCamera.apply(unprojected.world);
+                    const auto projected = projectCamera(source.camera, cameraPoint);
+                    if (!projected.valid ||
+                        !inImage(source.camera, projected.u, projected.v)) {
+                        continue;
+                    }
+                    if (options.occlusionCheck && source.occlusionDepth != nullptr) {
+                        bool known = false;
+                        const double occlusionDepth =
+                            sampleOcclusionDepth(source, projected.u, projected.v, known);
+                        if (known &&
+                            occlusionDepth < cameraPoint.z * (1.0 - options.occlusionMargin)) {
+                            // The source sees a closer point along this ray:
+                            // the hypothesis is occluded there.
+                            continue;
+                        }
+                    }
+                    double sourceSum = 0.0;
+                    bool patchOk = true;
+                    for (std::int32_t dy = -static_cast<std::int32_t>(radius);
+                         dy <= static_cast<std::int32_t>(radius) && patchOk; ++dy) {
+                        for (std::int32_t dx = -static_cast<std::int32_t>(radius);
+                             dx <= static_cast<std::int32_t>(radius); ++dx) {
+                            double value = 0.0;
+                            if (!sampleLuminance(source.image, projected.u + dx,
+                                                 projected.v + dy, value)) {
+                                patchOk = false;
+                                break;
+                            }
+                            const auto index =
+                                static_cast<std::size_t>(dy + static_cast<std::int32_t>(radius)) *
+                                    (2 * radius + 1) +
+                                static_cast<std::size_t>(dx + static_cast<std::int32_t>(radius));
+                            sourcePatch[index] = value;
+                            sourceSum += value;
+                        }
+                    }
+                    if (!patchOk) {
+                        continue;
+                    }
+                    const double meanB = sourceSum / static_cast<double>(patchSize);
+                    double varB = 0.0;
+                    double cross = 0.0;
+                    for (std::size_t index = 0; index < patchSize; ++index) {
+                        const double deltaB = sourcePatch[index] - meanB;
+                        varB += deltaB * deltaB;
+                        cross += (referencePatch[index] - meanA) * deltaB;
+                    }
+                    varB /= static_cast<double>(patchSize);
+                    cross /= static_cast<double>(patchSize);
+                    if (varB < options.flatVarianceEpsilon) {
+                        // Flat source patch cannot confirm the hypothesis.
+                        continue;
+                    }
+                    const double ncc =
+                        std::clamp(cross / std::sqrt(varA * varB), -1.0, 1.0);
+                    costSum += 1.0 - ncc;
+                    ++support;
+                }
+                if (support == 0) {
+                    continue;
+                }
+                const double meanCost = costSum / static_cast<double>(support);
+                if (meanCost < bestCost) {
+                    secondCost = bestCost;
+                    bestCost = meanCost;
+                    bestIndex = k;
+                    bestSupport = support;
+                } else if (meanCost < secondCost) {
+                    secondCost = meanCost;
+                }
+            }
+
+            if (bestSupport == 0 || bestSupport < options.minSupport) {
+                ++result.stats.lowSupportCount;
+                continue;
+            }
+            pixel.valid = true;
+            pixel.planeIndex = bestIndex;
+            pixel.depth = result.planeDepths[bestIndex];
+            pixel.inverseDepth = result.planeInverseDepths[bestIndex];
+            pixel.cost = bestCost;
+            pixel.secondCost = std::isfinite(secondCost) ? secondCost : bestCost;
+            pixel.support = bestSupport;
+            ++result.stats.validCount;
+            result.stats.meanCost += bestCost;
+            result.stats.meanSupport += static_cast<double>(bestSupport);
+        }
+    }
+    if (result.stats.validCount > 0) {
+        result.stats.meanCost /= static_cast<double>(result.stats.validCount);
+        result.stats.meanSupport /= static_cast<double>(result.stats.validCount);
+    }
+    return result;
+}
+
+DepthRange depthRangeFromPoints(const Camera& camera, const std::vector<Vec3>& points,
+                                double lowQuantile, double highQuantile, double marginFraction)
+{
+    requireValidCamera(camera);
+    if (!std::isfinite(lowQuantile) || !std::isfinite(highQuantile) || lowQuantile < 0.0 ||
+        highQuantile > 1.0 || lowQuantile > highQuantile) {
+        throw std::invalid_argument("Quantiles must satisfy 0 <= low <= high <= 1.");
+    }
+    if (!std::isfinite(marginFraction) || marginFraction < 0.0) {
+        throw std::invalid_argument("marginFraction must be finite and non-negative.");
+    }
+    std::vector<double> depths;
+    depths.reserve(points.size());
+    for (const auto& point : points) {
+        if (!isFinite(point)) {
+            continue;
+        }
+        const auto projected = project(camera, point);
+        if (projected.valid && inImage(camera, projected.u, projected.v)) {
+            depths.push_back(projected.depth);
+        }
+    }
+    DepthRange range;
+    range.sampleCount = depths.size();
+    if (depths.empty()) {
+        return range;
+    }
+    std::sort(depths.begin(), depths.end());
+    const auto quantile = [&](double q) {
+        const double position = q * static_cast<double>(depths.size() - 1);
+        const auto lower = static_cast<std::size_t>(std::floor(position));
+        const double fraction = position - static_cast<double>(lower);
+        const auto upper = std::min(lower + 1, depths.size() - 1);
+        return depths[lower] * (1.0 - fraction) + depths[upper] * fraction;
+    };
+    const double low = quantile(lowQuantile);
+    const double high = quantile(highQuantile);
+    const double span = high - low;
+    range.minDepth = std::max(low - marginFraction * span, minimumCameraDepth);
+    range.maxDepth = high + marginFraction * span;
+    return range;
+}
+
+} // namespace arcmesh

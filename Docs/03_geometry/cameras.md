@@ -31,7 +31,7 @@ For geometry uncertainty, disparity in rectified stereo approximately `d=fB/Z`; 
 
 Randomized CPU tests use a fixed seed over 120 poses/models, including rotations near zero and π, then require project→unproject roundtrips within 1e-8. A similarity test scales world points and camera translation together and checks identical pixels with camera depth scaled by the same factor.
 
-Limits: no fisheye, rolling shutter, triangulation or bundle adjustment yet; `so3Log` near π is reconstructed to about 1e-7 in the current tests. T012 now imports COLMAP text models and verifies reprojection parity; T013 handles multi-view depth/triangulation.
+Limits: no fisheye, rolling shutter, triangulation or bundle adjustment yet; `so3Log` near π is reconstructed to about 1e-7 in the current tests. T012 imports COLMAP text models and verifies reprojection parity; T013 adds the CPU scalar plane sweep with camera-z/inverse-depth conventions (see [dense stereo](dense_stereo.md#t013-cpu-scalar-plane-sweep)); triangulation and BA remain open.
 
 ## Required tests
 
