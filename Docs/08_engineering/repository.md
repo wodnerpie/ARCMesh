@@ -53,7 +53,7 @@ arcmesh.exe evaluate --protocol locked_dev --run run
 arcmesh.exe bench --suite gpu_kernels
 ```
 
-`doctor` is implemented; the remaining commands are proposals. Validate schema and print resolved config; fail on unknown keys and forbidden supervision. Each stage reports structured logs and machine-readable exit code, progress units, elapsed and resource counters. Support `--dry-run` memory/disk estimate and `--resume` with dependency hash checks. Never overwrite previous run without explicit user action. A C++ worker process performs GPU work; supervisor handles restart/checkpoint and user cancellation.
+`doctor` and `bench --suite gpu_kernels` are implemented; the remaining commands are proposals. Validate schema and print resolved config; fail on unknown keys and forbidden supervision. Each stage reports structured logs and machine-readable exit code, progress units, elapsed and resource counters. Support `--dry-run` memory/disk estimate and `--resume` with dependency hash checks. Never overwrite previous run without explicit user action. A C++ worker process performs GPU work; supervisor handles restart/checkpoint and user cancellation.
 
 ## Development rules
 

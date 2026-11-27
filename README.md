@@ -20,6 +20,8 @@ Use `windows-relwithdebinfo` in the preset commands and executable path for an o
 
 Pass `doctor --json` to write a machine-readable report to stdout, including the current WDDM memory budget and ARC Mesh allocation counters. See the [Windows toolchain guide](Docs/02_platform/windows_toolchain.md) for setup and diagnostics and [environment.lock.json](environment.lock.json) for the verified combination of toolchain, driver, and runtime.
 
+Run `build\windows-relwithdebinfo\arcmesh.exe bench --suite gpu_kernels --json` to collect CPU-checked GPU timings. See the [benchmark guide](Docs/02_platform/profiling.md#t003-kernel-suite-and-xmx-evidence) for the baseline and XMX instruction check.
+
 ## Project docs
 
 - [Research and engineering overview](Docs/README.md)

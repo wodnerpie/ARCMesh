@@ -1,7 +1,12 @@
 cmake_minimum_required(VERSION 3.25)
 project(ARCMesh VERSION 0.1.0 LANGUAGES CXX)
 
-add_library(arcmesh_gpu STATIC src/gpu/doctor.cpp src/gpu/runtime.cpp)
+add_library(arcmesh_gpu STATIC
+    src/gpu/bench.cpp
+    src/gpu/bench_matrix.cpp
+    src/gpu/doctor.cpp
+    src/gpu/runtime.cpp
+)
 target_compile_features(arcmesh_gpu PUBLIC cxx_std_20)
 target_include_directories(arcmesh_gpu PUBLIC src)
 set_target_properties(arcmesh_gpu PROPERTIES CXX_EXTENSIONS OFF)
@@ -15,10 +20,14 @@ target_compile_options(arcmesh_gpu PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
 target_link_options(arcmesh_gpu INTERFACE -fsycl)
 target_link_libraries(arcmesh_gpu PRIVATE dxgi)
 
-add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp)
+add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp src/app/bench.cpp src/app/json.cpp)
 target_compile_features(arcmesh PRIVATE cxx_std_20)
 set_target_properties(arcmesh PROPERTIES CXX_EXTENSIONS OFF)
-target_compile_definitions(arcmesh PRIVATE ARCMESH_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(arcmesh PRIVATE
+    ARCMESH_VERSION="${PROJECT_VERSION}"
+    ARCMESH_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
+    ARCMESH_BUILD_TYPE="$<CONFIG>"
+)
 target_link_libraries(arcmesh PRIVATE arcmesh_gpu)
 
 include(CTest)
@@ -40,4 +49,9 @@ if(BUILD_TESTING)
     target_link_libraries(arcmesh_gpu_tests PRIVATE arcmesh_gpu)
     add_test(NAME arcmesh_gpu_runtime COMMAND arcmesh_gpu_tests)
     set_tests_properties(arcmesh_gpu_runtime PROPERTIES LABELS gpu TIMEOUT 60)
+
+    add_test(NAME arcmesh_gpu_bench
+        COMMAND ${CMAKE_COMMAND} "-Darcmesh=$<TARGET_FILE:arcmesh>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu/bench.cmake")
+    set_tests_properties(arcmesh_gpu_bench PROPERTIES LABELS gpu TIMEOUT 90)
 endif()

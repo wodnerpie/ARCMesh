@@ -6,7 +6,7 @@ The following tasks are intended to be implemented sequentially with verifiable 
 
 - T001 (verified): native C++20 build, strict A770/Level Zero selection, profiled device kernel and checked readback. See the [GPU smoke check](../02_platform/windows_toolchain.md#gpu-smoke-check) and [environment lock](../../environment.lock.json).
 - T002 (verified): device USM buffers with event-safe lifetime, live WDDM budget checks, sticky async errors, and cooperative cancellation. Native GPU tests cover lifetime, overflow, budget rejection, and cancellation. See the [runtime contract](../08_engineering/interfaces.md#gpu-runtime-contract).
-- T003: microbench suite for copies, reductions, scan, GEMM and ESIMD, CPU correctness. Query `joint_matrix` combos; implement one valid XMX kernel and confirm execution path. Save JSON results.
+- T003 (verified): nine CPU-checked GPU microbenchmarks, `joint_matrix` capability query, and DPAS confirmed in the A770 JIT binary. See the [kernel suite and XMX evidence](../02_platform/profiling.md#t003-kernel-suite-and-xmx-evidence).
 - T004: compile oneDNN forward and backward shape probes; tiny-dpcpp-nn native C++ build and gradient audit; optional Embree SYCL ray probe. Record exactly what works and fails. Keep custom fallback plan.
 - T005: lock environment and soak test bounded workloads. Simulate restart and checkpoint. Gate G0 review.
 
