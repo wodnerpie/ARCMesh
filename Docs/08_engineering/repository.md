@@ -38,7 +38,7 @@ Core types no heavy dependency. GPU runtime owns context and queue(s), allocatio
 ## Configuration and CLI proposals
 
 ```
-arcmesh.exe doctor --json env.json
+arcmesh.exe doctor --json > env.json
 arcmesh.exe selftest --gpu --gradients
 arcmesh.exe dataset index --config dataset.json
 arcmesh.exe sfm --images input --out run
@@ -53,7 +53,7 @@ arcmesh.exe evaluate --protocol locked_dev --run run
 arcmesh.exe bench --suite gpu_kernels
 ```
 
-These are proposed commands, not existing executables. Validate schema and print resolved config; fail on unknown keys and forbidden supervision. Each stage reports structured logs and machine-readable exit code, progress units, elapsed and resource counters. Support `--dry-run` memory/disk estimate and `--resume` with dependency hash checks. Never overwrite previous run without explicit user action. A C++ worker process performs GPU work; supervisor handles restart/checkpoint and user cancellation.
+`doctor` is implemented; the remaining commands are proposals. Validate schema and print resolved config; fail on unknown keys and forbidden supervision. Each stage reports structured logs and machine-readable exit code, progress units, elapsed and resource counters. Support `--dry-run` memory/disk estimate and `--resume` with dependency hash checks. Never overwrite previous run without explicit user action. A C++ worker process performs GPU work; supervisor handles restart/checkpoint and user cancellation.
 
 ## Development rules
 

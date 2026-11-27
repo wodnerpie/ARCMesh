@@ -2,7 +2,7 @@
 
 ARC Mesh is a planned native Windows photogrammetry engine for the Intel Arc A770. Its goal is to reconstruct textured triangle meshes from RGB photos using C++20 and SYCL, with all computation and model training on local hardware.
 
-The project is in platform bring-up. The initial executable provides `--help` and `--version`.
+The project is in platform bring-up. Run `arcmesh doctor` to verify that the Arc A770 can execute a SYCL kernel on Level Zero.
 
 ## Build on Windows
 
@@ -13,10 +13,12 @@ call "%ProgramFiles(x86)%\Intel\oneAPI\2026.1\oneapi-vars.bat"
 cmake --preset windows-debug
 cmake --build --preset windows-debug
 ctest --preset windows-debug
-build\windows-debug\arcmesh.exe --version
+build\windows-debug\arcmesh.exe doctor
 ```
 
-Use `windows-relwithdebinfo` in all three preset commands for an optimized build with debug symbols. See the [Windows toolchain guide](Docs/02_platform/windows_toolchain.md#installation-and-lockfile) for installation and environment setup.
+Use `windows-relwithdebinfo` in the preset commands and executable path for an optimized build with debug symbols. Tests labeled `gpu` need the target environment; use `ctest --preset windows-debug -LE gpu` to run only the CLI smoke test.
+
+Pass `doctor --json` to write a machine-readable report to stdout. See the [Windows toolchain guide](Docs/02_platform/windows_toolchain.md) for setup and diagnostics and [environment.lock.json](environment.lock.json) for the verified combination of toolchain, driver, and runtime.
 
 ## Project docs
 

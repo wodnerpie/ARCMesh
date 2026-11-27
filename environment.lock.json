@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "verified_date": "2026-11-27",
+  "scope": "T001: native build and Level Zero scalar smoke check",
+  "os": {
+    "name": "Windows 11 Pro x64",
+    "build": "26300.10075",
+    "wddm": "3.2"
+  },
+  "toolchain": {
+    "compiler": "Intel oneAPI icx-cl 2026.1.0 (build 20260617)",
+    "target": "x86_64-pc-windows-msvc",
+    "msvc_toolset": "14.44.35207",
+    "windows_sdk": "10.0.28000.0",
+    "cmake": "3.31.0",
+    "ninja": "1.12.1",
+    "presets": ["windows-debug", "windows-relwithdebinfo"],
+    "cxx_standard": "C++20",
+    "sycl_compile_and_link_option": "-fsycl"
+  },
+  "device": {
+    "name": "Intel(R) Arc(TM) A770 Graphics",
+    "pci_vendor_id": "0x8086",
+    "pci_device_id": "0x56a0",
+    "pci_address": "0000:03:00.0",
+    "sycl_global_memory_bytes": 16706793472,
+    "windows_driver": "32.0.101.9175",
+    "sycl_backend": "level_zero",
+    "sycl_driver": "1.17.39894+6"
+  },
+  "runtime": {
+    "oneapi_bin": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+    "oneapi_dll_file_versions": {
+      "sycl9.dll": "2026.1.0.0",
+      "sycl9d.dll": "2026.1.0.0",
+      "ur_win_proxy_loader.dll": "9.0.0",
+      "ur_loader.dll": "0.12.0",
+      "ur_adapter_level_zero.dll": "2026.1.0.0",
+      "ur_adapter_level_zero_v2.dll": "2026.1.0.0",
+      "umf.dll": "1.1.0",
+      "libmmd.dll": "2026.0.0"
+    },
+    "level_zero_loader": {
+      "path": "C:\\Windows\\System32\\ze_loader.dll",
+      "file_version": "1.33.1"
+    }
+  },
+  "verification": {
+    "level_zero_device_usm_readback": 12345,
+    "kernel_profiling": "passed",
+    "opencl_only_rejected": true,
+    "ctest_passed_per_preset": 3
+  }
+}

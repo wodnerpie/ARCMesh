@@ -1,12 +1,33 @@
 cmake_minimum_required(VERSION 3.25)
 project(ARCMesh VERSION 0.1.0 LANGUAGES CXX)
 
-add_executable(arcmesh src/app/main.cpp)
+add_library(arcmesh_gpu STATIC src/gpu/doctor.cpp)
+target_compile_features(arcmesh_gpu PUBLIC cxx_std_20)
+set_target_properties(arcmesh_gpu PROPERTIES CXX_EXTENSIONS OFF)
+# Treat oneAPI's SDK headers as system headers, including in the device pass.
+target_compile_options(arcmesh_gpu PRIVATE
+    -fsycl
+    /clang:--system-header-prefix=sycl/
+    /clang:--system-header-prefix=CL/
+)
+target_link_options(arcmesh_gpu INTERFACE -fsycl)
+
+add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp)
 target_compile_features(arcmesh PRIVATE cxx_std_20)
 set_target_properties(arcmesh PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(arcmesh PRIVATE ARCMESH_VERSION="${PROJECT_VERSION}")
+target_link_libraries(arcmesh PRIVATE arcmesh_gpu)
 
 include(CTest)
 if(BUILD_TESTING)
     add_test(NAME arcmesh_smoke COMMAND arcmesh --version)
+    foreach(mode IN ITEMS level_zero opencl_only)
+        add_test(NAME arcmesh_doctor_${mode}
+            COMMAND ${CMAKE_COMMAND}
+                "-Darcmesh=$<TARGET_FILE:arcmesh>" "-Dmode=${mode}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu/doctor.cmake")
+        set_tests_properties(arcmesh_doctor_${mode} PROPERTIES LABELS gpu TIMEOUT 60)
+    endforeach()
+    set_tests_properties(arcmesh_doctor_opencl_only PROPERTIES
+        ENVIRONMENT "ONEAPI_DEVICE_SELECTOR=opencl:*")
 endif()

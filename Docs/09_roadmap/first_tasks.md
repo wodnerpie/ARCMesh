@@ -4,7 +4,7 @@ The following tasks are intended to be implemented sequentially with verifiable 
 
 ## Sprint 0 — prove the platform
 
-- T001: create CMake native C++20 skeleton, `arcmesh doctor`; enumerate A770 and Level Zero, log env, strict selection. Compile minimal probe from [Windows setup](../02_platform/windows_toolchain.md).
+- T001 (verified): native C++20 build, strict A770/Level Zero selection, profiled device kernel and checked readback. See the [GPU smoke check](../02_platform/windows_toolchain.md#gpu-smoke-check) and [environment lock](../../environment.lock.json).
 - T002: allocator + event-safe USM buffer, async error handler, memory budget and cancellation; unit tests for lifetimes/overflow/OOM.
 - T003: microbench suite for copies, reductions, scan, GEMM and ESIMD, CPU correctness. Query `joint_matrix` combos; implement one valid XMX kernel and confirm execution path. Save JSON results.
 - T004: compile oneDNN forward and backward shape probes; tiny-dpcpp-nn native C++ build and gradient audit; optional Embree SYCL ray probe. Record exactly what works and fails. Keep custom fallback plan.

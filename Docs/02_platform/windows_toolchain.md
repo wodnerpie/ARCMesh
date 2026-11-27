@@ -10,7 +10,7 @@ The owner authorizes installing development tools required by ARC Mesh, includin
 
 Use the x64 Visual Studio Developer Command Prompt and the environment setup script for the chosen oneAPI release. See the [root build instructions](../../README.md#build-on-windows) for the tested command sequence; installation paths and script names may differ.
 
-The initial CLI builds and passes CTest with oneAPI 2026.1.0, MSVC toolset 14.44.35207, Windows SDK 10.0.28000.0, CMake 3.31.0, and Ninja 1.12.1. This verifies the host build; GPU conformance is a separate gate below.
+The current build and GPU probe were verified on the configuration in [environment.lock.json](../../environment.lock.json).
 
 Illustrative commands in **cmd.exe** (not a tested installation script):
 
@@ -25,39 +25,19 @@ ninja --version
 
 If the installed tools are missing from `PATH`, invoke the oneAPI setup script in the same `cmd.exe` session that will run the build. A child process started from PowerShell cannot change its parent's environment. Log `icx-cl --version`, `icpx --version` when available and `sycl-ls` output. Check Windows GPU driver, WDDM version, RAM and CPU, disk free space. Pin versions in `environment.lock.json` including exact DLL locations, compiler flags, dependency commit hashes, GPU PCI identity, OS build, driver and feature probe outputs.
 
-## Minimal compile experiment
+## GPU smoke check
 
-Use the Windows compiler frontend available in the chosen toolkit. For example `icx-cl /EHsc /std:c++20 -fsycl probe.cpp /Fe:probe.exe` from the configured prompt; or `icpx -fsycl -std=c++20 probe.cpp -o probe.exe` if installed. Exact spelling and link flags must be confirmed by local `--help`; do not commit a build preset until it works. Avoid mixing MSVC debug/release CRTs or SYCL runtime DLLs from different toolkits.
+From the configured `cmd.exe` prompt, build the `windows-relwithdebinfo` preset and run:
 
-```cpp
-#include <sycl/sycl.hpp>
-#include <iostream>
-#include <stdexcept>
-int main() {
-  for (const auto& p : sycl::platform::get_platforms()) {
-    for (const auto& d : p.get_devices()) {
-      std::cout << p.get_info<sycl::info::platform::name>() << " | "
-                << d.get_info<sycl::info::device::name>() << " | "
-                << d.get_info<sycl::info::device::global_mem_size>() << '\n';
-    }
-  }
-  // Probe only: constrain ONEAPI_DEVICE_SELECTOR=level_zero:gpu externally,
-  // and verify the selected device is the A770, not an iGPU.
-  sycl::queue q(sycl::gpu_selector_v,
-    [](sycl::exception_list l) { for (auto e:l) std::rethrow_exception(e); },
-    sycl::property::queue::enable_profiling{});
-  std::cout << q.get_device().get_info<sycl::info::device::name>() << '\n';
-  int* x=sycl::malloc_device<int>(1,q);
-  if (!x) throw std::runtime_error("allocation failed");
-  auto k=q.single_task([=]{ *x=12345; });
-  int out=0;
-  q.submit([&](sycl::handler& h){h.depends_on(k); h.memcpy(&out,x,sizeof(out));}).wait_and_throw();
-  sycl::free(x,q);
-  return out==12345?0:1;
-}
+```bat
+build\windows-relwithdebinfo\arcmesh.exe doctor
+build\windows-relwithdebinfo\arcmesh.exe doctor --json > build\windows-relwithdebinfo\doctor.json
+ctest --preset windows-relwithdebinfo -L gpu
 ```
 
-Production selector must explicitly match device identity and backend, not just `gpu_selector_v`. `ONEAPI_DEVICE_SELECTOR=level_zero:gpu` is useful to isolate the backend but may select multiple Intel GPUs. Use `sycl-ls` and device IDs to make the filter specific. A successful scalar test does not prove XMX, ESIMD, RT, graph capture, or oneDNN backward support.
+`doctor` lists devices visible to SYCL and requires a unique Level Zero GPU with Intel PCI vendor/device ID `8086:56a0`, a PCI address, and at least 15 GiB of reported global memory to identify the 16 GiB SKU. The threshold allows for driver reservations; it is not an allocation budget. If more than one device matches, use `sycl-ls` and `ONEAPI_DEVICE_SELECTOR` to narrow visibility.
+
+A successful probe exits `0`, reads `12345` back from device USM, and reports the kernel's event duration. Any selection or probe failure exits `1` and reports a status and error. In JSON, `selected_device` is a zero-based index into `devices` or `null` when selection failed. CTest also checks that exposing only OpenCL does not allow a fallback. The scalar probe establishes basic execution only; specialized hardware and long-run stability have separate checks below.
 
 ## Gate matrix (save logs and output checksums)
 
