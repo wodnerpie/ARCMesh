@@ -31,6 +31,12 @@ target_compile_definitions(arcmesh PRIVATE
 target_link_libraries(arcmesh PRIVATE arcmesh_gpu)
 
 include(CTest)
+option(ARCMESH_ONEDNN_PROBE "Build the standalone oneDNN GPU conformance probe" OFF)
+option(ARCMESH_TINY_NN_PROBE "Build the standalone tiny-dpcpp-nn audit" OFF)
+if(ARCMESH_ONEDNN_PROBE OR ARCMESH_TINY_NN_PROBE)
+    add_subdirectory(tools/probes)
+endif()
+
 if(BUILD_TESTING)
     add_test(NAME arcmesh_smoke COMMAND arcmesh --version)
     foreach(mode IN ITEMS level_zero opencl_only)

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "verified_date": "2026-11-27",
-  "scope": "T001–T003: native build, Level Zero execution, GPU runtime, and kernel benchmarks",
+  "scope": "T001–T004: native build, Level Zero execution, GPU runtime, kernel benchmarks, and GPU library conformance",
   "os": {
     "name": "Windows 11 Pro x64",
     "build": "26300.10075",
@@ -43,6 +43,22 @@
     "level_zero_loader": {
       "path": "C:\\Windows\\System32\\ze_loader.dll",
       "file_version": "1.33.1"
+    }
+  },
+  "optional_probes": {
+    "build_type": "RelWithDebInfo",
+    "onednn": {
+      "version": "3.11.2",
+      "source_revision": "e1f4a614a0b27b8f0b5d7deadd56fc9b6864bbeb",
+      "dll": "dnnl.dll",
+      "cpu_exact_result_arrays": 14
+    },
+    "tiny_dpcpp_nn": {
+      "source_revision": "29b7ec9d16852320b5e2971eabef65e63db0350c",
+      "target_device": "ACM",
+      "patch": "tools/probes/tiny-dpcpp-nn-windows.patch",
+      "verified": ["mlp_forward", "mlp_input_gradient", "mlp_weight_gradient", "mlp_weight_snapshot_restore", "hash_forward", "hash_parameter_gradient_accumulation"],
+      "unsupported": ["hash_coordinate_gradient"]
     }
   },
   "verification": {

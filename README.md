@@ -22,6 +22,8 @@ Pass `doctor --json` to write a machine-readable report to stdout, including the
 
 Run `build\windows-relwithdebinfo\arcmesh.exe bench --suite gpu_kernels --json` to collect CPU-checked GPU timings. See the [benchmark guide](Docs/02_platform/profiling.md#t003-kernel-suite-and-xmx-evidence) for the baseline and XMX instruction check.
 
+See the [native GPU library audit](Docs/02_platform/library_probes.md) to build and run the optional oneDNN and tiny-dpcpp-nn probes.
+
 ## Project docs
 
 - [Research and engineering overview](Docs/README.md)

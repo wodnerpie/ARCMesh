@@ -17,6 +17,7 @@ All files are Markdown; use a Markdown reader or an IDE.
 
 - [A770-specific specialization acceptance checklist](02_platform/arc_specialization_checklist.md)
 - [Intel Arc A770 hardware: map algorithms to silicon](02_platform/hardware.md)
+- [Native GPU library conformance: oneDNN and tiny-dpcpp-nn](02_platform/library_probes.md)
 - [SYCL kernel design and XMX specialization](02_platform/kernel_design.md)
 - [Memory management for a 16 GB Windows GPU](02_platform/memory.md)
 - [Profiling, autotuning, and reliability](02_platform/profiling.md)
@@ -78,4 +79,3 @@ All files are Markdown; use a Markdown reader or an IDE.
 
 - [Glossary and recurring traps](10_references/glossary.md)
 - [Annotated source index](10_references/sources.md)
-

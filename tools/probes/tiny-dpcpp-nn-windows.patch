@@ -1,0 +1,22 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -7 +7,3 @@
+-set(CMAKE_CXX_COMPILER "mpiicpx")
++if(NOT CMAKE_CXX_COMPILER)
++    set(CMAKE_CXX_COMPILER "mpiicpx")
++endif()
+diff --git a/include/common/common.h b/include/common/common.h
+--- a/include/common/common.h
++++ b/include/common/common.h
+@@ -97 +97 @@
+-extern SYCL_EXTERNAL bool isequalstring(const std::string &str1, const std::string &str2);
++extern bool isequalstring(const std::string &str1, const std::string &str2);
+diff --git a/source/CMakeLists.txt b/source/CMakeLists.txt
+--- a/source/CMakeLists.txt
++++ b/source/CMakeLists.txt
+@@ -11 +11,3 @@
+-find_package(MPI REQUIRED)
++if(BUILD_TEST OR BUILD_BENCHMARK)
++    find_package(MPI REQUIRED)
++endif()

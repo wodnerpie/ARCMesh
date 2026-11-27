@@ -46,7 +46,7 @@ A successful probe exits `0`, reads `12345` back from device USM, and reports th
 3. `joint_matrix` supported combinations query + FP16/BF16 GEMM forward/backward vs CPU; verify matrix hardware use with supported profiler/instruction inspection. Build ordinary SYCL fallback.
 4. ESIMD block load/store, gathers and SIMD reductions; compare regular kernel. [ESIMD reference](https://www.intel.com/content/www/us/en/docs/dpcpp-cpp-compiler/developer-guide-reference/2025-2/explicit-simd-sycl-extension.html) documents Windows support.
 5. oneDNN native C++ GPU stream, matmul, conv fwd/bwd-data/bwd-weights and supported datatypes/layouts. Treat unsupported primitives as planned replacements, not silent CPU fallbacks.
-6. tiny-dpcpp-nn C++ build, no Python dependency in production binary, forward, weight and input gradient support, hash-grid gradient accumulation, numeric finite-difference tests, checkpoint restore. Read its build instructions and pin revision; Windows build is not confirmed by report.
+6. tiny-dpcpp-nn C++ build, no Python dependency in production binary, forward, weight and input gradient support, hash-grid gradient accumulation, numeric finite-difference tests, checkpoint restore. See the [native library audit](library_probes.md) for the pinned build, measured coverage and unsupported paths.
 7. Optional Embree SYCL or D3D12/DXR ray visibility, verify feature level, runtime, memory and stability.
 8. Large allocation stress with live budget and bounded chunks, repeated kernels for hours, cancellation, process restart, checksum verification. Never run one uninterruptible megakernel.
 
