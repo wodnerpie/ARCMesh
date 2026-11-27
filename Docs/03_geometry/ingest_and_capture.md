@@ -6,6 +6,19 @@ Hash original bytes (SHA-256); keep immutable originals, file timestamp only met
 
 For very high resolution images, tiles with halos and mip levels are persistent cache objects. Store RGB8 or 16-bit encoded sources and FP16/FP32 linear tiles on demand. A tile has camera/image ID, bounds in native coordinates, pyramid level, photometric model version, valid mask and checksum. Decode once; avoid many lossy intermediate JPEG saves. C++ ingestion should be independent of GPU runtime; tests on CPU validate color transfer, EXIF and geometry.
 
+## T010 CPU ingestion implementation
+
+`src/image` implements the native CPU foundation; it is independent of the GPU runtime. `arcmesh image --input PATH [--json]` exposes it for manual inspection.
+
+- **Decode and identity.** Windows Imaging Component (WIC) decodes the first frame of JPEG, PNG and TIFF, keeping 16-bit channels when the source is wider than 8 bits per channel. The original file is never modified; Windows CNG hashes its bytes with SHA-256, and the first eight digest bytes form the cache ID. WIC uses an in-memory stream, so paths with spaces or Unicode are only used for the file read.
+- **Orientation.** EXIF orientation 1–8 is normalized before pixels are consumed. JPEG APP1, PNG `eXIf` and TIFF IFD0 are parsed directly, with WIC metadata as a fallback. The tested Windows build does not expose PNG `eXIf` orientation through WIC, so the direct PNG parser is required. All eight transforms are covered by a 3×2 unique-pixel test; lossless 4×3 TIFF and PNG fixtures and an 8×8 JPEG fixture verify orientation 6 end to end.
+- **Color.** 8- and 16-bit encoded channels use the exact piecewise sRGB transfer function (not a 2.2 approximation) into linear FP32. Alpha is straight coverage and is not gamma-decoded. ICC profile presence is detected from PNG `iCCP`, JPEG APP2 and TIFF tag 34675, but conversion is not implemented yet: values are assumed sRGB and metadata reports `colorConverted = false`. Wide-gamut or unusual-profile inputs therefore need the follow-up ICC path before strict photometric work.
+- **Pyramid.** `buildPyramid` area-averages 2:1 in linear light, uses ceil dimensions, and averages the one available pixel in an odd trailing row or column. Each level records the actual x/y scale from level zero; this is a tile/display pyramid, not a Gaussian feature scale space.
+- **Tiles.** `TileKey` is `(imageId, level, x, y, photometricVersion)`. `extractTile` returns the core tile plus a clipped halo and an FNV-1a checksum. `TileCache` is a thread-safe LRU bounded by pixel bytes with hit/miss/eviction accounting; the loader runs outside the lock. Tiles are in memory only for now; disk persistence is deferred until scene ingestion needs it.
+- **Limits.** One full-frame WIC readback is capped at 4 GiB, and tile origins use signed 32-bit level coordinates. Multi-frame files use frame zero. Tiled decode for very large images, RAW/video, ICC conversion, saturation/clipping masks and quality scoring remain follow-ups.
+
+Tests cover exact sRGB values and 8/16-bit round trips, all orientations, a 7×5 odd-resolution pyramid, tile halos and LRU eviction, 8/16-bit PNG decode, orientation 6 in TIFF/PNG/JPEG, alpha preservation, ICC flag detection, corrupt/empty/missing files and the CLI JSON report. Fixtures are committed under `tests/images`; `python tests/images/generate.py` regenerates them but is not needed at test time.
+
 ## Camera and object capture advice
 
 - Capture the object from multiple elevations including top/bottom where physically possible, neighboring views with meaningful overlap and translation baseline. Rotating a turntable while background remains static breaks the global rigid scene model; isolate object masks and estimate relative object-camera transforms. Do not mix moving foreground and fixed background into one pose solve.

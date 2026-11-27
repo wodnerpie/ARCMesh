@@ -12,7 +12,7 @@ The following tasks are intended to be implemented sequentially with verifiable 
 
 ## Sprint 1 — camera and geometry
 
-- T010: image decoder, EXIF orientation, linear color, pyramid and tile cache; tests on odd resolution and orientation.
+- T010 (verified): native WIC decoder, direct EXIF orientation normalization, exact sRGB→linear conversion, area pyramid and bounded tile cache; tests cover odd resolution, all eight orientations and 8/16-bit decode. See the [CPU ingestion implementation](../03_geometry/ingest_and_capture.md#t010-cpu-ingestion-implementation).
 - T011: camera models and projection/unprojection, SE(3), FP64 CPU reference and SYCL kernel. Analytic generator for two-camera plane and sphere. Gradient and coordinate tests.
 - T012: import COLMAP sparse models and implement CPU reference command wrapper or library interface; verify reprojection parity. No learned default features. Run actual photos and produce cameras/tracks diagnostic.
 - T013: CPU scalar plane sweep for two/three calibrated views; exact known geometry, occlusion and flat patch tests. Establish depth conventions.

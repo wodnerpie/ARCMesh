@@ -21,8 +21,20 @@ target_compile_options(arcmesh_gpu PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
 target_link_options(arcmesh_gpu INTERFACE -fsycl)
 target_link_libraries(arcmesh_gpu PRIVATE dxgi)
 
+add_library(arcmesh_image STATIC
+    src/image/color.cpp
+    src/image/decode.cpp
+    src/image/orientation.cpp
+    src/image/pyramid.cpp
+    src/image/tile_cache.cpp
+)
+target_compile_features(arcmesh_image PUBLIC cxx_std_20)
+target_include_directories(arcmesh_image PUBLIC src)
+set_target_properties(arcmesh_image PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(arcmesh_image PRIVATE windowscodecs ole32 bcrypt)
+
 add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp src/app/bench.cpp src/app/json.cpp
-    src/app/soak.cpp src/app/soak_checkpoint.cpp)
+    src/app/soak.cpp src/app/soak_checkpoint.cpp src/app/image.cpp)
 target_compile_features(arcmesh PRIVATE cxx_std_20)
 set_target_properties(arcmesh PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(arcmesh PRIVATE
@@ -30,7 +42,7 @@ target_compile_definitions(arcmesh PRIVATE
     ARCMESH_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
     ARCMESH_BUILD_TYPE="$<CONFIG>"
 )
-target_link_libraries(arcmesh PRIVATE arcmesh_gpu)
+target_link_libraries(arcmesh PRIVATE arcmesh_gpu arcmesh_image)
 
 include(CTest)
 option(ARCMESH_ONEDNN_PROBE "Build the standalone oneDNN GPU conformance probe" OFF)
@@ -68,4 +80,19 @@ if(BUILD_TESTING)
             -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu/soak-restart.ps1"
             -Executable "$<TARGET_FILE:arcmesh>" -OutputRoot "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(arcmesh_gpu_soak_restart PROPERTIES LABELS gpu TIMEOUT 120 RUN_SERIAL TRUE)
+
+    add_executable(arcmesh_image_tests tests/image/image_tests.cpp)
+    set_target_properties(arcmesh_image_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_image_tests PRIVATE cxx_std_20)
+    target_compile_definitions(arcmesh_image_tests PRIVATE
+        ARCMESH_IMAGE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/images")
+    target_link_libraries(arcmesh_image_tests PRIVATE arcmesh_image)
+    add_test(NAME arcmesh_image COMMAND arcmesh_image_tests)
+    set_tests_properties(arcmesh_image PROPERTIES LABELS image TIMEOUT 120)
+
+    add_test(NAME arcmesh_image_cli
+        COMMAND ${CMAKE_COMMAND} "-Darcmesh=$<TARGET_FILE:arcmesh>"
+            "-Dimage=${CMAKE_CURRENT_SOURCE_DIR}/tests/images/orientation6.tiff"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/image/cli.cmake")
+    set_tests_properties(arcmesh_image_cli PROPERTIES LABELS image TIMEOUT 60)
 endif()

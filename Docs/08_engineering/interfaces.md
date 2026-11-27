@@ -16,7 +16,7 @@ struct Camera {
 };
 struct ImageTileKey {
     ImageId image; uint32_t level, x, y;
-    uint64_t radiometry_version;
+    uint64_t photometric_version;
 };
 struct BrickKey { uint32_t submap, level; int32_t x,y,z; };
 enum class DepthKind { CameraZ, RayDistance };
@@ -40,6 +40,19 @@ JobContext { resolved_config, cancel_token, gpu_runtime, artifact_store, logger 
 ```
 
 Stages consume immutable artifact IDs and produce new artifacts; versions of camera calibration, image transforms, model weights and field must match. Changing camera invalidates depth/fusion/visibility/texture; changing image preprocessing invalidates descriptors and feature cache; changing weight version invalidates learned features; changing geometry invalidates UV visibility and texture; changing output formatting alone not geometry. Implement dependency DAG and hash-based cache; verify checksum before resume. Never reuse stale artifacts just because a filename exists.
+
+## Image ingestion contract
+
+T010 implements the CPU-only image foundation in `src/image`; it does not link the GPU runtime.
+
+- `decodeImage(path)` hashes the immutable original bytes with Windows CNG SHA-256 and returns `DecodedImage { ImageMetadata, LinearImage }`. `ImageMetadata::id` is the first eight digest bytes as a big-endian cache key; the full hex digest remains authoritative. WIC decodes the first frame as 8- or 16-bit RGBA.
+- EXIF orientation 1–8 is applied before use. JPEG APP1, PNG `eXIf` and TIFF IFD0 are parsed directly, with WIC metadata as fallback. The Windows WIC PNG decoder does not expose `eXIf` orientation on the tested build, so the direct parser is required.
+- 8- or 16-bit sRGB channels use the exact piecewise sRGB transfer function into linear FP32; alpha remains straight coverage in [0, 1]. Values are clamped to the sRGB domain. ICC profile *presence* is detected (PNG `iCCP`, JPEG APP2, TIFF tag 34675) and recorded, but ICC-to-sRGB conversion is not implemented in T010; the decoder assumes sRGB and sets `colorConverted = false`.
+- `buildPyramid` performs 2:1 area averaging in linear light, with ceil dimensions and odd trailing rows/columns averaging their single available pixel. Each level stores the actual `scaleX`/`scaleY` from level zero. This is a tile/display pyramid, not a Gaussian scale space.
+- `TileKey { imageId, level, x, y, photometricVersion }` identifies a core tile. `extractTile` returns the core plus a clipped halo and an FNV-1a checksum. `TileCache` is a thread-safe LRU bounded by pixel bytes; the loader runs outside the cache lock. Tiles are in memory only for now.
+- One full-frame WIC readback is limited to 4 GiB. Tiled decode for very large images, on-disk tile persistence, RAW/video inputs and quality masks remain follow-ups.
+
+See the [CPU ingestion milestone](../03_geometry/ingest_and_capture.md#t010-cpu-ingestion-implementation) for evidence and limits.
 
 ## GPU runtime contract
 

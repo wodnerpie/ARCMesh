@@ -16,7 +16,7 @@ ctest --preset windows-debug
 build\windows-debug\arcmesh.exe doctor
 ```
 
-Use `windows-relwithdebinfo` in the preset commands and executable path for an optimized build with debug symbols. Tests labeled `gpu` need the target environment; use `ctest --preset windows-debug -LE gpu` to run only the CLI smoke test.
+Use `windows-relwithdebinfo` in the preset commands and executable path for an optimized build with debug symbols. Tests labeled `gpu` need the target environment; use `ctest --preset windows-debug -LE gpu` to skip them.
 
 Pass `doctor --json` to write a machine-readable report to stdout, including the current WDDM memory budget and ARC Mesh allocation counters. See the [Windows toolchain guide](Docs/02_platform/windows_toolchain.md) for setup and diagnostics and [environment.lock.json](environment.lock.json) for the verified combination of toolchain, driver, and runtime.
 
@@ -25,6 +25,8 @@ Run `build\windows-relwithdebinfo\arcmesh.exe bench --suite gpu_kernels --json` 
 See the [native GPU library audit](Docs/02_platform/library_probes.md) to build and run the optional oneDNN and tiny-dpcpp-nn probes.
 
 Use `arcmesh soak --run DIRECTORY --steps N` for a bounded GPU stability run with checkpoints. See the [restart verification](Docs/08_engineering/recovery.md#t005-gpu-soak-and-restart).
+
+Inspect an image's hash, EXIF orientation and linear pyramid with `arcmesh image --input PATH --json`. See the [CPU ingestion milestone](Docs/03_geometry/ingest_and_capture.md#t010-cpu-ingestion-implementation) and the committed [image fixtures](tests/images/README.md).
 
 ## Project docs
 

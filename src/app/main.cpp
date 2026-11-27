@@ -4,6 +4,7 @@
 int runDoctor(bool json);
 int runGpuBench(bool json);
 int runGpuSoak(int count, wchar_t* const args[]);
+int runImage(int count, wchar_t* const args[]);
 
 int wmain(int argc, wchar_t* argv[])
 {
@@ -13,7 +14,8 @@ int wmain(int argc, wchar_t* argv[])
         std::cout << "Usage: arcmesh [--help | --version | doctor [--json] | "
                      "bench --suite gpu_kernels [--json]]\n"
                      "       arcmesh soak --run DIRECTORY --steps N "
-                     "[--checkpoint-every N] [--stop-after N] [--resume]\n";
+                     "[--checkpoint-every N] [--stop-after N] [--resume]\n"
+                     "       arcmesh image --input PATH [--json]\n";
         return 0;
     }
 
@@ -42,6 +44,9 @@ int wmain(int argc, wchar_t* argv[])
     }
     if (command == L"soak") {
         return runGpuSoak(argc - 2, argv + 2);
+    }
+    if (command == L"image") {
+        return runImage(argc - 2, argv + 2);
     }
 
     std::cerr << "Invalid arguments. Run arcmesh --help for usage.\n";
