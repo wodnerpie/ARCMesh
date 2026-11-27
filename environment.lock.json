@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "verified_date": "2026-11-27",
-  "scope": "T001–T004: native build, Level Zero execution, GPU runtime, kernel benchmarks, and GPU library conformance",
+  "scope": "T001–T005: native build, Level Zero execution, GPU runtime, kernel benchmarks, library conformance, and bounded soak/restart",
   "os": {
     "name": "Windows 11 Pro x64",
     "build": "26300.10075",
@@ -70,6 +70,8 @@
     "cooperative_cancellation_and_injected_async_failure": "passed",
     "gpu_kernel_benchmarks_cpu_exact": 9,
     "joint_matrix_fp16_fp32_dpas": "verified in the Level Zero JIT binary",
-    "ctest_passed_per_preset": 5
+    "gpu_soak_baseline": "benchmarks/kernels/t005-a770-soak.json",
+    "checkpoint_process_restart_and_corruption_recovery": "passed on local NTFS",
+    "ctest_passed_per_preset": 6
   }
 }

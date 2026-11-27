@@ -6,6 +6,7 @@ add_library(arcmesh_gpu STATIC
     src/gpu/bench_matrix.cpp
     src/gpu/doctor.cpp
     src/gpu/runtime.cpp
+    src/gpu/soak.cpp
 )
 target_compile_features(arcmesh_gpu PUBLIC cxx_std_20)
 target_include_directories(arcmesh_gpu PUBLIC src)
@@ -20,7 +21,8 @@ target_compile_options(arcmesh_gpu PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
 target_link_options(arcmesh_gpu INTERFACE -fsycl)
 target_link_libraries(arcmesh_gpu PRIVATE dxgi)
 
-add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp src/app/bench.cpp src/app/json.cpp)
+add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp src/app/bench.cpp src/app/json.cpp
+    src/app/soak.cpp src/app/soak_checkpoint.cpp)
 target_compile_features(arcmesh PRIVATE cxx_std_20)
 set_target_properties(arcmesh PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(arcmesh PRIVATE
@@ -60,4 +62,10 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} "-Darcmesh=$<TARGET_FILE:arcmesh>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu/bench.cmake")
     set_tests_properties(arcmesh_gpu_bench PROPERTIES LABELS gpu TIMEOUT 90)
+
+    add_test(NAME arcmesh_gpu_soak_restart
+        COMMAND powershell.exe -NoProfile -NonInteractive
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu/soak-restart.ps1"
+            -Executable "$<TARGET_FILE:arcmesh>" -OutputRoot "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(arcmesh_gpu_soak_restart PROPERTIES LABELS gpu TIMEOUT 120 RUN_SERIAL TRUE)
 endif()

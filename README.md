@@ -24,6 +24,8 @@ Run `build\windows-relwithdebinfo\arcmesh.exe bench --suite gpu_kernels --json` 
 
 See the [native GPU library audit](Docs/02_platform/library_probes.md) to build and run the optional oneDNN and tiny-dpcpp-nn probes.
 
+Use `arcmesh soak --run DIRECTORY --steps N` for a bounded GPU stability run with checkpoints. See the [restart verification](Docs/08_engineering/recovery.md#t005-gpu-soak-and-restart).
+
 ## Project docs
 
 - [Research and engineering overview](Docs/README.md)

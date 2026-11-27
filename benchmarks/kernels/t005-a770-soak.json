@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "measured_on": "2026-11-27",
+  "environment": "../../environment.lock.json",
+  "build_type": "RelWithDebInfo",
+  "filesystem": "local NTFS",
+  "workload": {
+    "target_steps": 1200,
+    "checkpoint_every_steps": 32,
+    "dispatches_per_step": 6,
+    "cpu_checked_values": 2202013200
+  },
+  "result": {
+    "completed_steps": 1200,
+    "elapsed_ms": 35008,
+    "clean_run_elapsed_ms": [34068, 35008],
+    "digest": "de946d2157d14c55",
+    "cpu_reference": "exact",
+    "peak_owned_bytes": 20971544,
+    "owned_bytes_after_every_step": 0,
+    "min_wddm_budget_bytes_after_steps": 16241393664,
+    "max_wddm_usage_bytes_after_steps": 35061760
+  }
+}

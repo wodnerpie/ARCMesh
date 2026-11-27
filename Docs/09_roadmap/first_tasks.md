@@ -8,7 +8,7 @@ The following tasks are intended to be implemented sequentially with verifiable 
 - T002 (verified): device USM buffers with event-safe lifetime, live WDDM budget checks, sticky async errors, and cooperative cancellation. Native GPU tests cover lifetime, overflow, budget rejection, and cancellation. See the [runtime contract](../08_engineering/interfaces.md#gpu-runtime-contract).
 - T003 (verified): nine CPU-checked GPU microbenchmarks, `joint_matrix` capability query, and DPAS confirmed in the A770 JIT binary. See the [kernel suite and XMX evidence](../02_platform/profiling.md#t003-kernel-suite-and-xmx-evidence).
 - T004 (verified audit): oneDNN forward/backward shapes and the pinned tiny-dpcpp-nn Windows build ran on the A770. MLP and hash-parameter gradients passed; hash coordinate gradients are unsupported. See the [native library audit](../02_platform/library_probes.md).
-- T005: lock environment and soak test bounded workloads. Simulate restart and checkpoint. Gate G0 review.
+- T005 (verified): bounded soak on the locked Windows/A770 environment, and process restart from a verified checkpoint after corruption. See the [recovery procedure](../08_engineering/recovery.md#t005-gpu-soak-and-restart) and [G0 review](milestones.md#g0-platform-review).
 
 ## Sprint 1 — camera and geometry
 

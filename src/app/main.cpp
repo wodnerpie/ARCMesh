@@ -3,39 +3,45 @@
 
 int runDoctor(bool json);
 int runGpuBench(bool json);
+int runGpuSoak(int count, wchar_t* const args[]);
 
-int main(int argc, char* argv[])
+int wmain(int argc, wchar_t* argv[])
 {
-    const std::string_view command = argc > 1 ? argv[1] : "";
+    const std::wstring_view command = argc > 1 ? argv[1] : L"";
 
-    if (argc == 1 || (argc == 2 && command == "--help")) {
+    if (argc == 1 || (argc == 2 && command == L"--help")) {
         std::cout << "Usage: arcmesh [--help | --version | doctor [--json] | "
-                     "bench --suite gpu_kernels [--json]]\n";
+                     "bench --suite gpu_kernels [--json]]\n"
+                     "       arcmesh soak --run DIRECTORY --steps N "
+                     "[--checkpoint-every N] [--stop-after N] [--resume]\n";
         return 0;
     }
 
-    if (argc == 2 && command == "--version") {
+    if (argc == 2 && command == L"--version") {
         std::cout << "ARC Mesh " << ARCMESH_VERSION << '\n';
         return 0;
     }
 
-    if (command == "doctor") {
+    if (command == L"doctor") {
         if (argc == 2) {
             return runDoctor(false);
         }
-        if (argc == 3 && std::string_view(argv[2]) == "--json") {
+        if (argc == 3 && std::wstring_view(argv[2]) == L"--json") {
             return runDoctor(true);
         }
     }
 
-    if (command == "bench" && (argc == 4 || argc == 5) &&
-        std::string_view(argv[2]) == "--suite" && std::string_view(argv[3]) == "gpu_kernels") {
+    if (command == L"bench" && (argc == 4 || argc == 5) &&
+        std::wstring_view(argv[2]) == L"--suite" && std::wstring_view(argv[3]) == L"gpu_kernels") {
         if (argc == 4) {
             return runGpuBench(false);
         }
-        if (std::string_view(argv[4]) == "--json") {
+        if (std::wstring_view(argv[4]) == L"--json") {
             return runGpuBench(true);
         }
+    }
+    if (command == L"soak") {
+        return runGpuSoak(argc - 2, argv + 2);
     }
 
     std::cerr << "Invalid arguments. Run arcmesh --help for usage.\n";

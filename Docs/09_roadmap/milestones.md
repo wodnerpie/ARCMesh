@@ -18,6 +18,12 @@ This is a research engineering project, potentially years of iterative work for 
 
 G4 can begin alongside classical work conceptually but one GPU job at a time. G6 can be implemented before G5 if classical geometry is available and surface refinement is the primary quality bottleneck. Do not let architecture rewrites postpone G3. Keep a baseline working at each gate. For each stage document measured wall time, memory, failures and next blocker.
 
+## G0 platform review
+
+The initial platform baseline is verified and G1 can begin. The [environment lock](../../environment.lock.json) records the tested Windows compiler, runtime and driver. [GPU diagnostics](../02_platform/windows_toolchain.md#gpu-smoke-check) verified the physical A770 and Level Zero; the [kernel suite](../02_platform/profiling.md#t003-kernel-suite-and-xmx-evidence) verified ESIMD and native DPAS; the [library audit](../02_platform/library_probes.md) verified representative gradient paths; and the [soak and restart test](../08_engineering/recovery.md#t005-gpu-soak-and-restart) demonstrated bounded allocations and repeatable recovery.
+
+Extended stability, cross-queue/pinned staging, production checkpointing and broader kernel/library coverage remain follow-up checks before long reconstruction or training runs.
+
 ## Frontier research backlog (after vertical slice)
 
 Priority A: robust sparse SfM graph and learned descriptor, streamed multi-mode stereo, uncertainty calibration, adaptive SDF/mesh refinement, texture-aware high-res evidence, memory/compute scheduling. Priority B: global incremental hybrid SfM, sparse epipolar attention, locally learned recurrent depth updates, differentiable pose correction, adaptive extraction transitions, high-res submaps. Priority C: learned local field initialization, inverse reflectance with constrained illumination, dynamic/rolling shutter models, optional 2DGS/diffusion alternatives, GPU sparse BA. C research is valuable but not required for initial static-scene frontier target. Test each with [experiment plan](../07_validation/experiments.md).
