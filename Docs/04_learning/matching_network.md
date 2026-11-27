@@ -1,0 +1,27 @@
+# Locally trained correspondence and retrieval network
+
+Goal: improve registration and robust matching beyond classical SIFT without importing a pretrained model. Start with a descriptor network rather than pose regression. Geometry remains the source of truth. Inspiration: dense/local matching in [MASt3R](https://github.com/naver/mast3r) and [DUSt3R](https://github.com/naver/dust3r); their released weights are prohibited. The design below is proposed.
+
+## Model v0
+
+Use a small fully convolutional encoder: stem 3×3 stride 2, stages with channel widths e.g. 32/64/96, two residual blocks each, multi-scale features at 1/2,1/4,1/8; optional lightweight decoder. Descriptor head outputs 64 or 96 L2-normalized channels, detection/reliability head outputs local logits. Group/layer normalization rather than fragile small-batch batch norm; use supported oneDNN primitives or custom fused kernels. Start with classical keypoints and learned descriptors at positions; only later train detector. Use 1M–3M parameter target as a design hypothesis, actual count calculated from graph. Pad channels for XMX; test compute/memory vs smaller models. Native C++ training, all random initialization.
+
+## Positive and negative mining
+
+Local SfM tracks with ≥3 diverse verified views and low reprojection error give correspondences. Project 3D tracks or use verified observed keypoints; ensure augmentation coordinates update positions. Positives: same track across views, known geometric image warp (affine/photometric transforms from same image), consistent multi-scale patches. Negatives: different tracks far enough apart in projected geometry, same-image distinct physical points, hard near-descriptor alternatives. Do not mark unobserved tracks as negatives solely because correspondence is unknown. Repetitive structures cause ambiguous labels; filter using geometry and allow multiple hypotheses.
+
+InfoNCE example for normalized descriptors `a,b` with temperature τ:
+
+`L_i = -log exp(a_i·b_pos/τ) / Σ_j exp(a_i·b_j/τ)`
+
+Use stable logsumexp, mask ambiguous pairs, optionally symmetric loss. Hard negatives from local batch or bounded memory queue; stale features should be refreshed. Add cycle consistency for A→B→C, inlier classification, descriptor augmentation invariance. Detector training with repeatability/covisibility target and spatial diversity, penalize trivial all-ones score. Calibration for match confidence on held-out track residuals. Use photometric augmentations without invalid geometry; if crop/rotate, propagate transforms to K/points.
+
+## Native matching path
+
+At inference, normalize descriptor blocks, XMX FP16/BF16 GEMM with FP32 accumulation, streamed top-k and mutual nearest. For high-resolution dense maps, use coarse retrieval then epipolar band/local search; avoid all-pixel cross-product. Optional sparse cross-attention on candidate matches: shared 2–4 blocks, local geometric relative embeddings, top-k candidate graph, Q/K/V projections on XMX, stable per-row softmax and masked edges. Do not let network assign pose unanchored by RANSAC. Train after descriptor baseline passes.
+
+Retrieval: pool descriptor maps with locally trained aggregation or classical vocabulary; test recall@K on physical overlapping views, graph connectivity, false positives and query cost. Use scene graph expansion when descriptors fail under view change. Learned matching should be optional when no checkpoint exists.
+
+## Evaluation and failure cases
+
+Measure verified inliers, spatial coverage, track length, pose error on synthetic/benchmark data, registration percentage and total time/memory. Descriptor recall alone is insufficient. Train/test split by site and object instance; prevent using the same SfM graph in validation and training. Ablate feature widths, detector vs classical, contrastive negatives, local attention, geometric prior, XMX vs FP32. Look at textureless, specular, repeated patterns, extreme viewpoint and exposure. Use fallback SIFT if learned branch is worse on specific images; fusion of candidate sets must still be geometrically verified. Train only if incremental quality per local GPU-hour justifies the work.

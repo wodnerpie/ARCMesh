@@ -1,0 +1,44 @@
+# First implementation backlog (agent-ready)
+
+The following tasks are intended to be implemented sequentially with verifiable outputs. No downloaded learned weights, no cloud or CUDA, native Windows only. Each task records files changed, build/test commands, measured results, and remaining problems. Do not claim code compiles until actually built on target machine.
+
+## Sprint 0 — prove the platform
+
+- T001: create CMake native C++20 skeleton, `arcmesh doctor`; enumerate A770 and Level Zero, log env, strict selection. Compile minimal probe from [Windows setup](../02_platform/windows_toolchain.md).
+- T002: allocator + event-safe USM buffer, async error handler, memory budget and cancellation; unit tests for lifetimes/overflow/OOM.
+- T003: microbench suite for copies, reductions, scan, GEMM and ESIMD, CPU correctness. Query `joint_matrix` combos; implement one valid XMX kernel and confirm execution path. Save JSON results.
+- T004: compile oneDNN forward and backward shape probes; tiny-dpcpp-nn native C++ build and gradient audit; optional Embree SYCL ray probe. Record exactly what works and fails. Keep custom fallback plan.
+- T005: lock environment and soak test bounded workloads. Simulate restart and checkpoint. Gate G0 review.
+
+## Sprint 1 — camera and geometry
+
+- T010: image decoder, EXIF orientation, linear color, pyramid and tile cache; tests on odd resolution and orientation.
+- T011: camera models and projection/unprojection, SE(3), FP64 CPU reference and SYCL kernel. Analytic generator for two-camera plane and sphere. Gradient and coordinate tests.
+- T012: import COLMAP sparse models and implement CPU reference command wrapper or library interface; verify reprojection parity. No learned default features. Run actual photos and produce cameras/tracks diagnostic.
+- T013: CPU scalar plane sweep for two/three calibrated views; exact known geometry, occlusion and flat patch tests. Establish depth conventions.
+- T014: SYCL streamed plane sweep, cost kernel and reductions, compare CPU. Test tile boundaries and high-res memory.
+- T015: multi-view PatchMatch with candidate propagation/geometry consistency and confidence. Compare against sweep; log failure patterns.
+
+## Sprint 2 — functional mesh
+
+- T020: sparse TSDF fusion and free-space evidence; CPU reference and GPU integration. Test thin rods/planes, unknown cells and signs.
+- T021: streamed Marching Cubes, edge IDs, seam tests; export PLY and report metrics on analytic shapes.
+- T022: UV atlas and visibility-aware texture baking; CPU BVH then GPU/SYCL or Embree candidate. Export GLB, validate Blender/import and checkerboard alignment.
+- T023: full `reconstruct` CLI with stage DAG, checkpoints, budget and failure report. Run small real object from RGB images to mesh. Freeze geometry-only baseline.
+
+## Sprint 3 — trainable modules and surface
+
+- T030: tensor and explicit reverse graph, basic ops/AdamW, finite-difference tests and tiny training regression.
+- T031: native CNN encoder, descriptor loss on local SfM tracks; run 1k step smoke, held-out registration comparison. Scale only if better.
+- T032: differentiable calibrated warp/correlation and compact stereo recurrent network; classical pseudo-label builder and RGB-only losses. Gradient and coverage checks before pilot.
+- T033: global hash SDF, tiny MLP, hash interpolation, SDF initialization and numerical spatial gradients. Tiny synthetic exact surface test (eval only).
+- T034: NeuS-style renderer and backward; plane/sphere/color/alpha tests; train one scene from RGB/depth priors, measure mesh before/after.
+- T035: high-res ray tiling/recompute, field extraction, refine geometry and texture. Compare quality under memory cap. Gate G6.
+
+## Agent constraints
+
+Use source references and local compiler help, do not invent APIs. Prefer small commits with executable tests, update ADRs only when measured. Avoid downloading huge datasets before manifest and license. Never silently change goals (e.g. train on imported weights, substitute GPU or WSL, use only splats). If a source library is incompatible, isolate the failed contract and implement a native substitute rather than abandoning target. No test-set tuning. Each task result includes exact commands run, exit codes, hashes, numeric results, unresolved compatibility and next actionable work. See [repository](../08_engineering/repository.md) and [experiments](../07_validation/experiments.md).
+
+## First-pass data infrastructure (revision 0.2)
+
+Alongside platform/repository bring-up, establish a minimal dataset manifest and configurable mounted-source/local-cache paths; measure the Storage Box and validate a small staged multi-view sample. See [storage and cache](../06_data/storage_and_cache.md) and [public dataset catalog](../06_data/public_dataset_catalog.md). Do not bulk download or impose an arbitrary cache size during this pass. Keep later optimizations contingent on actual I/O and GPU utilization measurements.
