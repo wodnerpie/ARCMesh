@@ -18,6 +18,21 @@ For a reference pixel p and inverse depth ρ: `X_r=K_r^-1 p / ρ`, `X_s=R_s R_r�
 
 For geometry uncertainty, disparity in rectified stereo approximately `d=fB/Z`; `σ_Z≈Z² σ_d/(fB)`. Distant surfaces or tiny baselines are poorly constrained. Use this in depth search range, fusion weights and confidence instead of constant thresholds. Triangulation angle should be reported, not just reprojection error. Pure rotation, planar homography degeneracies, repeated patterns, insufficient parallax, unobservable focal length and rolling-shutter motion cause valid-looking but wrong solutions.
 
+## T011 camera and pose implementation
+
+`src/geometry` now implements the double-precision contract; `src/gpu/camera.cpp` is the first float SYCL consumer.
+
+- **Rigid transforms and SE(3).** `Rigid3` stores world-to-camera `R, t`; `apply`, `applyInverse`, `compose`, `inverse` and `center` follow `Xc = R Xw + t` and `C = -Rᵀt`. Twists use `[omega, upsilon]`. `se3Exp`/`se3Log` and `so3Exp`/`so3Log` use closed-form formulas with series expansions near zero and a symmetric-part axis recovery near π. `perturbLeft` is `exp(delta) * T` (camera-frame delta); `perturbRight` is `T * exp(delta)` (parent-frame delta). Jacobians in this milestone use the left convention.
+- **Camera models.** `Pinhole` and `RadialTangential` (Brown-Conrady `k1,k2,p1,p2,k3`) are supported. Projection computes normalized coordinates, applies distortion, then `K`; it requires finite values and camera-space `z > 1e-6` but does not clip to image bounds. `inImage` uses the inclusive integer-center extent `[0,width-1]×[0,height-1]`. Unprojection removes distortion with a damped Newton solve (20 iterations, residual and determinant rejection), multiplies by camera-z depth, then applies `Rᵀ` and `-t`.
+- **Jacobians.** `projectionJacobianCamera` is the analytic 2×3 derivative including distortion. `projectionJacobianWorld` multiplies by `R`. `projectionJacobianPoseLeft` is the 2×6 derivative for `exp(delta) * T`; it composes the camera-space derivative with `[-[Xc]×, I]`. Tests compare every column with central differences, including a pose near π.
+- **Image-coordinate transforms.** `scaledIntrinsics` implements the half-pixel convention `c' = s(c+0.5)-0.5`, `f'=sf`; `croppedIntrinsics` subtracts the crop origin from the principal point. Projection of the same camera ray maps to the expected resized pixel.
+- **Synthetic scenes.** `makeTwoCameraPlaneScene` and `makeTwoCameraSphereScene` place camera 0 at the origin and camera 1 at `+baseline` on X, both looking down `+Z`. The generator computes its own pinhole projections rather than calling `project()`. The plane is fronto-parallel; the sphere marks a point visible only when its radial normal faces that camera. Tests check generated pixels/depths, image validity and unprojection back to the exact 3D point.
+- **GPU path.** `arcmesh_gpu` exposes batched float `projectPoints` and `unprojectPixels` over the shared `DeviceContext`. Projection applies the full world-to-camera pose, distortion and validity check on device. Unprojection runs the Newton distortion inversion and `Rᵀ` transform in float. The A770 test compares every result with the FP64 CPU path: valid flags must match, valid pixels stay within 0.02 px, camera depth within 1e-4, and unprojected world points within 1e-4 scene units. It covers pinhole, distorted, plane, sphere, invalid-depth, empty and odd batch cases.
+
+Randomized CPU tests use a fixed seed over 120 poses/models, including rotations near zero and π, then require project→unproject roundtrips within 1e-8. A similarity test scales world points and camera translation together and checks identical pixels with camera depth scaled by the same factor.
+
+Limits: no fisheye, rolling shutter, triangulation, bundle adjustment or COLMAP model import yet; `so3Log` near π is reconstructed to about 1e-7 in the current tests. T012 handles sparse model import; T013 handles multi-view depth/triangulation.
+
 ## Required tests
 
 - Project and unproject synthetic points across random camera poses and all supported distortion models; FP64 reference, float GPU tolerance set from normalized scene scale.

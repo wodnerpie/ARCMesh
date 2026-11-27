@@ -1,9 +1,19 @@
 cmake_minimum_required(VERSION 3.25)
 project(ARCMesh VERSION 0.1.0 LANGUAGES CXX)
 
+add_library(arcmesh_geometry STATIC
+    src/geometry/camera.cpp
+    src/geometry/se3.cpp
+    src/geometry/synthetic.cpp
+)
+target_compile_features(arcmesh_geometry PUBLIC cxx_std_20)
+target_include_directories(arcmesh_geometry PUBLIC src)
+set_target_properties(arcmesh_geometry PROPERTIES CXX_EXTENSIONS OFF)
+
 add_library(arcmesh_gpu STATIC
     src/gpu/bench.cpp
     src/gpu/bench_matrix.cpp
+    src/gpu/camera.cpp
     src/gpu/doctor.cpp
     src/gpu/runtime.cpp
     src/gpu/soak.cpp
@@ -19,7 +29,7 @@ set(ARCMESH_SYCL_COMPILE_OPTIONS
 )
 target_compile_options(arcmesh_gpu PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
 target_link_options(arcmesh_gpu INTERFACE -fsycl)
-target_link_libraries(arcmesh_gpu PRIVATE dxgi)
+target_link_libraries(arcmesh_gpu PRIVATE dxgi arcmesh_geometry)
 
 add_library(arcmesh_image STATIC
     src/image/color.cpp
@@ -95,4 +105,18 @@ if(BUILD_TESTING)
             "-Dimage=${CMAKE_CURRENT_SOURCE_DIR}/tests/images/orientation6.tiff"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/image/cli.cmake")
     set_tests_properties(arcmesh_image_cli PROPERTIES LABELS image TIMEOUT 60)
+
+    add_executable(arcmesh_geometry_tests tests/geometry/camera_tests.cpp)
+    set_target_properties(arcmesh_geometry_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_geometry_tests PRIVATE cxx_std_20)
+    target_link_libraries(arcmesh_geometry_tests PRIVATE arcmesh_geometry)
+    add_test(NAME arcmesh_geometry COMMAND arcmesh_geometry_tests)
+    set_tests_properties(arcmesh_geometry PROPERTIES LABELS geometry TIMEOUT 60)
+
+    add_executable(arcmesh_gpu_camera_tests tests/gpu/camera.cpp)
+    set_target_properties(arcmesh_gpu_camera_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_options(arcmesh_gpu_camera_tests PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+    target_link_libraries(arcmesh_gpu_camera_tests PRIVATE arcmesh_gpu)
+    add_test(NAME arcmesh_gpu_camera COMMAND arcmesh_gpu_camera_tests)
+    set_tests_properties(arcmesh_gpu_camera PROPERTIES LABELS gpu TIMEOUT 120 RUN_SERIAL TRUE)
 endif()

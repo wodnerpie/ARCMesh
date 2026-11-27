@@ -54,6 +54,17 @@ T010 implements the CPU-only image foundation in `src/image`; it does not link t
 
 See the [CPU ingestion milestone](../03_geometry/ingest_and_capture.md#t010-cpu-ingestion-implementation) for evidence and limits.
 
+## Camera and pose contract
+
+T011 implements the camera contract in `src/geometry/camera.h` and `src/geometry/se3.h`; `src/gpu/camera.cpp` is its float SYCL batch path.
+
+- `Camera` carries `id`, image size, `Intrinsics`, a world-to-camera `Rigid3` and `calibrationVersion`. `Intrinsics` supports pinhole and radial-tangential `k1,k2,p1,p2,k3`.
+- `Rigid3` is `Xc = R Xw + t`. SE(3) twists are `[omega, upsilon]`. `perturbLeft` uses `exp(delta) * T`; the 2×6 pose Jacobian also uses this convention. `se3Log`/`so3Log` are stable at zero and near π.
+- `project`/`projectCamera` return pixel/depth plus an explicit validity flag; projection does not apply image bounds. `inImage` uses inclusive integer pixel centers. `unproject` requires positive camera-z depth and returns both camera and world points.
+- `scaledIntrinsics` uses the half-pixel convention and `croppedIntrinsics` subtracts the crop origin. Do not mix these with normalized texture coordinates.
+- The float GPU path accepts `Camera` on the host (`toFloatCamera`), returns explicit validity, and is checked against the FP64 CPU reference. Reuse one `DeviceContext` across projection/unprojection calls; do not retain device pointers.
+- Synthetic plane and sphere scenes are test fixtures, not production data. They establish the two-camera baseline and visibility conventions before T012/T013 add COLMAP import and multi-view geometry.
+
 ## GPU runtime contract
 
 T002 implements [`DeviceContext` and `Buffer<T>`](../../src/gpu/runtime.h) for one worker and one in-order queue. `allocate<T>(count)` returns a move-only buffer. Pass every touched buffer to `submit`; its command group receives the corresponding typed pointers. `wait(event)` completes submitted work before reporting failure or cancellation, and `checkpoint()` checks for both between work units. A caller may request cancellation through its `std::stop_source`; in-flight kernels are allowed to finish. The first async failure stays recorded and prevents further allocations or submissions on that context.

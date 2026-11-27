@@ -28,6 +28,8 @@ Use `arcmesh soak --run DIRECTORY --steps N` for a bounded GPU stability run wit
 
 Inspect an image's hash, EXIF orientation and linear pyramid with `arcmesh image --input PATH --json`. See the [CPU ingestion milestone](Docs/03_geometry/ingest_and_capture.md#t010-cpu-ingestion-implementation) and the committed [image fixtures](tests/images/README.md).
 
+Camera/pose math and the floating-point A770 project/unproject kernel run as the `arcmesh_geometry` and `arcmesh_gpu_camera` CTest cases. See the [camera and pose implementation](Docs/03_geometry/cameras.md#t011-camera-and-pose-implementation).
+
 ## Project docs
 
 - [Research and engineering overview](Docs/README.md)

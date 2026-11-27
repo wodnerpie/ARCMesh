@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "verified_date": "2026-11-27",
-  "scope": "T001–T005 and T010: native build, Level Zero execution, GPU runtime, kernel benchmarks, library conformance, bounded soak/restart, and CPU image ingestion",
+  "scope": "T001–T005, T010 and T011: native build, Level Zero execution, GPU runtime, kernel benchmarks, library conformance, bounded soak/restart, CPU image ingestion, and camera/SE(3) math with GPU parity",
   "os": {
     "name": "Windows 11 Pro x64",
     "build": "26300.10075",
@@ -51,6 +51,13 @@
     "verified_formats": ["png-8", "png-16", "jpeg", "tiff"],
     "icc_conversion": "presence detected only; pixels assumed sRGB"
   },
+  "geometry_stack": {
+    "camera_models": ["pinhole", "radial_tangential_k1_k2_p1_p2_k3"],
+    "pose_convention": "world-to-camera SE(3), twist [omega, upsilon], left update exp(delta) * T",
+    "cpu_precision": "float64",
+    "gpu_precision": "float32",
+    "gpu_parity": "projection <= 0.02 px and depth <= 1e-4; unprojection <= 1e-4 world units"
+  },
   "optional_probes": {
     "build_type": "RelWithDebInfo",
     "onednn": {
@@ -79,6 +86,8 @@
     "gpu_soak_baseline": "benchmarks/kernels/t005-a770-soak.json",
     "checkpoint_process_restart_and_corruption_recovery": "passed on local NTFS",
     "image_decode_orientation_pyramid_and_tile_cache": "passed",
-    "ctest_passed_per_preset": 8
+    "camera_projection_unprojection_se3_and_jacobians": "passed",
+    "gpu_camera_projection_and_unprojection_parity": "passed on Arc A770",
+    "ctest_passed_per_preset": 10
   }
 }
