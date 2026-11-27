@@ -1,13 +1,13 @@
 # Suggested code repository layout and build discipline
 
-This ZIP is documentation only. The future engine repository should be deliberately structured for long-term native development and isolated subsystem replacement.
+The [initial build](../../README.md#build-on-windows) provides a native CLI and CTest smoke check. The proposed layout below shows where to add subsystems as they are implemented.
 
 ```
 arcmesh/
   CMakeLists.txt
   CMakePresets.json
   cmake/                    # pinned compiler, feature probes, third-party
-  docs/                     # this library + maintained ADRs
+  Docs/                     # this library + maintained ADRs
   include/arcmesh/          # stable public C++ interfaces
   src/
     core/                   # types, logging, errors, checksums, config

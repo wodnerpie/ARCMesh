@@ -1,0 +1,5 @@
+/.tools/
+/build/
+/data/
+/runs/
+/CMakeUserPresets.json

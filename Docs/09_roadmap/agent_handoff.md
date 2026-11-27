@@ -1,6 +1,6 @@
 # Handoff instructions for an autonomous coding agent
 
-This is a practical development brief to attach to future coding sessions. It describes the intended engine, not a command to modify the user's system without approval.
+This is a practical development brief to attach to future coding sessions. When a required development tool is missing, follow the [Windows toolchain installation policy](../02_platform/windows_toolchain.md#installation-and-lockfile).
 
 ## Objective and constraints
 

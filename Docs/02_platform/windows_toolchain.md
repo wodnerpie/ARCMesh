@@ -4,7 +4,13 @@ Primary references: [oneAPI 2026 toolkit requirements](https://www.intel.com/con
 
 ## Installation and lockfile
 
-Install a compatible Intel Arc Windows DCH driver and oneAPI DPC++/C++ compiler, then Visual Studio 2022 Build Tools with Desktop development with C++, Windows SDK, CMake and Ninja. Choose a oneAPI release supported by the installed compiler/MSVC/driver. The 2026 release notes are a starting point, not a claim that the latest driver is best for this board. Keep a last-known-good tuple; test updates before adopting. Use native x64 Developer Command Prompt and Intel environment setup script (actual install path/version can differ).
+Check existing installations first: a compatible Intel Arc Windows DCH driver, oneAPI DPC++/C++ compiler, Visual Studio 2022 Build Tools with Desktop development with C++, Windows SDK, CMake, and Ninja. Choose a oneAPI release compatible with the installed MSVC toolset and driver. The 2026 release notes are a starting point; keep a last-known-good combination and test updates before adopting them.
+
+The owner authorizes installing development tools required by ARC Mesh, including oneAPI, compilers, and SDKs. Prefer vendor-supported isolated installs or portable distributions under the project's Git-ignored `.tools/` directory. Use an installer-managed location when project-local installation is unsupported, and record the version and activation steps. Prefer changing the build shell's environment over changing the machine-wide `PATH`. Driver and Windows system setting changes still require separate approval.
+
+Use the x64 Visual Studio Developer Command Prompt and the environment setup script for the chosen oneAPI release. See the [root build instructions](../../README.md#build-on-windows) for the tested command sequence; installation paths and script names may differ.
+
+The initial CLI builds and passes CTest with oneAPI 2026.1.0, MSVC toolset 14.44.35207, Windows SDK 10.0.28000.0, CMake 3.31.0, and Ninja 1.12.1. This verifies the host build; GPU conformance is a separate gate below.
 
 Illustrative commands in **cmd.exe** (not a tested installation script):
 
@@ -17,7 +23,7 @@ cmake --version
 ninja --version
 ```
 
-If tools are absent, open Intel oneAPI command prompt or invoke the installed `setvars.bat` / version-specific environment setup in that same cmd session. Calling a batch script from an unrelated PowerShell process will not necessarily persist its environment. Log `icx-cl --version`, `icpx --version` when available and `sycl-ls` output. Check Windows GPU driver, WDDM version, RAM and CPU, disk free space. Pin versions in `environment.lock.json` including exact DLL locations, compiler flags, dependency commit hashes, GPU PCI identity, OS build, driver and feature probe outputs.
+If the installed tools are missing from `PATH`, invoke the oneAPI setup script in the same `cmd.exe` session that will run the build. A child process started from PowerShell cannot change its parent's environment. Log `icx-cl --version`, `icpx --version` when available and `sycl-ls` output. Check Windows GPU driver, WDDM version, RAM and CPU, disk free space. Pin versions in `environment.lock.json` including exact DLL locations, compiler flags, dependency commit hashes, GPU PCI identity, OS build, driver and feature probe outputs.
 
 ## Minimal compile experiment
 
