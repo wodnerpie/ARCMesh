@@ -50,6 +50,7 @@ T010 implements the CPU-only image foundation in `src/image`; it does not link t
 - 8- or 16-bit sRGB channels use the exact piecewise sRGB transfer function into linear FP32; alpha remains straight coverage in [0, 1]. Values are clamped to the sRGB domain. ICC profile *presence* is detected (PNG `iCCP`, JPEG APP2, TIFF tag 34675) and recorded, but ICC-to-sRGB conversion is not implemented in T010; the decoder assumes sRGB and sets `colorConverted = false`.
 - `buildPyramid` performs 2:1 area averaging in linear light, with ceil dimensions and odd trailing rows/columns averaging their single available pixel. Each level stores the actual `scaleX`/`scaleY` from level zero. This is a tile/display pyramid, not a Gaussian scale space.
 - `TileKey { imageId, level, x, y, photometricVersion }` identifies a core tile. `extractTile` returns the core plus a clipped halo and an FNV-1a checksum. `TileCache` is a thread-safe LRU bounded by pixel bytes; the loader runs outside the cache lock. Tiles are in memory only for now.
+- `probeImage` reads dimensions and normalized EXIF orientation without converting pixels; use it for manifest and COLMAP image-file checks.
 - One full-frame WIC readback is limited to 4 GiB. Tiled decode for very large images, on-disk tile persistence, RAW/video inputs and quality masks remain follow-ups.
 
 See the [CPU ingestion milestone](../03_geometry/ingest_and_capture.md#t010-cpu-ingestion-implementation) for evidence and limits.
@@ -64,6 +65,14 @@ T011 implements the camera contract in `src/geometry/camera.h` and `src/geometry
 - `scaledIntrinsics` uses the half-pixel convention and `croppedIntrinsics` subtracts the crop origin. Do not mix these with normalized texture coordinates.
 - The float GPU path accepts `Camera` on the host (`toFloatCamera`), returns explicit validity, and is checked against the FP64 CPU reference. Reuse one `DeviceContext` across projection/unprojection calls; do not retain device pointers.
 - Synthetic plane and sphere scenes are test fixtures, not production data. They establish the two-camera baseline and visibility conventions before T012/T013 add COLMAP import and multi-view geometry.
+
+## COLMAP model contract
+
+T012 implements classic COLMAP text import in `src/colmap/model.h`. `ColmapModel` owns cameras, images and 3D points with explicit IDs, raw camera parameters and converted `Intrinsics`. `loadColmapTextModel` validates IDs, references, tracks, parameter counts, quaternion norms and relative image names. Unsupported camera models fail rather than being silently reinterpreted.
+
+COLMAP image poses are world-to-camera with Hamilton quaternions `(QW,QX,QY,QZ)`. COLMAP's pixel convention is corner-based (top-left center `(0.5,0.5)`); `ColmapCamera::intrinsics` and `ColmapObservation::pixel` are converted to ARC Mesh's integer-center convention. `cameraForImage` returns the T011 `Camera` used by projection and Jacobian code.
+
+`diagnoseColmapModel` is the CPU reference diagnostic: it reprojects every track observation, reports pixel error statistics and the delta against COLMAP's stored point error, and can probe image files through `probeImage` without decoding pixels. Tracks can contain repeated image IDs when present in the source model; the count is reported. Text models only; binary models, rigs/frames and feature matching/mapping are not implemented.
 
 ## GPU runtime contract
 

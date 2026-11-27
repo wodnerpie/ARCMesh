@@ -43,8 +43,17 @@ target_include_directories(arcmesh_image PUBLIC src)
 set_target_properties(arcmesh_image PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(arcmesh_image PRIVATE windowscodecs ole32 bcrypt)
 
+add_library(arcmesh_colmap STATIC
+    src/colmap/diagnostics.cpp
+    src/colmap/model.cpp
+)
+target_compile_features(arcmesh_colmap PUBLIC cxx_std_20)
+target_include_directories(arcmesh_colmap PUBLIC src)
+set_target_properties(arcmesh_colmap PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(arcmesh_colmap PUBLIC arcmesh_geometry PRIVATE arcmesh_image)
+
 add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp src/app/bench.cpp src/app/json.cpp
-    src/app/soak.cpp src/app/soak_checkpoint.cpp src/app/image.cpp)
+    src/app/soak.cpp src/app/soak_checkpoint.cpp src/app/image.cpp src/app/colmap.cpp)
 target_compile_features(arcmesh PRIVATE cxx_std_20)
 set_target_properties(arcmesh PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(arcmesh PRIVATE
@@ -52,7 +61,7 @@ target_compile_definitions(arcmesh PRIVATE
     ARCMESH_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
     ARCMESH_BUILD_TYPE="$<CONFIG>"
 )
-target_link_libraries(arcmesh PRIVATE arcmesh_gpu arcmesh_image)
+target_link_libraries(arcmesh PRIVATE arcmesh_gpu arcmesh_image arcmesh_colmap)
 
 include(CTest)
 option(ARCMESH_ONEDNN_PROBE "Build the standalone oneDNN GPU conformance probe" OFF)
@@ -112,6 +121,15 @@ if(BUILD_TESTING)
     target_link_libraries(arcmesh_geometry_tests PRIVATE arcmesh_geometry)
     add_test(NAME arcmesh_geometry COMMAND arcmesh_geometry_tests)
     set_tests_properties(arcmesh_geometry PROPERTIES LABELS geometry TIMEOUT 60)
+
+    add_executable(arcmesh_colmap_tests tests/colmap/model_tests.cpp)
+    set_target_properties(arcmesh_colmap_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_colmap_tests PRIVATE cxx_std_20)
+    target_compile_definitions(arcmesh_colmap_tests PRIVATE
+        ARCMESH_IMAGE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/images")
+    target_link_libraries(arcmesh_colmap_tests PRIVATE arcmesh_colmap)
+    add_test(NAME arcmesh_colmap COMMAND arcmesh_colmap_tests)
+    set_tests_properties(arcmesh_colmap PROPERTIES LABELS colmap TIMEOUT 120)
 
     add_executable(arcmesh_gpu_camera_tests tests/gpu/camera.cpp)
     set_target_properties(arcmesh_gpu_camera_tests PROPERTIES CXX_EXTENSIONS OFF)

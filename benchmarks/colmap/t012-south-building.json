@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "measured_on": "2026-11-27",
+  "dataset": "COLMAP south-building example, text model from the HuggingFace colmap-testing-dataset mirror",
+  "environment": "../../environment.lock.json",
+  "camera": {
+    "id": 1,
+    "model": "SIMPLE_RADIAL",
+    "width": 3072,
+    "height": 2304,
+    "f": 2559.68,
+    "cx_corner": 1536,
+    "cy_corner": 1152,
+    "k": -0.0204997,
+    "cx_integer_center": 1535.5,
+    "cy_integer_center": 1151.5
+  },
+  "counts": {
+    "images": 128,
+    "stored_keypoints": 1420660,
+    "associated_observations": 326515,
+    "points": 61514,
+    "track_entries": 326515,
+    "duplicate_image_track_entries": 1875,
+    "min_track_length": 2,
+    "mean_track_length": 5.30797867,
+    "max_track_length": 29
+  },
+  "reprojection": {
+    "count": 326515,
+    "invalid": 0,
+    "mean_px": 0.523644254,
+    "median_px": 0.421854351,
+    "p95_px": 1.30888241,
+    "max_px": 3.98769231
+  },
+  "colmap_error_difference": {
+    "points": 61514,
+    "mean_abs_px": 0.00182498978,
+    "p95_abs_px": 0.00465329774,
+    "max_abs_px": 1.66375319
+  },
+  "image_files": {
+    "local_subset": 5,
+    "present": 5,
+    "probed": 5,
+    "dimension_mismatches": 0,
+    "note": "123 model images were intentionally not downloaded; images are not committed"
+  }
+}

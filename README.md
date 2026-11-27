@@ -30,6 +30,8 @@ Inspect an image's hash, EXIF orientation and linear pyramid with `arcmesh image
 
 Camera/pose math and the floating-point A770 project/unproject kernel run as the `arcmesh_geometry` and `arcmesh_gpu_camera` CTest cases. See the [camera and pose implementation](Docs/03_geometry/cameras.md#t011-camera-and-pose-implementation).
 
+Load and diagnose a classic COLMAP text model with `arcmesh colmap --model DIRECTORY [--images DIRECTORY] [--json]`. See the [COLMAP import section](Docs/03_geometry/sfm.md#t012-colmap-text-model-import).
+
 ## Project docs
 
 - [Research and engineering overview](Docs/README.md)

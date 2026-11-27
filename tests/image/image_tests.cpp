@@ -298,6 +298,11 @@ void testDecode()
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             "SHA-256 known vector changed.");
 
+    const auto probe = arcmesh::probeImage(fixture("orientation6.tiff"));
+    require(probe.storedWidth == 4 && probe.storedHeight == 3, "Probe stored dimensions.");
+    require(probe.width == 3 && probe.height == 4 && probe.orientation == 6,
+            "Probe must normalize orientation.");
+
     const auto odd = arcmesh::decodeImage(fixture("odd.png"));
     require(odd.metadata.storedWidth == 7 && odd.metadata.storedHeight == 5,
             "PNG stored dimensions.");

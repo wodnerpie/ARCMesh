@@ -531,6 +531,45 @@ std::string sha256Hex(std::span<const std::uint8_t> bytes)
     return hexDigest(sha256Digest(bytes));
 }
 
+ImageProbe probeImage(const std::filesystem::path& path)
+{
+    const auto bytes = readFile(path);
+    ComScope com;
+    const auto factory = createFactory();
+
+    ComPtr<IWICStream> stream;
+    checkHr(factory->CreateStream(stream.GetAddressOf()), "Create WIC stream");
+    if (bytes.size() > std::numeric_limits<DWORD>::max()) {
+        throw std::runtime_error("Image exceeds the WIC memory stream size limit.");
+    }
+    checkHr(stream->InitializeFromMemory(const_cast<BYTE*>(bytes.data()),
+                                         static_cast<DWORD>(bytes.size())),
+            "Initialize WIC stream");
+    ComPtr<IWICBitmapDecoder> decoder;
+    checkHr(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand,
+                                             decoder.GetAddressOf()),
+            "Create WIC decoder");
+    ComPtr<IWICBitmapFrameDecode> frame;
+    checkHr(decoder->GetFrame(0, frame.GetAddressOf()), "Read WIC frame");
+    UINT storedWidth = 0;
+    UINT storedHeight = 0;
+    checkHr(frame->GetSize(&storedWidth, &storedHeight), "Read WIC dimensions");
+    if (storedWidth == 0 || storedHeight == 0 ||
+        storedWidth > static_cast<UINT>(std::numeric_limits<std::int32_t>::max()) ||
+        storedHeight > static_cast<UINT>(std::numeric_limits<std::int32_t>::max())) {
+        throw std::runtime_error("Image dimensions are outside the supported range.");
+    }
+    const auto parsedOrientation = rawOrientation(bytes);
+    const auto orientation =
+        parsedOrientation ? *parsedOrientation : readOrientation(frame.Get());
+    ImageProbe probe;
+    probe.storedWidth = storedWidth;
+    probe.storedHeight = storedHeight;
+    probe.orientation = orientation;
+    orientedSize(storedWidth, storedHeight, orientation, probe.width, probe.height);
+    return probe;
+}
+
 DecodedImage decodeImage(const std::filesystem::path& path)
 {
     const auto bytes = readFile(path);
