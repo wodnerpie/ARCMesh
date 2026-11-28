@@ -19,6 +19,11 @@ constexpr double kLuminanceB = 0.0722;
     return kLuminanceR * rgb[0] + kLuminanceG * rgb[1] + kLuminanceB * rgb[2];
 }
 
+// Samples within this many pixels of the inclusive domain boundary are
+// clamped instead of rejected, so float-vs-double rounding of a projected
+// coordinate cannot flip sample validity between CPU and GPU paths.
+constexpr double kSampleEdgeEpsilon = 1e-4;
+
 // Bilinear sample at pixel-center coordinates; the inclusive valid domain is
 // [0, width-1] x [0, height-1].
 [[nodiscard]] bool sampleLuminance(const SweepImage& image, double u, double v, double& out)
@@ -28,9 +33,12 @@ constexpr double kLuminanceB = 0.0722;
     }
     const double maxX = static_cast<double>(image.width - 1);
     const double maxY = static_cast<double>(image.height - 1);
-    if (u < 0.0 || v < 0.0 || u > maxX || v > maxY) {
+    if (u < -kSampleEdgeEpsilon || v < -kSampleEdgeEpsilon || u > maxX + kSampleEdgeEpsilon ||
+        v > maxY + kSampleEdgeEpsilon) {
         return false;
     }
+    u = std::clamp(u, 0.0, maxX);
+    v = std::clamp(v, 0.0, maxY);
     const auto x0 = static_cast<std::uint32_t>(std::floor(u));
     const auto y0 = static_cast<std::uint32_t>(std::floor(v));
     const auto x1 = std::min(x0 + 1, image.width - 1);
@@ -58,9 +66,12 @@ constexpr double kLuminanceB = 0.0722;
     }
     const double maxX = static_cast<double>(source.image.width - 1);
     const double maxY = static_cast<double>(source.image.height - 1);
-    if (u < 0.0 || v < 0.0 || u > maxX || v > maxY) {
+    if (u < -kSampleEdgeEpsilon || v < -kSampleEdgeEpsilon || u > maxX + kSampleEdgeEpsilon ||
+        v > maxY + kSampleEdgeEpsilon) {
         return 0.0;
     }
+    u = std::clamp(u, 0.0, maxX);
+    v = std::clamp(v, 0.0, maxY);
     const auto x0 = static_cast<std::uint32_t>(std::floor(u));
     const auto y0 = static_cast<std::uint32_t>(std::floor(v));
     const auto x1 = std::min(x0 + 1, source.image.width - 1);

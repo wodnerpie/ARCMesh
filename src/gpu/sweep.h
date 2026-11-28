@@ -1,0 +1,98 @@
+#pragma once
+
+#include "geometry/camera.h"
+#include "geometry/sweep.h"
+#include "runtime.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace arcmesh {
+
+// Host-side linear-light float RGB image for the GPU sweep (same layout as
+// SweepImage: row-major, three floats per pixel).
+struct GpuSweepImage {
+    const float* pixels = nullptr;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+struct GpuSweepSource {
+    Camera camera;
+    GpuSweepImage image;
+    // Optional per-pixel camera-z depth map of this source (CPU sweep output),
+    // same row-major layout as the source image.
+    const SweepPixel* occlusionDepth = nullptr;
+};
+
+struct GpuSweepOptions {
+    double minDepth = 0.5;
+    double maxDepth = 8.0;
+    std::uint32_t planeCount = 64;
+    std::uint32_t patchRadius = 2;
+    std::uint32_t minSupport = 1;
+    double flatVarianceEpsilon = 1e-8;
+    bool occlusionCheck = true;
+    double occlusionMargin = 0.02;
+    // Work-group tile in pixels. Tiles only partition the launch; every pixel
+    // is computed independently, so results are identical for any tile size.
+    std::uint32_t tileWidth = 16;
+    std::uint32_t tileHeight = 16;
+};
+
+// Invalid-reason codes stored in GpuSweepPixel::reason.
+enum class GpuSweepReason : std::uint32_t {
+    valid = 0,
+    border = 1,
+    flat = 2,
+    lowSupport = 3,
+};
+
+struct GpuSweepPixel {
+    float depth = 0.0f;        // reference camera-z of the best plane (float)
+    float inverseDepth = 0.0f;
+    float cost = 0.0f;
+    float secondCost = 0.0f;
+    std::uint32_t planeIndex = 0;
+    std::uint32_t support = 0;
+    std::uint32_t valid = 0;
+    std::uint32_t reason = static_cast<std::uint32_t>(GpuSweepReason::lowSupport);
+};
+
+struct GpuSweepStats {
+    std::size_t pixelCount = 0;
+    std::size_t validCount = 0;
+    std::size_t flatCount = 0;
+    std::size_t lowSupportCount = 0;
+    std::size_t borderCount = 0;
+    double meanCost = 0.0;
+    double meanSupport = 0.0;
+    double maxPlaneStep = 0.0;
+    std::uint64_t peakOwnedBytes = 0; // DeviceContext owned bytes while running
+    double seconds = 0.0;
+};
+
+struct GpuSweepResult {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<double> planeDepths;        // same table as the CPU sweep
+    std::vector<double> planeInverseDepths;
+    std::vector<GpuSweepPixel> pixels;      // row-major, width * height
+    GpuSweepStats stats;
+};
+
+// SYCL streamed plane sweep: one kernel launch over work-group tiles; each
+// work item sweeps all planes for one reference pixel and reduces to
+// best/second cost, support and plane index. Device memory is O(W*H) state
+// plus the images — never a D*H*W cost volume. Depth conventions match the
+// CPU sweep (reference camera-z, planes uniform in inverse depth); the math
+// is float32, so compare against sweepPlanes with the parity tolerances used
+// in tests/gpu/sweep.cpp.
+[[nodiscard]] GpuSweepResult sweepPlanesGpu(DeviceContext& context,
+                                            const Camera& reference,
+                                            const GpuSweepImage& referenceImage,
+                                            const std::vector<GpuSweepSource>& sources,
+                                            const GpuSweepOptions& options);
+
+} // namespace arcmesh

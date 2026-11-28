@@ -1,6 +1,7 @@
 #include "geometry/camera.h"
 #include "geometry/sweep.h"
 #include "geometry/synthetic.h"
+#include "testkit/sweep_scene.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,7 @@ using arcmesh::SweepPixel;
 using arcmesh::SweepResult;
 using arcmesh::SweepSourceView;
 using arcmesh::Vec3;
+using namespace arcmesh::testkit;
 
 void require(bool condition, std::string_view message)
 {
@@ -47,129 +49,6 @@ void expectThrow(Action action, std::string_view message)
         return;
     }
     throw std::runtime_error(std::string(message));
-}
-
-// Test rig: 160x120 pinhole cameras, focal 130, principal point (80, 60),
-// all looking down +Z with the camera center on the world X axis. With
-// baseline 0.4 the disparity at depth 2 is exactly 26 integer pixels, so the
-// true plane maps to integer source pixels and the photo-cost minimum is
-// unique instead of spread over a subpixel plateau.
-constexpr std::uint32_t kWidth = 160;
-constexpr std::uint32_t kHeight = 120;
-constexpr double kFocal = 130.0;
-constexpr double kCx = 80.0;
-constexpr double kCy = 60.0;
-
-Camera testCamera(std::uint64_t id, double centerX, double centerZ = 0.0)
-{
-    Camera camera;
-    camera.id = id;
-    camera.width = kWidth;
-    camera.height = kHeight;
-    camera.intrinsics.model = CameraModel::pinhole;
-    camera.intrinsics.fx = kFocal;
-    camera.intrinsics.fy = kFocal;
-    camera.intrinsics.cx = kCx;
-    camera.intrinsics.cy = kCy;
-    camera.worldToCamera.translation = {-centerX, 0.0, -centerZ};
-    return camera;
-}
-
-// Deterministic smooth high-frequency RGB texture. Smooth (unlike a
-// piecewise-constant cell hash) so that 1-ulp differences in the world
-// coordinate between the renderer and the sweep's project/unproject round
-// trip cannot flip a cell at a boundary; the photo-cost minimum is then
-// exactly at zero disparity shift.
-Vec3 wallpaper(const Vec3& point, double freq = 80.0)
-{
-    return {0.5 + 0.5 * std::sin(freq * point.x + 1.3) * std::sin(0.79 * freq * point.y + 0.7),
-            0.5 + 0.5 * std::sin(0.89 * freq * point.x + 2.1) * std::cos(0.74 * freq * point.y + 1.9),
-            0.5 + 0.5 * std::cos(0.84 * freq * point.x + 0.3) * std::sin(0.96 * freq * point.y + 2.9)};
-}
-
-struct Surface {
-    Vec3 normal;
-    double d = 0.0; // n . X = d
-    double coverXMin = -std::numeric_limits<double>::infinity();
-    double coverXMax = std::numeric_limits<double>::infinity();
-    bool flat = false;
-};
-
-// Analytic pinhole renderer: nearest ray/plane intersection per pixel.
-std::vector<float> renderSurfaces(const Camera& camera, const std::vector<Surface>& surfaces,
-                                  double textureFreq = 80.0)
-{
-    std::vector<float> image(static_cast<std::size_t>(camera.width) * camera.height * 3, 0.0f);
-    const Vec3 center = camera.worldToCamera.center();
-    const auto rotationT = arcmesh::transpose(camera.worldToCamera.rotation);
-    for (std::uint32_t y = 0; y < camera.height; ++y) {
-        for (std::uint32_t x = 0; x < camera.width; ++x) {
-            const Vec3 dirCamera{(static_cast<double>(x) - camera.intrinsics.cx) /
-                                     camera.intrinsics.fx,
-                                 (static_cast<double>(y) - camera.intrinsics.cy) /
-                                     camera.intrinsics.fy,
-                                 1.0};
-            const Vec3 dirWorld = rotationT * dirCamera;
-            double bestT = std::numeric_limits<double>::infinity();
-            int bestIndex = -1;
-            for (std::size_t index = 0; index < surfaces.size(); ++index) {
-                const auto& surface = surfaces[index];
-                const double denominator = arcmesh::dot(surface.normal, dirWorld);
-                if (std::fabs(denominator) < 1e-12) {
-                    continue;
-                }
-                const double t =
-                    (surface.d - arcmesh::dot(surface.normal, center)) / denominator;
-                if (t <= 1e-9 || t >= bestT) {
-                    continue;
-                }
-                const Vec3 point = center + dirWorld * t;
-                if (point.x < surface.coverXMin || point.x > surface.coverXMax) {
-                    continue;
-                }
-                bestT = t;
-                bestIndex = static_cast<int>(index);
-            }
-            if (bestIndex >= 0) {
-                const Vec3 point = center + dirWorld * bestT;
-                const Vec3 color = surfaces[static_cast<std::size_t>(bestIndex)].flat
-                                       ? Vec3{0.5, 0.5, 0.5}
-                                       : wallpaper(point, textureFreq);
-                float* pixel = image.data() +
-                               (static_cast<std::size_t>(y) * camera.width + x) * 3;
-                pixel[0] = static_cast<float>(color.x);
-                pixel[1] = static_cast<float>(color.y);
-                pixel[2] = static_cast<float>(color.z);
-            }
-        }
-    }
-    return image;
-}
-
-SweepImage sweepImage(const std::vector<float>& image)
-{
-    return {image.data(), kWidth, kHeight};
-}
-
-SweepOptions defaultOptions(double minDepth, double maxDepth, std::uint32_t planeCount = 129)
-{
-    SweepOptions options;
-    options.minDepth = minDepth;
-    options.maxDepth = maxDepth;
-    options.planeCount = planeCount;
-    options.patchRadius = 2;
-    options.minSupport = 1;
-    return options;
-}
-
-const SweepPixel& pixelAt(const SweepResult& result, std::uint32_t x, std::uint32_t y)
-{
-    return result.pixels[static_cast<std::size_t>(y) * result.width + x];
-}
-
-std::size_t interiorCount()
-{
-    return static_cast<std::size_t>(kWidth - 4) * (kHeight - 4); // patchRadius 2
 }
 
 // Two-view exact fronto-parallel plane: depth accuracy, plane table and the

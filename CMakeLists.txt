@@ -18,6 +18,7 @@ add_library(arcmesh_gpu STATIC
     src/gpu/doctor.cpp
     src/gpu/runtime.cpp
     src/gpu/soak.cpp
+    src/gpu/sweep.cpp
 )
 target_compile_features(arcmesh_gpu PUBLIC cxx_std_20)
 target_include_directories(arcmesh_gpu PUBLIC src)
@@ -127,6 +128,7 @@ if(BUILD_TESTING)
     add_executable(arcmesh_sweep_tests tests/geometry/sweep_tests.cpp)
     set_target_properties(arcmesh_sweep_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_features(arcmesh_sweep_tests PRIVATE cxx_std_20)
+    target_include_directories(arcmesh_sweep_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_link_libraries(arcmesh_sweep_tests PRIVATE arcmesh_geometry)
     add_test(NAME arcmesh_sweep COMMAND arcmesh_sweep_tests)
     set_tests_properties(arcmesh_sweep PROPERTIES LABELS geometry TIMEOUT 180)
@@ -146,4 +148,13 @@ if(BUILD_TESTING)
     target_link_libraries(arcmesh_gpu_camera_tests PRIVATE arcmesh_gpu)
     add_test(NAME arcmesh_gpu_camera COMMAND arcmesh_gpu_camera_tests)
     set_tests_properties(arcmesh_gpu_camera PROPERTIES LABELS gpu TIMEOUT 120 RUN_SERIAL TRUE)
+
+    add_executable(arcmesh_gpu_sweep_tests tests/gpu/sweep.cpp)
+    set_target_properties(arcmesh_gpu_sweep_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_gpu_sweep_tests PRIVATE cxx_std_20)
+    target_include_directories(arcmesh_gpu_sweep_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(arcmesh_gpu_sweep_tests PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+    target_link_libraries(arcmesh_gpu_sweep_tests PRIVATE arcmesh_gpu)
+    add_test(NAME arcmesh_gpu_sweep COMMAND arcmesh_gpu_sweep_tests)
+    set_tests_properties(arcmesh_gpu_sweep PROPERTIES LABELS gpu TIMEOUT 300 RUN_SERIAL TRUE)
 endif()

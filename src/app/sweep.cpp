@@ -1,5 +1,7 @@
 #include "colmap/model.h"
 #include "geometry/sweep.h"
+#include "gpu/runtime.h"
+#include "gpu/sweep.h"
 #include "image/decode.h"
 #include "image/pyramid.h"
 #include "json.h"
@@ -13,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -28,6 +31,7 @@ struct Options {
     double scale = 0.25;
     double depthMin = 0.0;
     double depthMax = 0.0;
+    std::string device = "cpu"; // cpu | gpu | both
     bool json = false;
 };
 
@@ -93,6 +97,9 @@ Options parse(int count, wchar_t* const args[])
             options.depthMin = std::stod(needValue(index));
         } else if (flag == L"--depth-max") {
             options.depthMax = std::stod(needValue(index));
+        } else if (flag == L"--device") {
+            const std::wstring text = needValue(index);
+            options.device = std::string(text.begin(), text.end());
         } else {
             throw std::invalid_argument("Unknown sweep option.");
         }
@@ -105,7 +112,10 @@ Options parse(int count, wchar_t* const args[])
             "[--depth-max D] [--json].");
     }
     if (options.sources.size() > 2) {
-        throw std::invalid_argument("T013 sweeps support at most two sources (three views).");
+        throw std::invalid_argument("T013/T014 sweeps support at most two sources (three views).");
+    }
+    if (options.device != "cpu" && options.device != "gpu" && options.device != "both") {
+        throw std::invalid_argument("--device must be cpu, gpu or both.");
     }
     for (const auto id : options.sources) {
         if (id == options.reference) {
@@ -243,12 +253,98 @@ SparseCheck checkAgainstSparsePoints(const arcmesh::ColmapModel& model,
     return check;
 }
 
+struct ParityReport {
+    std::size_t validMismatch = 0;
+    std::size_t matched = 0; // valid pixels with CPU cost <= 0.01 (unambiguous argmin)
+    std::size_t planeExact = 0;
+    std::size_t planeOffByOne = 0;
+    std::size_t planeFar = 0;
+    std::size_t supportMismatch = 0;
+    double maxCostDiff = 0.0;
+    double maxDepthDiff = 0.0;
+    double maxPlaneStep = 0.0;
+};
+
+constexpr double kMatchedCostThreshold = 0.01;
+
+ParityReport compareCpuGpu(const arcmesh::SweepResult& cpu, const arcmesh::GpuSweepResult& gpu)
+{
+    if (cpu.width != gpu.width || cpu.height != gpu.height || cpu.planeDepths != gpu.planeDepths) {
+        throw std::runtime_error("CPU/GPU results are not comparable.");
+    }
+    ParityReport report;
+    report.maxPlaneStep = cpu.stats.maxPlaneStep;
+    for (std::size_t index = 0; index < cpu.pixels.size(); ++index) {
+        const auto& c = cpu.pixels[index];
+        const auto& g = gpu.pixels[index];
+        if (c.valid != (g.valid != 0)) {
+            ++report.validMismatch;
+            continue;
+        }
+        if (!c.valid || c.cost > kMatchedCostThreshold) {
+            continue;
+        }
+        ++report.matched;
+        if (c.support != g.support) {
+            ++report.supportMismatch;
+        }
+        const auto diff =
+            std::abs(static_cast<long>(c.planeIndex) - static_cast<long>(g.planeIndex));
+        if (diff == 0) {
+            ++report.planeExact;
+        } else if (diff == 1) {
+            ++report.planeOffByOne;
+        } else {
+            ++report.planeFar;
+        }
+        report.maxCostDiff =
+            std::max(report.maxCostDiff, std::fabs(c.cost - static_cast<double>(g.cost)));
+        report.maxDepthDiff =
+            std::max(report.maxDepthDiff, std::fabs(c.depth - static_cast<double>(g.depth)));
+    }
+    return report;
+}
+
+// Host-side view of a GPU result in CPU result shape, for the sparse check.
+arcmesh::SweepResult asSweepResult(const arcmesh::GpuSweepResult& gpu)
+{
+    arcmesh::SweepResult result;
+    result.width = gpu.width;
+    result.height = gpu.height;
+    result.planeDepths = gpu.planeDepths;
+    result.planeInverseDepths = gpu.planeInverseDepths;
+    result.stats = {};
+    result.stats.pixelCount = gpu.stats.pixelCount;
+    result.stats.validCount = gpu.stats.validCount;
+    result.stats.flatCount = gpu.stats.flatCount;
+    result.stats.lowSupportCount = gpu.stats.lowSupportCount;
+    result.stats.borderCount = gpu.stats.borderCount;
+    result.stats.maxPlaneStep = gpu.stats.maxPlaneStep;
+    result.stats.meanCost = gpu.stats.meanCost;
+    result.stats.meanSupport = gpu.stats.meanSupport;
+    result.pixels.resize(gpu.pixels.size());
+    for (std::size_t index = 0; index < gpu.pixels.size(); ++index) {
+        const auto& g = gpu.pixels[index];
+        auto& c = result.pixels[index];
+        c.depth = g.depth;
+        c.inverseDepth = g.inverseDepth;
+        c.cost = g.cost;
+        c.secondCost = g.secondCost;
+        c.planeIndex = g.planeIndex;
+        c.support = g.support;
+        c.valid = g.valid != 0;
+    }
+    return result;
+}
+
 void writeText(const Options& options, const LevelView& reference,
                const std::vector<LevelView>& sources, const arcmesh::DepthRange& range,
                bool rangeFromSparse, const arcmesh::SweepOptions& sweepOptions,
-               const arcmesh::SweepResult& result, const SparseCheck& check, double seconds)
+               const arcmesh::SweepResult& result, const SparseCheck& check, double seconds,
+               const arcmesh::GpuSweepResult* gpu, const ParityReport* parity)
 {
-    std::cout << "Plane sweep: model " << options.model.string() << '\n'
+    std::cout << "Plane sweep (" << options.device << "): model " << options.model.string()
+              << '\n'
               << "  Reference: image " << reference.id << " (" << reference.name << ") at scale "
               << reference.scale << " (" << reference.camera.width << 'x'
               << reference.camera.height << ")\n";
@@ -264,25 +360,44 @@ void writeText(const Options& options, const LevelView& reference,
               << "  Patch radius " << sweepOptions.patchRadius << ", min support "
               << sweepOptions.minSupport << ", occlusion check "
               << (sweepOptions.occlusionCheck ? "on" : "off") << '\n'
-              << "  Pixels: " << result.stats.pixelCount << ", valid " << result.stats.validCount
-              << ", flat " << result.stats.flatCount << ", low support "
-              << result.stats.lowSupportCount << ", border " << result.stats.borderCount << '\n'
-              << "  Mean cost " << result.stats.meanCost << ", mean support "
-              << result.stats.meanSupport << '\n'
+              << "  CPU: pixels " << result.stats.pixelCount << ", valid "
+              << result.stats.validCount << ", flat " << result.stats.flatCount
+              << ", low support " << result.stats.lowSupportCount << ", border "
+              << result.stats.borderCount << ", mean cost " << result.stats.meanCost
+              << ", mean support " << result.stats.meanSupport << ", time " << seconds << " s\n"
               << "  Sparse check vs reference track points: " << check.count << " pixels, depth "
                  "error mean " << check.mean << ", median " << check.median << ", p95 "
               << check.p95 << ", max " << check.max << ", mean relative " << check.meanRelative
-              << '\n'
-              << "  Time: " << seconds << " s\n"
-              << std::flush;
+              << '\n';
+    if (gpu != nullptr) {
+        std::cout << "  GPU (Arc A770): valid " << gpu->stats.validCount << ", flat "
+                  << gpu->stats.flatCount << ", low support " << gpu->stats.lowSupportCount
+                  << ", border " << gpu->stats.borderCount << ", mean cost "
+                  << gpu->stats.meanCost << ", mean support " << gpu->stats.meanSupport
+                  << ", peak owned " << gpu->stats.peakOwnedBytes / (1024.0 * 1024.0)
+                  << " MiB, time " << gpu->stats.seconds << " s\n";
+    }
+    if (parity != nullptr) {
+        std::cout << "  CPU/GPU parity: valid mismatches " << parity->validMismatch
+                  << ", matched " << parity->matched << ", plane exact "
+                  << (parity->matched == 0 ? 0.0 : 100.0 * parity->planeExact / parity->matched)
+                  << "%, off-by-one " << parity->planeOffByOne << ", far " << parity->planeFar
+                  << ", support mismatches " << parity->supportMismatch << ", max cost diff "
+                  << parity->maxCostDiff << ", max depth diff " << parity->maxDepthDiff
+                  << " (plane step " << parity->maxPlaneStep << ")\n";
+    }
+    std::cout << std::flush;
 }
 
 void writeJson(const Options& options, const LevelView& reference,
                const std::vector<LevelView>& sources, const arcmesh::DepthRange& range,
                bool rangeFromSparse, const arcmesh::SweepOptions& sweepOptions,
-               const arcmesh::SweepResult& result, const SparseCheck& check, double seconds)
+               const arcmesh::SweepResult& result, const SparseCheck& check, double seconds,
+               const arcmesh::GpuSweepResult* gpu, const ParityReport* parity)
 {
-    std::cout << "{\"schema_version\":1,\"model\":";
+    std::cout << "{\"schema_version\":1,\"device\":";
+    arcmesh::app::writeJsonString(std::cout, options.device);
+    std::cout << ",\"model\":";
     arcmesh::app::writeJsonString(std::cout, options.model.string());
     std::cout << ",\"images_dir\":";
     arcmesh::app::writeJsonString(std::cout, options.images.string());
@@ -314,19 +429,43 @@ void writeJson(const Options& options, const LevelView& reference,
               << ",\"occlusion_check\":" << (sweepOptions.occlusionCheck ? "true" : "false")
               << ",\"flat_variance_epsilon\":" << sweepOptions.flatVarianceEpsilon
               << ",\"occlusion_margin\":" << sweepOptions.occlusionMargin
-              << "},\"stats\":{\"pixels\":" << result.stats.pixelCount
+              << "},\"cpu\":{\"stats\":{\"pixels\":" << result.stats.pixelCount
               << ",\"valid\":" << result.stats.validCount << ",\"flat\":" << result.stats.flatCount
               << ",\"low_support\":" << result.stats.lowSupportCount
               << ",\"border\":" << result.stats.borderCount
               << ",\"max_plane_step\":" << result.stats.maxPlaneStep
               << ",\"mean_cost\":" << result.stats.meanCost
               << ",\"mean_support\":" << result.stats.meanSupport
-              << "},\"sparse_check\":{\"pixels\":" << check.count << ",\"mean_abs_depth_error\":"
-              << check.mean << ",\"median_abs_depth_error\":" << check.median
-              << ",\"p95_abs_depth_error\":" << check.p95 << ",\"max_abs_depth_error\":"
-              << check.max << ",\"mean_relative_depth_error\":" << check.meanRelative
-              << "},\"seconds\":" << seconds << "}\n"
-              << std::flush;
+              << "},\"sparse_check\":{\"pixels\":" << check.count
+              << ",\"mean_abs_depth_error\":" << check.mean
+              << ",\"median_abs_depth_error\":" << check.median
+              << ",\"p95_abs_depth_error\":" << check.p95
+              << ",\"max_abs_depth_error\":" << check.max
+              << ",\"mean_relative_depth_error\":" << check.meanRelative
+              << "},\"seconds\":" << seconds << '}';
+    if (gpu != nullptr) {
+        std::cout << ",\"gpu\":{\"stats\":{\"pixels\":" << gpu->stats.pixelCount
+                  << ",\"valid\":" << gpu->stats.validCount << ",\"flat\":" << gpu->stats.flatCount
+                  << ",\"low_support\":" << gpu->stats.lowSupportCount
+                  << ",\"border\":" << gpu->stats.borderCount
+                  << ",\"max_plane_step\":" << gpu->stats.maxPlaneStep
+                  << ",\"mean_cost\":" << gpu->stats.meanCost
+                  << ",\"mean_support\":" << gpu->stats.meanSupport
+                  << "},\"peak_owned_bytes\":" << gpu->stats.peakOwnedBytes
+                  << ",\"seconds\":" << gpu->stats.seconds << '}';
+    }
+    if (parity != nullptr) {
+        std::cout << ",\"parity\":{\"valid_mismatch\":" << parity->validMismatch
+                  << ",\"matched\":" << parity->matched
+                  << ",\"plane_exact\":" << parity->planeExact
+                  << ",\"plane_off_by_one\":" << parity->planeOffByOne
+                  << ",\"plane_far\":" << parity->planeFar
+                  << ",\"support_mismatch\":" << parity->supportMismatch
+                  << ",\"max_cost_diff\":" << parity->maxCostDiff
+                  << ",\"max_depth_diff\":" << parity->maxDepthDiff
+                  << ",\"max_plane_step\":" << parity->maxPlaneStep << '}';
+    }
+    std::cout << "}\n" << std::flush;
     if (!std::cout) {
         throw std::runtime_error("Could not write sweep diagnostic.");
     }
@@ -392,28 +531,73 @@ int runSweep(int count, wchar_t* const args[])
         sweepOptions.patchRadius = options.patch;
         sweepOptions.minSupport = options.minSupport;
 
-        std::vector<arcmesh::SweepSourceView> sourceViews;
-        for (const auto& source : sources) {
-            sourceViews.push_back({source.camera, source.image, nullptr});
+        const bool runCpu = options.device == "cpu" || options.device == "both";
+        const bool runGpu = options.device == "gpu" || options.device == "both";
+
+        arcmesh::SweepResult cpuResult;
+        double cpuSeconds = 0.0;
+        if (runCpu) {
+            std::vector<arcmesh::SweepSourceView> sourceViews;
+            for (const auto& source : sources) {
+                sourceViews.push_back({source.camera, source.image, nullptr});
+            }
+            const auto start = std::chrono::steady_clock::now();
+            cpuResult =
+                arcmesh::sweepPlanes(reference.camera, reference.image, sourceViews, sweepOptions);
+            cpuSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+                             .count();
         }
 
-        const auto start = std::chrono::steady_clock::now();
-        const auto result =
-            arcmesh::sweepPlanes(reference.camera, reference.image, sourceViews, sweepOptions);
-        const auto stop = std::chrono::steady_clock::now();
-        const double seconds =
-            std::chrono::duration<double>(stop - start).count();
+        std::optional<arcmesh::GpuSweepResult> gpuResult;
+        if (runGpu) {
+            const auto discovery = arcmesh::discoverArcDevices();
+            if (!discovery.selected) {
+                throw std::runtime_error(
+                    "GPU sweep requires the selected Arc A770; run 'arcmesh doctor' to check.");
+            }
+            arcmesh::DeviceContext context(discovery.selected->device);
+            arcmesh::GpuSweepOptions gpuOptions;
+            gpuOptions.minDepth = sweepOptions.minDepth;
+            gpuOptions.maxDepth = sweepOptions.maxDepth;
+            gpuOptions.planeCount = sweepOptions.planeCount;
+            gpuOptions.patchRadius = sweepOptions.patchRadius;
+            gpuOptions.minSupport = sweepOptions.minSupport;
+            gpuOptions.flatVarianceEpsilon = sweepOptions.flatVarianceEpsilon;
+            gpuOptions.occlusionCheck = sweepOptions.occlusionCheck;
+            gpuOptions.occlusionMargin = sweepOptions.occlusionMargin;
+            gpuOptions.tileWidth = 16;
+            gpuOptions.tileHeight = 16;
+            std::vector<arcmesh::GpuSweepSource> gpuSources;
+            for (const auto& source : sources) {
+                gpuSources.push_back({source.camera,
+                                      {source.image.pixels, source.image.width,
+                                       source.image.height},
+                                      nullptr});
+            }
+            gpuResult = arcmesh::sweepPlanesGpu(
+                context, reference.camera,
+                {reference.rgb.data(), reference.camera.width, reference.camera.height},
+                gpuSources, gpuOptions);
+        }
 
-        const auto check =
-            checkAgainstSparsePoints(model, referenceIt->second, fullReference, reference.scale, result);
+        const arcmesh::SweepResult& primary = runCpu ? cpuResult : asSweepResult(*gpuResult);
+        const auto check = checkAgainstSparsePoints(model, referenceIt->second, fullReference,
+                                                    reference.scale, primary);
+
+        std::optional<ParityReport> parity;
+        if (runCpu && runGpu) {
+            parity = compareCpuGpu(cpuResult, *gpuResult);
+        }
 
         std::cout << std::setprecision(9);
         if (options.json) {
-            writeJson(options, reference, sources, range, rangeFromSparse, sweepOptions, result,
-                      check, seconds);
+            writeJson(options, reference, sources, range, rangeFromSparse, sweepOptions, primary,
+                      check, cpuSeconds, gpuResult ? &*gpuResult : nullptr,
+                      parity ? &*parity : nullptr);
         } else {
-            writeText(options, reference, sources, range, rangeFromSparse, sweepOptions, result,
-                      check, seconds);
+            writeText(options, reference, sources, range, rangeFromSparse, sweepOptions, primary,
+                      check, cpuSeconds, gpuResult ? &*gpuResult : nullptr,
+                      parity ? &*parity : nullptr);
         }
         return 0;
     } catch (const std::exception& error) {
