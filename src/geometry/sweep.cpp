@@ -151,6 +151,248 @@ void validateSweepInputs(const Camera& reference, const SweepImage& referenceIma
 
 } // namespace
 
+double sampleSourceDepth(const SweepSourceView& source, double u, double v, bool& known)
+{
+    return sampleOcclusionDepth(source, u, v, known);
+}
+
+ReferencePatch makeReferencePatch(const Camera& reference, const SweepImage& referenceImage,
+                                  std::uint32_t patchRadius, double flatVarianceEpsilon,
+                                  std::uint32_t x, std::uint32_t y)
+{
+    ReferencePatch patch;
+    patch.x = x;
+    patch.y = y;
+    patch.radius = patchRadius;
+    const std::uint32_t radius = patchRadius;
+    if (x < radius || x >= reference.width - radius || y < radius ||
+        y >= reference.height - radius) {
+        patch.border = true;
+        return patch;
+    }
+    const std::size_t patchSize = static_cast<std::size_t>(2 * radius + 1) * (2 * radius + 1);
+    patch.samples.assign(patchSize, 0.0);
+    double sum = 0.0;
+    for (std::int32_t dy = -static_cast<std::int32_t>(radius);
+         dy <= static_cast<std::int32_t>(radius); ++dy) {
+        for (std::int32_t dx = -static_cast<std::int32_t>(radius);
+             dx <= static_cast<std::int32_t>(radius); ++dx) {
+            double value = 0.0;
+            const bool ok = sampleLuminance(referenceImage, static_cast<double>(x) + dx,
+                                            static_cast<double>(y) + dy, value);
+            if (!ok) {
+                throw std::logic_error("Interior reference patch left the image.");
+            }
+            const auto index =
+                static_cast<std::size_t>(dy + static_cast<std::int32_t>(radius)) *
+                    (2 * radius + 1) +
+                static_cast<std::size_t>(dx + static_cast<std::int32_t>(radius));
+            patch.samples[index] = value;
+            sum += value;
+        }
+    }
+    patch.mean = sum / static_cast<double>(patchSize);
+    double variance = 0.0;
+    for (const double value : patch.samples) {
+        const double delta = value - patch.mean;
+        variance += delta * delta;
+    }
+    patch.variance = variance / static_cast<double>(patchSize);
+    patch.flat = patch.variance < flatVarianceEpsilon;
+    return patch;
+}
+
+HypothesisScore scoreDepthHypothesis(const Camera& reference, const ReferencePatch& patch,
+                                     const std::vector<SweepSourceView>& sources,
+                                     const SweepOptions& options, double depth)
+{
+    HypothesisScore score;
+    const auto unprojected =
+        unproject(reference, static_cast<double>(patch.x), static_cast<double>(patch.y), depth);
+    if (!unprojected.valid) {
+        return score;
+    }
+    const std::uint32_t radius = options.patchRadius;
+    const std::size_t patchSize = static_cast<std::size_t>(2 * radius + 1) * (2 * radius + 1);
+    thread_local std::vector<double> sourcePatch;
+    sourcePatch.assign(patchSize, 0.0);
+    const double meanA = patch.mean;
+    const double varA = patch.variance;
+    double costSum = 0.0;
+    std::uint32_t support = 0;
+    std::uint32_t occluded = 0;
+    for (const auto& source : sources) {
+        const Vec3 cameraPoint = source.camera.worldToCamera.apply(unprojected.world);
+        const auto projected = projectCamera(source.camera, cameraPoint);
+        if (!projected.valid || !inImage(source.camera, projected.u, projected.v)) {
+            continue;
+        }
+        if (options.occlusionCheck && source.occlusionDepth != nullptr) {
+            bool known = false;
+            const double occlusionDepth =
+                sampleOcclusionDepth(source, projected.u, projected.v, known);
+            if (known && occlusionDepth < cameraPoint.z * (1.0 - options.occlusionMargin)) {
+                // The source sees a closer point along this ray:
+                // the hypothesis is occluded there.
+                ++occluded;
+                continue;
+            }
+        }
+        double sourceSum = 0.0;
+        bool patchOk = true;
+        for (std::int32_t dy = -static_cast<std::int32_t>(radius);
+             dy <= static_cast<std::int32_t>(radius) && patchOk; ++dy) {
+            for (std::int32_t dx = -static_cast<std::int32_t>(radius);
+                 dx <= static_cast<std::int32_t>(radius); ++dx) {
+                double value = 0.0;
+                if (!sampleLuminance(source.image, projected.u + dx, projected.v + dy, value)) {
+                    patchOk = false;
+                    break;
+                }
+                const auto index =
+                    static_cast<std::size_t>(dy + static_cast<std::int32_t>(radius)) *
+                        (2 * radius + 1) +
+                    static_cast<std::size_t>(dx + static_cast<std::int32_t>(radius));
+                sourcePatch[index] = value;
+                sourceSum += value;
+            }
+        }
+        if (!patchOk) {
+            continue;
+        }
+        const double meanB = sourceSum / static_cast<double>(patchSize);
+        double varB = 0.0;
+        double cross = 0.0;
+        for (std::size_t index = 0; index < patchSize; ++index) {
+            const double deltaB = sourcePatch[index] - meanB;
+            varB += deltaB * deltaB;
+            cross += (patch.samples[index] - meanA) * deltaB;
+        }
+        varB /= static_cast<double>(patchSize);
+        cross /= static_cast<double>(patchSize);
+        if (varB < options.flatVarianceEpsilon) {
+            // Flat source patch cannot confirm the hypothesis.
+            continue;
+        }
+        const double ncc = std::clamp(cross / std::sqrt(varA * varB), -1.0, 1.0);
+        costSum += 1.0 - ncc;
+        ++support;
+    }
+    if (support == 0) {
+        return score;
+    }
+    score.cost = costSum / static_cast<double>(support);
+    score.support = support;
+    score.occluded = occluded;
+    return score;
+}
+
+HypothesisScore scorePlaneHypothesis(const Camera& reference, const ReferencePatch& patch,
+                                     const std::vector<SweepSourceView>& sources,
+                                     const SweepOptions& options, const Vec3& normal, double d)
+{
+    HypothesisScore score;
+    if (!isFinite(normal) || !std::isfinite(d) || d <= 0.0) {
+        return score;
+    }
+    const std::uint32_t radius = options.patchRadius;
+    const std::size_t patchSize = static_cast<std::size_t>(2 * radius + 1) * (2 * radius + 1);
+    thread_local std::vector<double> sourcePatch;
+    sourcePatch.assign(patchSize, 0.0);
+    const double meanA = patch.mean;
+    const double varA = patch.variance;
+    double costSum = 0.0;
+    std::uint32_t support = 0;
+    std::uint32_t occluded = 0;
+    for (const auto& source : sources) {
+        double sourceSum = 0.0;
+        bool patchOk = true;
+        for (std::int32_t dy = -static_cast<std::int32_t>(radius);
+             dy <= static_cast<std::int32_t>(radius) && patchOk; ++dy) {
+            for (std::int32_t dx = -static_cast<std::int32_t>(radius);
+                 dx <= static_cast<std::int32_t>(radius); ++dx) {
+                const auto ox = static_cast<std::uint32_t>(static_cast<std::int64_t>(patch.x) + dx);
+                const auto oy = static_cast<std::uint32_t>(static_cast<std::int64_t>(patch.y) + dy);
+                // Undistorted ray of the offset pixel (depth 1), then the
+                // plane depth along that ray.
+                const auto rayPoint = unproject(reference, static_cast<double>(ox),
+                                                static_cast<double>(oy), 1.0);
+                if (!rayPoint.valid) {
+                    patchOk = false;
+                    break;
+                }
+                const Vec3 ray = rayPoint.camera; // z component exactly 1
+                const double denominator = dot(normal, ray);
+                if (!std::isfinite(denominator) || denominator <= 1e-9) {
+                    patchOk = false;
+                    break;
+                }
+                const double offsetDepth = d / denominator;
+                const auto point = unproject(reference, static_cast<double>(ox),
+                                             static_cast<double>(oy), offsetDepth);
+                if (!point.valid) {
+                    patchOk = false;
+                    break;
+                }
+                const Vec3 cameraPoint = source.camera.worldToCamera.apply(point.world);
+                const auto projected = projectCamera(source.camera, cameraPoint);
+                if (!projected.valid || !inImage(source.camera, projected.u, projected.v)) {
+                    patchOk = false;
+                    break;
+                }
+                if (options.occlusionCheck && source.occlusionDepth != nullptr) {
+                    bool known = false;
+                    const double occlusionDepth =
+                        sampleOcclusionDepth(source, projected.u, projected.v, known);
+                    if (known &&
+                        occlusionDepth < cameraPoint.z * (1.0 - options.occlusionMargin)) {
+                        ++occluded;
+                        patchOk = false;
+                        break;
+                    }
+                }
+                double value = 0.0;
+                if (!sampleLuminance(source.image, projected.u, projected.v, value)) {
+                    patchOk = false;
+                    break;
+                }
+                const auto index =
+                    static_cast<std::size_t>(dy + static_cast<std::int32_t>(radius)) *
+                        (2 * radius + 1) +
+                    static_cast<std::size_t>(dx + static_cast<std::int32_t>(radius));
+                sourcePatch[index] = value;
+                sourceSum += value;
+            }
+        }
+        if (!patchOk) {
+            continue;
+        }
+        const double meanB = sourceSum / static_cast<double>(patchSize);
+        double varB = 0.0;
+        double cross = 0.0;
+        for (std::size_t index = 0; index < patchSize; ++index) {
+            const double deltaB = sourcePatch[index] - meanB;
+            varB += deltaB * deltaB;
+            cross += (patch.samples[index] - meanA) * deltaB;
+        }
+        varB /= static_cast<double>(patchSize);
+        cross /= static_cast<double>(patchSize);
+        if (varB < options.flatVarianceEpsilon) {
+            continue;
+        }
+        const double ncc = std::clamp(cross / std::sqrt(varA * varB), -1.0, 1.0);
+        costSum += 1.0 - ncc;
+        ++support;
+    }
+    if (support == 0) {
+        return score;
+    }
+    score.cost = costSum / static_cast<double>(support);
+    score.support = support;
+    score.occluded = occluded;
+    return score;
+}
+
 SweepResult sweepPlanes(const Camera& reference, const SweepImage& referenceImage,
                         const std::vector<SweepSourceView>& sources,
                         const SweepOptions& options)
@@ -181,48 +423,18 @@ SweepResult sweepPlanes(const Camera& reference, const SweepImage& referenceImag
     }
 
     result.pixels.assign(result.stats.pixelCount, SweepPixel{});
-    const std::uint32_t radius = options.patchRadius;
-    const std::size_t patchSize = static_cast<std::size_t>(2 * radius + 1) * (2 * radius + 1);
-    std::vector<double> referencePatch(patchSize);
-    std::vector<double> sourcePatch(patchSize);
 
     for (std::uint32_t y = 0; y < reference.height; ++y) {
         for (std::uint32_t x = 0; x < reference.width; ++x) {
             SweepPixel& pixel = result.pixels[static_cast<std::size_t>(y) * reference.width + x];
-            if (x < radius || x >= reference.width - radius || y < radius ||
-                y >= reference.height - radius) {
+            const ReferencePatch patch = makeReferencePatch(reference, referenceImage,
+                                                           options.patchRadius,
+                                                           options.flatVarianceEpsilon, x, y);
+            if (patch.border) {
                 ++result.stats.borderCount;
                 continue;
             }
-
-            double sum = 0.0;
-            for (std::int32_t dy = -static_cast<std::int32_t>(radius);
-                 dy <= static_cast<std::int32_t>(radius); ++dy) {
-                for (std::int32_t dx = -static_cast<std::int32_t>(radius);
-                     dx <= static_cast<std::int32_t>(radius); ++dx) {
-                    double value = 0.0;
-                    const bool ok = sampleLuminance(referenceImage,
-                                                    static_cast<double>(x) + dx,
-                                                    static_cast<double>(y) + dy, value);
-                    if (!ok) {
-                        throw std::logic_error("Interior reference patch left the image.");
-                    }
-                    const auto index =
-                        static_cast<std::size_t>(dy + static_cast<std::int32_t>(radius)) *
-                            (2 * radius + 1) +
-                        static_cast<std::size_t>(dx + static_cast<std::int32_t>(radius));
-                    referencePatch[index] = value;
-                    sum += value;
-                }
-            }
-            const double meanA = sum / static_cast<double>(patchSize);
-            double varA = 0.0;
-            for (const double value : referencePatch) {
-                const double delta = value - meanA;
-                varA += delta * delta;
-            }
-            varA /= static_cast<double>(patchSize);
-            if (varA < options.flatVarianceEpsilon) {
+            if (patch.flat) {
                 // Flat patch: reject rather than report a perfect match.
                 ++result.stats.flatCount;
                 continue;
@@ -233,82 +445,17 @@ SweepResult sweepPlanes(const Camera& reference, const SweepImage& referenceImag
             std::uint32_t bestIndex = 0;
             std::uint32_t bestSupport = 0;
             for (std::uint32_t k = 0; k < options.planeCount; ++k) {
-                const auto unprojected = unproject(reference, static_cast<double>(x),
-                                                   static_cast<double>(y), result.planeDepths[k]);
-                if (!unprojected.valid) {
+                const HypothesisScore score = scoreDepthHypothesis(reference, patch, sources,
+                                                                   options, result.planeDepths[k]);
+                if (score.support == 0) {
                     continue;
                 }
-                double costSum = 0.0;
-                std::uint32_t support = 0;
-                for (const auto& source : sources) {
-                    const Vec3 cameraPoint = source.camera.worldToCamera.apply(unprojected.world);
-                    const auto projected = projectCamera(source.camera, cameraPoint);
-                    if (!projected.valid ||
-                        !inImage(source.camera, projected.u, projected.v)) {
-                        continue;
-                    }
-                    if (options.occlusionCheck && source.occlusionDepth != nullptr) {
-                        bool known = false;
-                        const double occlusionDepth =
-                            sampleOcclusionDepth(source, projected.u, projected.v, known);
-                        if (known &&
-                            occlusionDepth < cameraPoint.z * (1.0 - options.occlusionMargin)) {
-                            // The source sees a closer point along this ray:
-                            // the hypothesis is occluded there.
-                            continue;
-                        }
-                    }
-                    double sourceSum = 0.0;
-                    bool patchOk = true;
-                    for (std::int32_t dy = -static_cast<std::int32_t>(radius);
-                         dy <= static_cast<std::int32_t>(radius) && patchOk; ++dy) {
-                        for (std::int32_t dx = -static_cast<std::int32_t>(radius);
-                             dx <= static_cast<std::int32_t>(radius); ++dx) {
-                            double value = 0.0;
-                            if (!sampleLuminance(source.image, projected.u + dx,
-                                                 projected.v + dy, value)) {
-                                patchOk = false;
-                                break;
-                            }
-                            const auto index =
-                                static_cast<std::size_t>(dy + static_cast<std::int32_t>(radius)) *
-                                    (2 * radius + 1) +
-                                static_cast<std::size_t>(dx + static_cast<std::int32_t>(radius));
-                            sourcePatch[index] = value;
-                            sourceSum += value;
-                        }
-                    }
-                    if (!patchOk) {
-                        continue;
-                    }
-                    const double meanB = sourceSum / static_cast<double>(patchSize);
-                    double varB = 0.0;
-                    double cross = 0.0;
-                    for (std::size_t index = 0; index < patchSize; ++index) {
-                        const double deltaB = sourcePatch[index] - meanB;
-                        varB += deltaB * deltaB;
-                        cross += (referencePatch[index] - meanA) * deltaB;
-                    }
-                    varB /= static_cast<double>(patchSize);
-                    cross /= static_cast<double>(patchSize);
-                    if (varB < options.flatVarianceEpsilon) {
-                        // Flat source patch cannot confirm the hypothesis.
-                        continue;
-                    }
-                    const double ncc =
-                        std::clamp(cross / std::sqrt(varA * varB), -1.0, 1.0);
-                    costSum += 1.0 - ncc;
-                    ++support;
-                }
-                if (support == 0) {
-                    continue;
-                }
-                const double meanCost = costSum / static_cast<double>(support);
+                const double meanCost = score.cost;
                 if (meanCost < bestCost) {
                     secondCost = bestCost;
                     bestCost = meanCost;
                     bestIndex = k;
-                    bestSupport = support;
+                    bestSupport = score.support;
                 } else if (meanCost < secondCost) {
                     secondCost = meanCost;
                 }

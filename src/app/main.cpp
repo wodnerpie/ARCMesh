@@ -7,6 +7,7 @@ int runGpuSoak(int count, wchar_t* const args[]);
 int runImage(int count, wchar_t* const args[]);
 int runColmap(int count, wchar_t* const args[]);
 int runSweep(int count, wchar_t* const args[]);
+int runPatchMatch(int count, wchar_t* const args[]);
 
 int wmain(int argc, wchar_t* argv[])
 {
@@ -21,7 +22,12 @@ int wmain(int argc, wchar_t* argv[])
                      "       arcmesh colmap --model DIRECTORY [--images DIRECTORY] [--json]\n"
                      "       arcmesh sweep --model DIRECTORY --images DIRECTORY --reference ID\n"
                      "           --sources ID[,ID] [--planes N] [--patch N] [--min-support N]\n"
-                     "           [--scale S] [--depth-min D] [--depth-max D] [--json]\n";
+                     "           [--scale S] [--depth-min D] [--depth-max D] [--device cpu|gpu|both]\n"
+                     "           [--json]\n"
+                     "       arcmesh patchmatch --model DIRECTORY --images DIRECTORY --reference ID\n"
+                     "           --sources ID[,ID] [--planes N] [--patch N] [--min-support N]\n"
+                     "           [--iterations N] [--seed N] [--scale S] [--depth-min D] [--depth-max D]\n"
+                     "           [--consistency sweep|none] [--json]\n";
         return 0;
     }
 
@@ -59,6 +65,9 @@ int wmain(int argc, wchar_t* argv[])
     }
     if (command == L"sweep") {
         return runSweep(argc - 2, argv + 2);
+    }
+    if (command == L"patchmatch") {
+        return runPatchMatch(argc - 2, argv + 2);
     }
 
     std::cerr << "Invalid arguments. Run arcmesh --help for usage.\n";

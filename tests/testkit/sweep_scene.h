@@ -133,6 +133,67 @@ inline SweepImage sweepImage(const std::vector<float>& image,
     return {image.data(), width, height};
 }
 
+// Exact per-pixel camera-z depth of the rendered surfaces (same nearest
+// ray/plane intersection as renderSurfaces), as a SweepPixel array usable as
+// an occlusion / geometry-consistency map. Pixels with no surface hit are
+// invalid (depth 0).
+inline std::vector<SweepPixel> analyticDepthMap(const Camera& camera,
+                                                const std::vector<Surface>& surfaces)
+{
+    std::vector<SweepPixel> map(static_cast<std::size_t>(camera.width) * camera.height);
+    const Vec3 center = camera.worldToCamera.center();
+    const auto rotationT = arcmesh::transpose(camera.worldToCamera.rotation);
+    const bool distort = camera.intrinsics.model == CameraModel::radialTangential;
+    for (std::uint32_t y = 0; y < camera.height; ++y) {
+        for (std::uint32_t x = 0; x < camera.width; ++x) {
+            Vec3 normalized{(static_cast<double>(x) - camera.intrinsics.cx) /
+                                camera.intrinsics.fx,
+                            (static_cast<double>(y) - camera.intrinsics.cy) /
+                                camera.intrinsics.fy,
+                            1.0};
+            if (distort) {
+                bool valid = false;
+                const auto undistorted =
+                    arcmesh::undistortNormalized(camera.intrinsics, {normalized.x, normalized.y},
+                                                 valid);
+                if (!valid) {
+                    continue;
+                }
+                normalized = {undistorted.x, undistorted.y, 1.0};
+            }
+            const Vec3 dirWorld = rotationT * normalized;
+            double bestT = std::numeric_limits<double>::infinity();
+            int bestIndex = -1;
+            for (std::size_t index = 0; index < surfaces.size(); ++index) {
+                const auto& surface = surfaces[index];
+                const double denominator = arcmesh::dot(surface.normal, dirWorld);
+                if (std::fabs(denominator) < 1e-12) {
+                    continue;
+                }
+                const double t =
+                    (surface.d - arcmesh::dot(surface.normal, center)) / denominator;
+                if (t <= 1e-9 || t >= bestT) {
+                    continue;
+                }
+                const Vec3 point = center + dirWorld * t;
+                if (point.x < surface.coverXMin || point.x > surface.coverXMax) {
+                    continue;
+                }
+                bestT = t;
+                bestIndex = static_cast<int>(index);
+            }
+            if (bestIndex >= 0) {
+                const Vec3 point = center + dirWorld * bestT;
+                auto& entry = map[static_cast<std::size_t>(y) * camera.width + x];
+                entry.valid = true;
+                entry.depth = camera.worldToCamera.apply(point).z;
+                entry.inverseDepth = 1.0 / entry.depth;
+            }
+        }
+    }
+    return map;
+}
+
 inline SweepOptions defaultOptions(double minDepth, double maxDepth,
                                    std::uint32_t planeCount = 129)
 {
