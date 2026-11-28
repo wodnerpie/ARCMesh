@@ -7,6 +7,7 @@ add_library(arcmesh_geometry STATIC
     src/geometry/synthetic.cpp
     src/geometry/sweep.cpp
     src/geometry/patchmatch.cpp
+    src/geometry/fusion.cpp
 )
 target_compile_features(arcmesh_geometry PUBLIC cxx_std_20)
 target_include_directories(arcmesh_geometry PUBLIC src)
@@ -21,6 +22,7 @@ add_library(arcmesh_gpu STATIC
     src/gpu/soak.cpp
     src/gpu/sweep.cpp
     src/gpu/patchmatch.cpp
+    src/gpu/fusion.cpp
 )
 target_compile_features(arcmesh_gpu PUBLIC cxx_std_20)
 target_include_directories(arcmesh_gpu PUBLIC src)
@@ -143,6 +145,14 @@ if(BUILD_TESTING)
     add_test(NAME arcmesh_patchmatch COMMAND arcmesh_patchmatch_tests)
     set_tests_properties(arcmesh_patchmatch PROPERTIES LABELS geometry TIMEOUT 300)
 
+    add_executable(arcmesh_fusion_tests tests/geometry/fusion_tests.cpp)
+    set_target_properties(arcmesh_fusion_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_fusion_tests PRIVATE cxx_std_20)
+    target_include_directories(arcmesh_fusion_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(arcmesh_fusion_tests PRIVATE arcmesh_geometry)
+    add_test(NAME arcmesh_fusion COMMAND arcmesh_fusion_tests)
+    set_tests_properties(arcmesh_fusion PROPERTIES LABELS geometry TIMEOUT 300)
+
     add_executable(arcmesh_colmap_tests tests/colmap/model_tests.cpp)
     set_target_properties(arcmesh_colmap_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_features(arcmesh_colmap_tests PRIVATE cxx_std_20)
@@ -176,4 +186,13 @@ if(BUILD_TESTING)
     target_link_libraries(arcmesh_gpu_patchmatch_tests PRIVATE arcmesh_gpu)
     add_test(NAME arcmesh_gpu_patchmatch COMMAND arcmesh_gpu_patchmatch_tests)
     set_tests_properties(arcmesh_gpu_patchmatch PROPERTIES LABELS gpu TIMEOUT 600 RUN_SERIAL TRUE)
+
+    add_executable(arcmesh_gpu_fusion_tests tests/gpu/fusion.cpp)
+    set_target_properties(arcmesh_gpu_fusion_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_gpu_fusion_tests PRIVATE cxx_std_20)
+    target_include_directories(arcmesh_gpu_fusion_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(arcmesh_gpu_fusion_tests PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+    target_link_libraries(arcmesh_gpu_fusion_tests PRIVATE arcmesh_gpu)
+    add_test(NAME arcmesh_gpu_fusion COMMAND arcmesh_gpu_fusion_tests)
+    set_tests_properties(arcmesh_gpu_fusion PROPERTIES LABELS gpu TIMEOUT 300 RUN_SERIAL TRUE)
 endif()

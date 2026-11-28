@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "verified_date": "2026-11-27",
-  "scope": "T001–T005 and T010–T016: native build, Level Zero execution, GPU runtime, kernel benchmarks, library conformance, bounded soak/restart, CPU image ingestion, camera/SE(3) math with GPU parity, COLMAP text model import, CPU scalar plane sweep, the SYCL streamed plane sweep, and the CPU + SYCL multi-view PatchMatch",
+  "scope": "T001–T005 and T010–T016, T020: native build, Level Zero execution, GPU runtime, kernel benchmarks, library conformance, bounded soak/restart, CPU image ingestion, camera/SE(3) math with GPU parity, COLMAP text model import, CPU scalar plane sweep, the SYCL streamed plane sweep, the CPU + SYCL multi-view PatchMatch, and CPU + SYCL sparse TSDF fusion with free-space evidence",
   "os": {
     "name": "Windows 11 Pro x64",
     "build": "26300.10075",
@@ -26,7 +26,8 @@
     "sycl_global_memory_bytes": 16706793472,
     "windows_driver": "32.0.101.9175",
     "sycl_backend": "level_zero",
-    "sycl_driver": "1.17.39894+6"
+    "sycl_driver": "1.17.39894+6",
+    "single_gpu_display_note": "the A770 is also the display adapter; full-device SYCL test soaks (e.g. arcmesh_gpu_patchmatch, ~7 min in Debug) starve WDDM and make the desktop laggy until the run ends. GPU tests are RUN_SERIAL; expect transient input lag during them."
   },
   "runtime": {
     "oneapi_bin": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
@@ -92,6 +93,12 @@
       "high_res_test": "2048x1536, 8 iterations, 1 source + map: 2.74M/3.15M valid, peak owned 492 MiB, 4.6 s"
     }
   },
+  "fusion_stack": {
+    "implementation": "src/geometry/fusion.{h,cpp}, float64 CPU, CTest arcmesh_fusion (7 tests); src/gpu/fusion.{h,cpp}, float32 SYCL, CTest arcmesh_gpu_fusion (5 tests)",
+    "convention": "positive tsdf outside/free, zero at surface, negative inside; s = D(u) - z(X), t = clip(s/mu, -1, 1), running T' = (W T + w t)/min(W+w, Wmax), W' = min(W+w, Wmax); s > mu is a free-space vote; unknown sentinel for unevidenced voxels",
+    "structure": "sparse blockSize^3 blocks (default 8^3) in key order, allocated along surface bands (point block + 26 neighbors); voxel coords range-checked to int32; GPU path flattens blocks to a voxel list, one work item per voxel, bit-deterministic and tile bit-exact",
+    "weight": "w = confidence * clamp(incidence, minIncidence, 1), capped at maxWeight"
+  },
   "optional_probes": {
     "build_type": "RelWithDebInfo",
     "onednn": {
@@ -137,6 +144,11 @@
     "sycl_patchmatch_cpu_gpu_parity": "passed; two-view plane 99.13% of 15080 matched within 0.01 with 0 valid/support mismatches, slanted 99.92% within 0.02, occlusion band 2668/2668 recovered on both with 0 consistency mismatches, tile shapes bit-identical, GPU bit-deterministic",
     "sycl_patchmatch_real_data": "south-building scale 0.25, 8 iterations, device both: CPU 329.1 s vs GPU 16.2 s (20x), GPU peak owned 74.3 MiB, parity 11068/442368 valid mismatches, 92.6% of 1838 matched within 0.02, 0 support/consistency mismatches, CPU stats bit-identical to T015",
     "sycl_patchmatch_baseline": "benchmarks/patchmatch/t016-south-building.json",
-    "ctest_passed_per_preset": 15
+    "cpu_tsdf_fusion_tests": "passed; plane sign flip front/back, free-space and unknown cells, single-view T==t and W==confidence*incidence, weight cap with consistent denominator, thin rod (1.5 voxels) survives two-view fusion, two-view occlusion recovery, 63/63 T011 scene points near zero, bit-deterministic",
+    "sycl_tsdf_fusion_cpu_gpu_parity": "passed; plane parity over 451584 voxels with 0 tsdf/weight/free mismatches (max tsdf diff 2.2e-6), rod parity, tile bit-exact, 640x480 voxel 0.01: 1.56M voxels peak 46 MiB in 0.23 s",
+    "fusion_real_data": "south-building views 128/124/126 at scale 0.25, GPU sweep depth maps, voxel 0.01 stride 2: 25961 blocks / 13.29M voxels, 117707 integrated (56671 surface), 3.75M free, 9.43M unknown; CPU 1.71 s vs GPU 1.16 s, GPU peak 383 MiB, parity 9/117707 tsdf mismatches (band-edge flips)",
+    "fusion_baseline": "benchmarks/fusion/t020-south-building.json",
+    "ctest_passed_per_preset": 17,
+    "ctest_note": "windows-relwithdebinfo: 17/17 in one clean full run. windows-debug: all 17 passed across runs (arcmesh_gpu_patchmatch verified standalone in 416 s; the long GPU soak makes full-suite debug runs saturate the display adapter, see device.single_gpu_display_note)"
   }
 }

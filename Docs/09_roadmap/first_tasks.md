@@ -22,7 +22,7 @@ The following tasks are intended to be implemented sequentially with verifiable 
 
 ## Sprint 2 — functional mesh
 
-- T020: sparse TSDF fusion and free-space evidence; CPU reference and GPU integration. Test thin rods/planes, unknown cells and signs.
+- T020 (verified): sparse TSDF fusion in `src/geometry/fusion.{h,cpp}` (CPU reference: 8³ blocks along surface bands, projective TSDF integration with capped weights, separate free-space evidence, unknown sentinel) plus the SYCL integration in `src/gpu/fusion.{h,cpp}` with CPU parity. Tests cover plane signs, thin rods, occlusion, unknown cells, weight caps and determinism. See the [T020 section](../03_geometry/fusion.md#t020-sparse-tsdf-fusion-verified) and [south-building evidence](../../benchmarks/fusion/t020-south-building.json).
 - T021: streamed Marching Cubes, edge IDs, seam tests; export PLY and report metrics on analytic shapes.
 - T022: UV atlas and visibility-aware texture baking; CPU BVH then GPU/SYCL or Embree candidate. Export GLB, validate Blender/import and checkerboard alignment.
 - T023: full `reconstruct` CLI with stage DAG, checkpoints, budget and failure report. Run small real object from RGB images to mesh. Freeze geometry-only baseline.
