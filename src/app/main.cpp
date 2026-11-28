@@ -27,7 +27,7 @@ int wmain(int argc, wchar_t* argv[])
                      "       arcmesh patchmatch --model DIRECTORY --images DIRECTORY --reference ID\n"
                      "           --sources ID[,ID] [--planes N] [--patch N] [--min-support N]\n"
                      "           [--iterations N] [--seed N] [--scale S] [--depth-min D] [--depth-max D]\n"
-                     "           [--consistency sweep|none] [--json]\n";
+                     "           [--consistency sweep|none] [--device cpu|gpu|both] [--json]\n";
         return 0;
     }
 

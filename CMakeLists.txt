@@ -20,6 +20,7 @@ add_library(arcmesh_gpu STATIC
     src/gpu/runtime.cpp
     src/gpu/soak.cpp
     src/gpu/sweep.cpp
+    src/gpu/patchmatch.cpp
 )
 target_compile_features(arcmesh_gpu PUBLIC cxx_std_20)
 target_include_directories(arcmesh_gpu PUBLIC src)
@@ -166,4 +167,13 @@ if(BUILD_TESTING)
     target_link_libraries(arcmesh_gpu_sweep_tests PRIVATE arcmesh_gpu)
     add_test(NAME arcmesh_gpu_sweep COMMAND arcmesh_gpu_sweep_tests)
     set_tests_properties(arcmesh_gpu_sweep PROPERTIES LABELS gpu TIMEOUT 300 RUN_SERIAL TRUE)
+
+    add_executable(arcmesh_gpu_patchmatch_tests tests/gpu/patchmatch.cpp)
+    set_target_properties(arcmesh_gpu_patchmatch_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_gpu_patchmatch_tests PRIVATE cxx_std_20)
+    target_include_directories(arcmesh_gpu_patchmatch_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(arcmesh_gpu_patchmatch_tests PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+    target_link_libraries(arcmesh_gpu_patchmatch_tests PRIVATE arcmesh_gpu)
+    add_test(NAME arcmesh_gpu_patchmatch COMMAND arcmesh_gpu_patchmatch_tests)
+    set_tests_properties(arcmesh_gpu_patchmatch PROPERTIES LABELS gpu TIMEOUT 600 RUN_SERIAL TRUE)
 endif()

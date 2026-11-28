@@ -2,6 +2,8 @@
 #include "dense_common.h"
 #include "geometry/patchmatch.h"
 #include "geometry/sweep.h"
+#include "gpu/patchmatch.h"
+#include "gpu/runtime.h"
 #include "json.h"
 
 #include <algorithm>
@@ -11,6 +13,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -37,6 +40,7 @@ struct Options {
     double depthMin = 0.0;
     double depthMax = 0.0;
     std::string consistency = "sweep"; // sweep | none
+    std::string device = "cpu";        // cpu | gpu | both
     bool json = false;
 };
 
@@ -123,6 +127,9 @@ Options parse(int count, wchar_t* const args[])
         } else if (flag == L"--consistency") {
             const std::wstring text = needValue(index);
             options.consistency = std::string(text.begin(), text.end());
+        } else if (flag == L"--device") {
+            const std::wstring text = needValue(index);
+            options.device = std::string(text.begin(), text.end());
         } else {
             throw std::invalid_argument("Unknown patchmatch option.");
         }
@@ -132,7 +139,8 @@ Options parse(int count, wchar_t* const args[])
         throw std::invalid_argument(
             "PatchMatch requires --model DIR --images DIR --reference ID --sources ID[,ID...] "
             "[--planes N] [--patch N] [--min-support N] [--iterations N] [--seed N] [--scale S] "
-            "[--depth-min D] [--depth-max D] [--consistency sweep|none] [--json].");
+            "[--depth-min D] [--depth-max D] [--consistency sweep|none] [--device cpu|gpu|both] "
+            "[--json].");
     }
     if (options.sources.size() > 2) {
         throw std::invalid_argument(
@@ -140,6 +148,9 @@ Options parse(int count, wchar_t* const args[])
     }
     if (options.consistency != "sweep" && options.consistency != "none") {
         throw std::invalid_argument("--consistency must be sweep or none.");
+    }
+    if (options.device != "cpu" && options.device != "gpu" && options.device != "both") {
+        throw std::invalid_argument("--device must be cpu, gpu or both.");
     }
     for (const auto id : options.sources) {
         if (id == options.reference) {
@@ -205,6 +216,99 @@ SparseDelta sparseErrorDelta(const arcmesh::ColmapModel& model,
     return delta;
 }
 
+// Host-side CPU-shaped view of a GPU PatchMatch result, for the sparse check
+// and the sweep comparison when --device gpu runs alone.
+arcmesh::PatchMatchResult asPatchMatchResult(const arcmesh::GpuPatchMatchResult& gpu)
+{
+    arcmesh::PatchMatchResult result;
+    result.width = gpu.width;
+    result.height = gpu.height;
+    result.stats = {};
+    result.stats.pixelCount = gpu.stats.pixelCount;
+    result.stats.validCount = gpu.stats.validCount;
+    result.stats.flatCount = gpu.stats.flatCount;
+    result.stats.lowSupportCount = gpu.stats.lowSupportCount;
+    result.stats.borderCount = gpu.stats.borderCount;
+    result.stats.inconsistentCount = gpu.stats.inconsistentCount;
+    result.stats.lowConfidenceCount = gpu.stats.lowConfidenceCount;
+    result.stats.meanCost = gpu.stats.meanCost;
+    result.stats.meanSupport = gpu.stats.meanSupport;
+    result.stats.meanConfidence = gpu.stats.meanConfidence;
+    result.stats.iterationsRun = gpu.stats.iterationsRun;
+    result.pixels.resize(gpu.pixels.size());
+    for (std::size_t index = 0; index < gpu.pixels.size(); ++index) {
+        const auto& g = gpu.pixels[index];
+        auto& c = result.pixels[index];
+        c.depth = g.depth;
+        c.inverseDepth = g.inverseDepth;
+        c.normal = {g.normal[0], g.normal[1], g.normal[2]};
+        c.cost = g.cost;
+        c.secondCost = g.secondCost;
+        c.support = g.support;
+        c.consistentViews = g.consistentViews;
+        c.confidence = g.confidence;
+        c.valid = g.valid != 0;
+        c.consistent = g.consistent != 0;
+    }
+    return result;
+}
+
+// CPU vs GPU PatchMatch parity report (same matched-pixel convention as the
+// sweep parity: only low-cost CPU pixels are compared closely).
+struct PmParity {
+    std::size_t validMismatch = 0;
+    std::size_t matched = 0;
+    std::size_t withinTol = 0;
+    std::size_t supportMismatch = 0;
+    std::size_t consistencyMismatch = 0;
+    double tolerance = 0.0;
+    double meanDepthDiff = 0.0;
+    double maxDepthDiff = 0.0;
+    double maxCostDiff = 0.0;
+};
+
+constexpr double kPmMatchedCost = 0.01;
+
+PmParity comparePmCpuGpu(const arcmesh::PatchMatchResult& cpu,
+                         const arcmesh::GpuPatchMatchResult& gpu, double tolerance)
+{
+    if (cpu.width != gpu.width || cpu.height != gpu.height) {
+        throw std::runtime_error("CPU/GPU PatchMatch results are not comparable.");
+    }
+    PmParity parity;
+    parity.tolerance = tolerance;
+    for (std::size_t index = 0; index < cpu.pixels.size(); ++index) {
+        const auto& c = cpu.pixels[index];
+        const auto& g = gpu.pixels[index];
+        if (c.valid != (g.valid != 0)) {
+            ++parity.validMismatch;
+            continue;
+        }
+        if (!c.valid || c.cost > kPmMatchedCost) {
+            continue;
+        }
+        ++parity.matched;
+        if (c.support != g.support) {
+            ++parity.supportMismatch;
+        }
+        if ((c.consistent != 0) != (g.consistent != 0)) {
+            ++parity.consistencyMismatch;
+        }
+        const double diff = std::fabs(c.depth - static_cast<double>(g.depth));
+        parity.meanDepthDiff += diff;
+        parity.maxDepthDiff = std::max(parity.maxDepthDiff, diff);
+        if (diff <= tolerance) {
+            ++parity.withinTol;
+        }
+        parity.maxCostDiff =
+            std::max(parity.maxCostDiff, std::fabs(c.cost - static_cast<double>(g.cost)));
+    }
+    if (parity.matched > 0) {
+        parity.meanDepthDiff /= static_cast<double>(parity.matched);
+    }
+    return parity;
+}
+
 void writeText(const Options& options, const LevelView& reference,
                const std::vector<LevelView>& sources, const arcmesh::DepthRange& range,
                bool rangeFromSparse, const arcmesh::SweepOptions& sweepOptions,
@@ -212,7 +316,8 @@ void writeText(const Options& options, const LevelView& reference,
                const arcmesh::PatchMatchOptions& pmOptions, double pmSeconds,
                const arcmesh::PatchMatchResult& pm, const SparseCheck& pmCheck,
                const SparseCheck& sweepCheck, const arcmesh::PatchMatchComparison& comparison,
-               const SparseDelta& delta, std::size_t sourceMapCount)
+               const SparseDelta& delta, std::size_t sourceMapCount,
+               const arcmesh::GpuPatchMatchResult* gpu, const PmParity* parity)
 {
     std::cout << "PatchMatch (T015): model " << options.model.string() << '\n'
               << "  Reference: image " << reference.id << " (" << reference.name << ") at scale "
@@ -256,8 +361,29 @@ void writeText(const Options& options, const LevelView& reference,
               << comparison.meanDepthDiff << ", max depth diff " << comparison.maxDepthDiff << '\n'
               << "  Failure patterns over " << delta.compared
               << " sparse-checked pixels: patchmatch better " << delta.patchMatchBetter
-              << ", sweep better " << delta.sweepBetter << ", equal " << delta.equal << '\n'
-              << std::flush;
+              << ", sweep better " << delta.sweepBetter << ", equal " << delta.equal << '\n';
+    if (gpu != nullptr) {
+        std::cout << "  GPU (Arc A770): valid " << gpu->stats.validCount << ", flat "
+                  << gpu->stats.flatCount << ", low support " << gpu->stats.lowSupportCount
+                  << ", border " << gpu->stats.borderCount << ", inconsistent "
+                  << gpu->stats.inconsistentCount << ", low confidence "
+                  << gpu->stats.lowConfidenceCount << ", mean cost " << gpu->stats.meanCost
+                  << ", mean support " << gpu->stats.meanSupport << ", mean confidence "
+                  << gpu->stats.meanConfidence << ", iterations run " << gpu->stats.iterationsRun
+                  << ", peak owned " << gpu->stats.peakOwnedBytes / (1024.0 * 1024.0)
+                  << " MiB, time " << gpu->stats.seconds << " s\n";
+    }
+    if (parity != nullptr) {
+        std::cout << "  CPU/GPU PatchMatch parity (tolerance " << parity->tolerance
+                  << "): valid mismatches " << parity->validMismatch << ", matched "
+                  << parity->matched << ", within tol "
+                  << (parity->matched == 0 ? 0.0 : 100.0 * parity->withinTol / parity->matched)
+                  << "%, support mismatches " << parity->supportMismatch
+                  << ", consistency mismatches " << parity->consistencyMismatch
+                  << ", mean depth diff " << parity->meanDepthDiff << ", max depth diff "
+                  << parity->maxDepthDiff << ", max cost diff " << parity->maxCostDiff << '\n';
+    }
+    std::cout << std::flush;
 }
 
 void writeJson(const Options& options, const LevelView& reference,
@@ -267,9 +393,12 @@ void writeJson(const Options& options, const LevelView& reference,
                const arcmesh::PatchMatchOptions& pmOptions, double pmSeconds,
                const arcmesh::PatchMatchResult& pm, const SparseCheck& pmCheck,
                const SparseCheck& sweepCheck, const arcmesh::PatchMatchComparison& comparison,
-               const SparseDelta& delta, std::size_t sourceMapCount)
+               const SparseDelta& delta, std::size_t sourceMapCount,
+               const arcmesh::GpuPatchMatchResult* gpu, const PmParity* parity)
 {
-    std::cout << "{\"schema_version\":1,\"stage\":\"t015_patchmatch\",\"model\":";
+    std::cout << "{\"schema_version\":1,\"stage\":\"t016_patchmatch\",\"device\":";
+    arcmesh::app::writeJsonString(std::cout, options.device);
+    std::cout << ",\"model\":";
     arcmesh::app::writeJsonString(std::cout, options.model.string());
     std::cout << ",\"images_dir\":";
     arcmesh::app::writeJsonString(std::cout, options.images.string());
@@ -338,8 +467,32 @@ void writeJson(const Options& options, const LevelView& reference,
               << "},\"failure_patterns\":{\"sparse_compared\":" << delta.compared
               << ",\"patchmatch_better\":" << delta.patchMatchBetter
               << ",\"sweep_better\":" << delta.sweepBetter << ",\"equal\":" << delta.equal
-              << "}}\n"
-              << std::flush;
+              << "}";
+    if (gpu != nullptr) {
+        std::cout << ",\"gpu\":{\"stats\":{\"pixels\":" << gpu->stats.pixelCount
+                  << ",\"valid\":" << gpu->stats.validCount << ",\"flat\":" << gpu->stats.flatCount
+                  << ",\"low_support\":" << gpu->stats.lowSupportCount << ",\"border\":"
+                  << gpu->stats.borderCount << ",\"inconsistent\":" << gpu->stats.inconsistentCount
+                  << ",\"low_confidence\":" << gpu->stats.lowConfidenceCount
+                  << ",\"mean_cost\":" << gpu->stats.meanCost
+                  << ",\"mean_support\":" << gpu->stats.meanSupport
+                  << ",\"mean_confidence\":" << gpu->stats.meanConfidence
+                  << ",\"iterations_run\":" << gpu->stats.iterationsRun
+                  << "},\"peak_owned_bytes\":" << gpu->stats.peakOwnedBytes
+                  << ",\"seconds\":" << gpu->stats.seconds << '}';
+    }
+    if (parity != nullptr) {
+        std::cout << ",\"pm_parity\":{\"tolerance\":" << parity->tolerance
+                  << ",\"valid_mismatch\":" << parity->validMismatch
+                  << ",\"matched\":" << parity->matched
+                  << ",\"within_tol\":" << parity->withinTol
+                  << ",\"support_mismatch\":" << parity->supportMismatch
+                  << ",\"consistency_mismatch\":" << parity->consistencyMismatch
+                  << ",\"mean_depth_diff\":" << parity->meanDepthDiff
+                  << ",\"max_depth_diff\":" << parity->maxDepthDiff
+                  << ",\"max_cost_diff\":" << parity->maxCostDiff << '}';
+    }
+    std::cout << "}\n" << std::flush;
     if (!std::cout) {
         throw std::runtime_error("Could not write patchmatch diagnostic.");
     }
@@ -433,32 +586,92 @@ int runPatchMatch(int count, wchar_t* const args[])
         for (std::size_t s = 0; s < sources.size(); ++s) {
             pmSources.push_back({sources[s].camera, sources[s].image, sourceMapPtrs[s]});
         }
-        const auto pmStart = std::chrono::steady_clock::now();
-        const arcmesh::PatchMatchResult pm =
-            arcmesh::patchMatch(reference.camera, reference.image, pmSources, pmOptions, &sweep);
-        const double pmSeconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - pmStart).count();
 
+        const bool runCpu = options.device == "cpu" || options.device == "both";
+        const bool runGpu = options.device == "gpu" || options.device == "both";
+
+        arcmesh::PatchMatchResult pm;
+        double pmSeconds = 0.0;
+        if (runCpu) {
+            const auto pmStart = std::chrono::steady_clock::now();
+            pm = arcmesh::patchMatch(reference.camera, reference.image, pmSources, pmOptions, &sweep);
+            pmSeconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - pmStart).count();
+        }
+
+        std::optional<arcmesh::GpuPatchMatchResult> gpu;
+        if (runGpu) {
+            const auto discovery = arcmesh::discoverArcDevices();
+            if (!discovery.selected) {
+                throw std::runtime_error(
+                    "GPU PatchMatch requires the selected Arc A770; run 'arcmesh doctor' to check.");
+            }
+            arcmesh::DeviceContext context(discovery.selected->device);
+            arcmesh::GpuPatchMatchOptions gpuOptions;
+            gpuOptions.minDepth = pmOptions.minDepth;
+            gpuOptions.maxDepth = pmOptions.maxDepth;
+            gpuOptions.patchRadius = pmOptions.patchRadius;
+            gpuOptions.minSupport = pmOptions.minSupport;
+            gpuOptions.iterations = pmOptions.iterations;
+            gpuOptions.seed = pmOptions.seed;
+            gpuOptions.seedNormalTilt = pmOptions.seedNormalTilt;
+            gpuOptions.perturbationInverseDepth = pmOptions.perturbationInverseDepth;
+            gpuOptions.perturbationNormalAngle = pmOptions.perturbationNormalAngle;
+            gpuOptions.perturbationDecay = pmOptions.perturbationDecay;
+            gpuOptions.globalProposalFraction = pmOptions.globalProposalFraction;
+            gpuOptions.ambiguityDepthFraction = pmOptions.ambiguityDepthFraction;
+            gpuOptions.flatVarianceEpsilon = pmOptions.flatVarianceEpsilon;
+            gpuOptions.occlusionCheck = pmOptions.occlusionCheck;
+            gpuOptions.occlusionMargin = pmOptions.occlusionMargin;
+            gpuOptions.geometryCheck = pmOptions.geometryCheck;
+            gpuOptions.consistencyEpsilon = pmOptions.consistencyEpsilon;
+            gpuOptions.minConsistentViews = pmOptions.minConsistentViews;
+            gpuOptions.tileWidth = 16;
+            gpuOptions.tileHeight = 16;
+            std::vector<arcmesh::GpuPatchMatchSource> gpuSources;
+            for (std::size_t s = 0; s < sources.size(); ++s) {
+                gpuSources.push_back({sources[s].camera,
+                                      {sources[s].image.pixels, sources[s].image.width,
+                                       sources[s].image.height},
+                                      sourceMapPtrs[s]});
+            }
+            gpu = arcmesh::patchMatchGpu(
+                context, reference.camera,
+                {reference.image.pixels, reference.camera.width, reference.camera.height},
+                gpuSources, gpuOptions, &sweep);
+        }
+
+        // Host-side CPU-shaped view of the primary result for the sparse check
+        // and the sweep comparison.
+        const arcmesh::PatchMatchResult& primary =
+            runCpu ? pm : asPatchMatchResult(*gpu);
         const SparseCheck pmCheck = arcmesh::app::dense::checkAgainstSparsePoints<arcmesh::PatchMatchPixel>(
-            model, referenceIt->second, fullReference, reference.scale, pm.width, pm.height,
-            pm.pixels);
+            model, referenceIt->second, fullReference, reference.scale, primary.width,
+            primary.height, primary.pixels);
         const SparseCheck sweepCheck =
             checkAgainstSparsePoints(model, referenceIt->second, fullReference, reference.scale, sweep);
         const arcmesh::PatchMatchComparison comparison =
-            arcmesh::compareWithSweep(pm, sweep, 2.0 * sweep.stats.maxPlaneStep);
+            arcmesh::compareWithSweep(primary, sweep, 2.0 * sweep.stats.maxPlaneStep);
         const SparseDelta delta =
-            sparseErrorDelta(model, referenceIt->second, fullReference, reference.scale, pm.width,
-                             pm.height, pm.pixels, sweep.pixels);
+            sparseErrorDelta(model, referenceIt->second, fullReference, reference.scale, primary.width,
+                             primary.height, primary.pixels, sweep.pixels);
+
+        std::optional<PmParity> parity;
+        if (runCpu && runGpu) {
+            parity = comparePmCpuGpu(pm, *gpu, 0.02);
+        }
 
         std::cout << std::setprecision(9);
         if (options.json) {
             writeJson(options, reference, sources, range, rangeFromSparse, sweepOptions,
-                      sweepSeconds, sweep, pmOptions, pmSeconds, pm, pmCheck, sweepCheck, comparison,
-                      delta, sourceMaps.size());
+                      sweepSeconds, sweep, pmOptions, pmSeconds, primary, pmCheck, sweepCheck,
+                      comparison, delta, sourceMaps.size(), gpu ? &*gpu : nullptr,
+                      parity ? &*parity : nullptr);
         } else {
             writeText(options, reference, sources, range, rangeFromSparse, sweepOptions,
-                      sweepSeconds, sweep, pmOptions, pmSeconds, pm, pmCheck, sweepCheck, comparison,
-                      delta, sourceMaps.size());
+                      sweepSeconds, sweep, pmOptions, pmSeconds, primary, pmCheck, sweepCheck,
+                      comparison, delta, sourceMaps.size(), gpu ? &*gpu : nullptr,
+                      parity ? &*parity : nullptr);
         }
         return 0;
     } catch (const std::exception& error) {
