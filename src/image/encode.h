@@ -28,6 +28,13 @@ void writePng(const std::filesystem::path& path, const LinearImage& image, PngTr
 void writePngRgb(const std::filesystem::path& path, std::uint32_t width, std::uint32_t height,
                  const float* rgb, PngTransfer transfer, std::size_t* clamped = nullptr);
 
+// The same 8-bit RGB PNG as writePngRgb, returned as bytes. A GLB embeds the
+// base-colour image in its BIN chunk, so the export path must reach the encoded
+// bytes without a scratch file on disk.
+[[nodiscard]] std::vector<std::uint8_t> encodePngRgb(std::uint32_t width, std::uint32_t height,
+                                                     const float* rgb, PngTransfer transfer,
+                                                     std::size_t* clamped = nullptr);
+
 // Reads a PNG back into linear RGBA through the existing decoder, for round-trip
 // tests and for checking a GLB's embedded texture.
 [[nodiscard]] LinearImage readPng(const std::filesystem::path& path);
