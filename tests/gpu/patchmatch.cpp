@@ -3,6 +3,7 @@
 #include "gpu/patchmatch.h"
 #include "gpu/runtime.h"
 #include "gpu/sweep.h"
+#include "testkit/launch_probe.h"
 #include "testkit/sweep_scene.h"
 
 #include <algorithm>
@@ -267,6 +268,72 @@ void testSlicePolicies(DeviceContext& context)
         }
     }
     std::cout << "  launch splits (4 policies) bit-identical\n";
+}
+
+// The launch split must not reach the arithmetic. A launch whose range is not a
+// multiple of the sub-group width the runtime picks takes a different code path
+// on this device and moves bits, which is why the fusion pass launches a fixed
+// shape. The policies above cannot see that: their slices are whole rows of a
+// 160-wide image, so every range is a multiple of 16 whatever the split. Here a
+// single launch is the reference and the first launch of every pass is 1, 2, 3, 5,
+// 45 to 50 or 95 rows of a 96-row image (48 is the multiple of 16), at 160 pixels
+// wide and at 150, where a row is not a multiple of 16 at all.
+void testLaunchShapeDivisibility(DeviceContext& context)
+{
+    struct Geometry {
+        std::uint32_t width;
+        std::uint32_t height;
+    };
+    const Geometry geometries[] = {{kWidth, 96}, {150, 96}};
+    const std::vector<Surface> surfaces{{{0.0, 0.0, 1.0}, 2.0}};
+    std::size_t compared = 0;
+    std::size_t plans = 0;
+    for (const auto& geometry : geometries) {
+        const auto camera = [&](std::uint64_t id, double centerX) {
+            return testCamera(id, centerX, 0.0, geometry.width, geometry.height, kFocal,
+                              static_cast<double>(geometry.width) * 0.5,
+                              static_cast<double>(geometry.height) * 0.5);
+        };
+        const Camera cam0 = camera(0, 0.0);
+        const Camera cam1 = camera(1, 0.4);
+        const auto image0 = renderSurfaces(cam0, surfaces);
+        const auto image1 = renderSurfaces(cam1, surfaces);
+        const std::vector<GpuPatchMatchSource> sources{
+            {cam1, {image1.data(), geometry.width, geometry.height}, nullptr}};
+        auto options = gpuOptionsFrom(basePmOptions());
+        options.pacing = LaunchPacing{std::chrono::milliseconds(1000), 1, 1};
+        const GpuPatchMatchResult reference = arcmesh::patchMatchGpu(
+            context, cam0, {image0.data(), geometry.width, geometry.height}, sources, options,
+            nullptr);
+        constexpr std::uint32_t anchor = 48; // multiple of 16, half of the 96 rows
+        // Small, prime, half and near-full first launches: each one lands a slice
+        // boundary inside a different partial row block.
+        const std::vector<std::uint32_t> firstRowCounts{1u, 2u, 3u, 5u, anchor - 3, anchor - 2,
+                                                       anchor - 1, anchor, anchor + 1, anchor + 2,
+                                                       geometry.height - 1};
+        for (const std::uint32_t firstRows : firstRowCounts) {
+            auto varied = options;
+            // maximumSlices large, so the slice floor is exactly firstRows and every
+            // pass runs the plan [firstRows, height - firstRows].
+            varied.pacing = LaunchPacing{std::chrono::milliseconds(1000), firstRows, 1000000};
+            // Guard the probe: the pacing has to start with that many rows, or a
+            // green run would say nothing about a boundary landing mid-row-block.
+            requireProbePlan(varied.pacing, geometry.height, firstRows);
+            const GpuPatchMatchResult probe = arcmesh::patchMatchGpu(
+                context, cam0, {image0.data(), geometry.width, geometry.height}, sources, varied,
+                nullptr);
+            require(probe.pixels.size() == reference.pixels.size(), "Probe result size.");
+            require(std::memcmp(probe.pixels.data(), reference.pixels.data(),
+                                reference.pixels.size() * sizeof(GpuPatchMatchPixel)) == 0,
+                    "A first launch of " + std::to_string(firstRows) + " rows of " +
+                        std::to_string(geometry.width) + "x" + std::to_string(geometry.height) +
+                        " changed the result: launch shape must not move bits.");
+            compared += probe.pixels.size();
+            ++plans;
+        }
+    }
+    std::cout << "  launch shape: " << plans << " ragged plans bit-identical to one launch over "
+              << compared << " pixel results\n";
 }
 
 // Input validation and no-leak.
@@ -557,7 +624,9 @@ void testHighResMemory(DeviceContext& context)
     require(longestMs < longestDispatchBoundMs(),
             "Longest high-res dispatch must stay short, saw " + std::to_string(longestMs) + " ms");
     std::cout << "  longest dispatch " << longestMs << " ms over " << pacing.launches
-              << " launches" << std::endl;
+              << " launches, device time "
+              << std::chrono::duration<double, std::milli>(pacing.deviceTime).count() << " ms"
+              << std::endl;
     const double peakMiB = gpu.stats.peakOwnedBytes / (1024.0 * 1024.0);
     std::cout << "  high-res 2048x1536, 8 iterations, 1 source+map: valid " << gpu.stats.validCount
               << '/' << gpu.stats.pixelCount << ", peak owned " << peakMiB << " MiB, "
@@ -588,6 +657,7 @@ int main()
         run("slanted plane pm parity", [&] { testParitySlantedPlane(context); });
         run("occlusion + consistency pm parity", [&] { testParityOcclusionConsistency(context); });
         run("launch split bit-exact", [&] { testSlicePolicies(context); });
+        run("launch shape bit-exact", [&] { testLaunchShapeDivisibility(context); });
         run("high-res memory bound", [&] { testHighResMemory(context); });
         run("invalid inputs and no leak", [&] { testInvalidInputs(context); });
         std::cout << "All GPU PatchMatch tests passed.\n";

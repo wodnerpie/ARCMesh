@@ -40,9 +40,12 @@ struct GpuPatchMatchOptions {
     double consistencyEpsilon = 0.02;
     std::uint32_t minConsistentViews = 1;
     // How each pass is split into device launches. A pass reads the ping-pong
-    // source buffer and writes the destination buffer, so row slices are
-    // bit-identical to a single launch while keeping the display responsive
-    // (see Docs/02_platform/kernel_design.md).
+    // source buffer and writes the destination buffer, and the 2D launch keeps
+    // its shape whatever the slice count, so row slices are bit-identical to a
+    // single launch while keeping the display responsive (see
+    // Docs/02_platform/kernel_design.md). tests/gpu/patchmatch.cpp holds that
+    // over ragged first launches of every pass, 1 to 95 rows of 96, at 160 and at
+    // 150 pixels wide, where a row is not a multiple of the sub-group width.
     LaunchPacing pacing{};
 };
 

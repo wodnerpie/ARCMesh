@@ -35,9 +35,12 @@ struct GpuSweepOptions {
     double flatVarianceEpsilon = 1e-8;
     bool occlusionCheck = true;
     double occlusionMargin = 0.02;
-    // How the pass is split into device launches. Pixels are independent, so
-    // any policy gives bit-identical results; short slices keep the display and
-    // other GPU clients responsive (see Docs/02_platform/kernel_design.md).
+    // How the pass is split into device launches. Pixels are independent, and the
+    // 2D launch keeps its shape whatever the slice count, so any policy gives
+    // bit-identical results; short slices keep the display and other GPU clients
+    // responsive (see Docs/02_platform/kernel_design.md). tests/gpu/sweep.cpp
+    // holds that over ragged first launches, 1 to 95 rows of 96, at 160 and at
+    // 150 pixels wide, where a row is not a multiple of the sub-group width.
     LaunchPacing pacing{};
 };
 
