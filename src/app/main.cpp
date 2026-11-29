@@ -10,6 +10,7 @@ int runSweep(int count, wchar_t* const args[]);
 int runPatchMatch(int count, wchar_t* const args[]);
 int runExtract(int count, wchar_t* const args[]);
 int runTexture(int count, wchar_t* const args[]);
+int runReconstruct(int count, wchar_t* const args[]);
 
 int wmain(int argc, wchar_t* argv[])
 {
@@ -36,7 +37,10 @@ int wmain(int argc, wchar_t* argv[])
                      "           [--atlas N] [--gutter N] [--output PATH.glb] [--json]\n"
                      "       arcmesh texture --model DIRECTORY --images DIRECTORY --reference ID\n"
                      "           [--sources ID[,ID]] [--planes N] [--patch N] [--scale S] [--voxel V]\n"
-                     "           [--atlas N] [--gutter N] [--output PATH.glb] [--json]\n";
+                     "           [--atlas N] [--gutter N] [--output PATH.glb] [--json]\n"
+                     "       arcmesh reconstruct --model DIRECTORY --images DIRECTORY --run DIRECTORY\n"
+                     "           [--views ID[,ID]] [--planes N] [--voxel V] [--atlas N] [--resume]\n"
+                     "           [--budget-seconds S] [--json]\n";
         return 0;
     }
 
@@ -83,6 +87,9 @@ int wmain(int argc, wchar_t* argv[])
     }
     if (command == L"texture") {
         return runTexture(argc - 2, argv + 2);
+    }
+    if (command == L"reconstruct") {
+        return runReconstruct(argc - 2, argv + 2);
     }
 
     std::cerr << "Invalid arguments. Run arcmesh --help for usage.\n";

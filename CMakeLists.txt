@@ -89,7 +89,7 @@ target_link_libraries(arcmesh_colmap PUBLIC arcmesh_geometry PRIVATE arcmesh_ima
 
 add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp src/app/bench.cpp src/app/json.cpp
     src/app/soak.cpp src/app/soak_checkpoint.cpp src/app/image.cpp src/app/colmap.cpp
-    src/app/sweep.cpp src/app/patchmatch.cpp src/app/extract.cpp src/app/texture.cpp)
+    src/app/sweep.cpp src/app/patchmatch.cpp src/app/extract.cpp src/app/texture.cpp src/app/pipeline.cpp src/app/reconstruct.cpp)
 target_compile_features(arcmesh PRIVATE cxx_std_20)
 set_target_properties(arcmesh PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(arcmesh PRIVATE
@@ -203,6 +203,14 @@ if(BUILD_TESTING)
         add_test(NAME arcmesh_${texture_module} COMMAND arcmesh_${texture_module}_tests)
         set_tests_properties(arcmesh_${texture_module} PROPERTIES LABELS texture TIMEOUT 600)
     endforeach()
+
+    add_executable(arcmesh_pipeline_tests tests/app/pipeline_tests.cpp)
+    set_target_properties(arcmesh_pipeline_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_pipeline_tests PRIVATE cxx_std_20)
+    target_include_directories(arcmesh_pipeline_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(arcmesh_pipeline_tests PRIVATE arcmesh_geometry)
+    add_test(NAME arcmesh_pipeline COMMAND arcmesh_pipeline_tests)
+    set_tests_properties(arcmesh_pipeline PROPERTIES LABELS app TIMEOUT 300)
 
     add_executable(arcmesh_colmap_tests tests/colmap/model_tests.cpp)
     set_target_properties(arcmesh_colmap_tests PROPERTIES CXX_EXTENSIONS OFF)
