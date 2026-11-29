@@ -4,7 +4,9 @@
 #include "geometry/camera.h"
 #include "geometry/marching_cubes.h"
 #include "geometry/texture.h"
+#include "image/linear_image.h"
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -31,18 +33,66 @@ struct RasterOptions {
     bool shadeNormals = true;  // untextured: Lambert + ambient from the camera axis
     bool backfaceCull = true;
     bool emphasiseSeams = false; // tint the two sides of a chart seam differently
-    float background = 0.0f;
+    float background = 0.0f;     // pixels no triangle covers
 };
 
 // Renders the textured mesh through a camera whose intrinsics and pose place it
 // anywhere in the world; texels outside the valid region render as magenta so an
-// unobserved hole is never mistaken for black paint.
+// unobserved hole is never mistaken for black paint. emphasiseSeams tints whole
+// triangles by chart, so it changes nothing here for a single-chart atlas.
 [[nodiscard]] RenderedView renderTextured(const Mesh& mesh, const AtlasLayout& layout,
                                           const Texture& texture, const Camera& camera,
                                           const RasterOptions& options = {});
 
+// The atlas sampling rule the renderer uses, exposed so the evaluator samples a
+// texel exactly the way a pixel would: bilinear, v downwards, clamped at the
+// edges, and false when the nearest texel is invalid (a hole stays a hole instead
+// of being averaged into its neighbours). Valid taps are renormalised.
+[[nodiscard]] bool sampleAtlasBilinear(const Texture& texture, double u, double v, float out[3]);
+
 // Renders the geometry with normal shading, no texture at all.
 [[nodiscard]] RenderedView renderUntextured(const Mesh& mesh, const Camera& camera,
                                             const RasterOptions& options = {});
+
+// Synthetic source rig for the analytic `arcmesh texture` mode.
+//
+// The analytic shapes come from a field, not from images, so that mode has no cameras
+// and would bake from nothing. The rig supplies them: a deterministic set of cameras
+// around the mesh and an albedo that is a function of world position only. Because the
+// albedo is world space, a correct bake under one texel density reproduces its
+// checkerboard as equal square cells in atlas space, which is exactly what a consumer
+// (the Blender validator) can check without a ground-truth photograph.
+struct SyntheticRigOptions {
+    std::uint32_t viewCount = 8;   // one camera per golden-angle position
+    std::uint32_t width = 512;     // source image of every synthetic view
+    std::uint32_t height = 512;
+    double coverageFraction = 0.7; // bounding sphere silhouette / image half extent
+    double distanceFactor = 3.0;   // camera distance in bounding radii
+    double cellsPerUnit = 16.0;    // checkerboard cells per world unit
+    double modulationAmplitude = 0.05; // smooth sinusoidal term added to the board
+};
+
+// The two axes of the mesh bounding box with the largest extent, ties broken by the
+// fixed order x, y, z. The checkerboard is defined on them, so a plate gets its board
+// on the plane it lies in rather than on a degenerate axis.
+[[nodiscard]] std::array<std::uint8_t, 2> syntheticAxes(const Mesh& mesh);
+
+// Linear-light albedo at a world point: a checkerboard of options.cellsPerUnit cells
+// per unit on the two axes, 0.05 to 0.95, modulated by a smooth diagonal sinusoid so a
+// sampled image also carries a low-frequency gradient.
+[[nodiscard]] double syntheticAlbedo(const Vec3& world, std::array<std::uint8_t, 2> axes,
+                                     const SyntheticRigOptions& options = {});
+
+// options.viewCount cameras on a golden-angle sphere around the mesh centre, each aimed
+// at that centre, with the focal length that puts the bounding sphere silhouette at
+// options.coverageFraction of the image half extent. Ids are 1..viewCount.
+[[nodiscard]] std::vector<Camera> syntheticCameras(const Mesh& mesh,
+                                                   const SyntheticRigOptions& options = {});
+
+// What one synthetic camera sees: a covered pixel takes the albedo of the world point
+// it observes, an uncovered pixel keeps alpha 0.
+[[nodiscard]] LinearImage syntheticViewImage(const Mesh& mesh, const Camera& camera,
+                                             std::array<std::uint8_t, 2> axes,
+                                             const SyntheticRigOptions& options = {});
 
 } // namespace arcmesh
