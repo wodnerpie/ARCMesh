@@ -501,9 +501,15 @@ TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout, cons
         }
     }
 
-    // Chart distortion is a property of the parametrisation, so it is measured per
-    // atlas triangle and reduced per chart without touching a texel.
-    std::vector<double> chartDistortion(layout.charts.size(), 0.0);
+    // Chart distortion is the atlas' own measure, recomputed here so the evaluator's number
+    // can be compared with AtlasLayout::maxDistortion and meanDistortion on the same layout:
+    // |s1 / s2 - 1| of the world-to-UV Jacobian per triangle, maxed over the measured
+    // triangles and averaged over them weighted by world area. A triangle with less than one
+    // square texel of UV area is excluded and counted: its Jacobian is float32 noise, and a
+    // few thousand slivers would otherwise decide the worst case for the whole atlas.
+    constexpr double kMinimumMeasuredTexelArea = 1.0;
+    double weightedDistortion = 0.0;
+    double distortionWeight = 0.0;
     for (std::uint32_t slot = 0; slot < layout.triangles.size(); ++slot) {
         const auto& triangle = layout.triangles[slot];
         bool usable = true;
@@ -527,9 +533,18 @@ TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout, cons
         if (!usable) {
             continue;
         }
+        const double uvArea =
+            0.5 * std::fabs((uvX[1] - uvX[0]) * (uvY[2] - uvY[0]) -
+                            (uvX[2] - uvX[0]) * (uvY[1] - uvY[0]));
+        if (!(uvArea * static_cast<double>(width) * static_cast<double>(height) >=
+              kMinimumMeasuredTexelArea)) {
+            ++metrics.distortionExcludedTriangles;
+            continue;
+        }
         const double denominator = (uvY[1] - uvY[2]) * (uvX[0] - uvX[2]) +
                                    (uvX[2] - uvX[1]) * (uvY[0] - uvY[2]);
         if (denominator == 0.0) {
+            ++metrics.distortionExcludedTriangles;
             continue;
         }
         const double dl0du = (uvY[1] - uvY[2]) / denominator;
@@ -549,19 +564,14 @@ TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout, cons
         const double major = std::sqrt(std::max(0.0, 0.5 * trace + discriminant));
         const double minor = std::sqrt(std::max(0.0, 0.5 * trace - discriminant));
         const double distortion = minor > 0.0 ? std::fabs(major / minor - 1.0) : 0.0;
-        const std::uint32_t chart = grid.slotChart[slot];
-        if (chart < chartDistortion.size()) {
-            chartDistortion[chart] = std::max(chartDistortion[chart], distortion);
-        }
-    }
-    double distortionSum = 0.0;
-    for (const double value : chartDistortion) {
-        metrics.chartDistortionMax = std::max(metrics.chartDistortionMax, value);
-        distortionSum += value;
+        const double worldArea =
+            0.5 * norm(cross(*world[1] - *world[0], *world[2] - *world[0]));
+        metrics.chartDistortionMax = std::max(metrics.chartDistortionMax, distortion);
+        weightedDistortion += distortion * worldArea;
+        distortionWeight += worldArea;
     }
     metrics.chartDistortionMean =
-        chartDistortion.empty() ? 0.0 : distortionSum / static_cast<double>(chartDistortion.size());
-
+        distortionWeight > 0.0 ? weightedDistortion / distortionWeight : 0.0;
     // Pass one over the texels: the surface each one observes, the view the bake took
     // it from, and the source luminance that view shows at that point. The projection
     // is cached per texel because pass two only needs the cached high-frequency field.

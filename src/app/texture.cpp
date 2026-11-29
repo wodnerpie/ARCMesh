@@ -10,7 +10,7 @@
 #include "geometry/raster.h"
 #include "geometry/sweep.h"
 #include "image/pyramid.h"
-#include "json.h"
+#include "json_escape.h"
 
 #include <algorithm>
 #include <array>
@@ -676,7 +676,8 @@ void writeText(const Run& run)
               << ", footprint " << run.metrics.meanTexelFootprint << " source px/texel, "
                  "distortion max "
               << run.metrics.chartDistortionMax << " mean " << run.metrics.chartDistortionMean
-              << "\n"
+              << " over the measured triangles (" << run.metrics.distortionExcludedTriangles
+              << " under one square texel excluded)\n"
               << "  Seams: " << run.metrics.seamSamples << " pairs, error mean "
               << run.metrics.seamErrorMean << ", p95 " << run.metrics.seamErrorP95 << ", max "
               << run.metrics.seamErrorMax << "; leakage " << run.metrics.leakedTexels << " ("
@@ -726,26 +727,26 @@ void writeText(const Run& run)
 
 void writeJson(const Run& run)
 {
-    using arcmesh::app::writeJsonString;
+    using arcmesh::app::writeJsonText;
     const Options& options = run.options;
     std::cout << "{\"schema_version\":1,\"stage\":\"t022_texture\",\"mode\":";
-    writeJsonString(std::cout, run.mode);
+    writeJsonText(std::cout, run.mode);
     std::cout << ",\"compiler\":";
-    writeJsonString(std::cout, ARCMESH_COMPILER);
+    writeJsonText(std::cout, ARCMESH_COMPILER);
     std::cout << ",\"build_type\":";
-    writeJsonString(std::cout, ARCMESH_BUILD_TYPE);
+    writeJsonText(std::cout, ARCMESH_BUILD_TYPE);
     std::cout << ",\"input\":{";
     if (run.mode == "analytic") {
         std::cout << "\"shape\":";
-        writeJsonString(std::cout, options.shape);
+        writeJsonText(std::cout, options.shape);
         std::cout << ",\"parameters\":";
-        writeJsonString(std::cout, run.parameters);
+        writeJsonText(std::cout, run.parameters);
         std::cout << ",\"resolution\":" << options.resolution << ",\"block\":" << options.block;
     } else {
         std::cout << "\"model\":";
-        writeJsonString(std::cout, options.model.string());
+        writeJsonText(std::cout, options.model.string());
         std::cout << ",\"images\":";
-        writeJsonString(std::cout, options.images.string());
+        writeJsonText(std::cout, options.images.string());
         std::cout << ",\"reference\":" << options.reference << ",\"sources\":[";
         for (std::size_t index = 0; index < options.sources.size(); ++index) {
             if (index != 0) {
@@ -764,7 +765,7 @@ void writeJson(const Run& run)
               << ",\"cells_per_unit\":" << run.syntheticCellsPerUnit << "}}"
               << ",\"options\":{\"atlas\":" << options.atlas << ",\"gutter\":" << options.gutter
               << ",\"device\":";
-    writeJsonString(std::cout, options.device);
+    writeJsonText(std::cout, options.device);
     std::cout << "},\"mesh\":{\"vertices\":" << run.mesh.vertices.size() << ",\"triangles\":"
               << run.mesh.triangles.size() << "},\"atlas\":{\"width\":" << run.layout.width
               << ",\"height\":" << run.layout.height << ",\"charts\":" << run.layout.charts.size()
@@ -834,6 +835,8 @@ void writeJson(const Run& run)
               << ",\"mean_texel_footprint\":" << run.metrics.meanTexelFootprint
               << ",\"chart_distortion_max\":" << run.metrics.chartDistortionMax
               << ",\"chart_distortion_mean\":" << run.metrics.chartDistortionMean
+              << ",\"chart_distortion_excluded_triangles\":"
+              << run.metrics.distortionExcludedTriangles
               << ",\"seam_samples\":" << run.metrics.seamSamples
               << ",\"seam_error_mean\":" << run.metrics.seamErrorMean
               << ",\"seam_error_p95\":" << run.metrics.seamErrorP95
@@ -858,7 +861,7 @@ void writeJson(const Run& run)
               << ",\"covered_pixels\":" << run.renderedPixels
               << ",\"hole_pixels\":" << run.holePixels << '}';
     std::cout << ",\"glb\":{\"path\":";
-    writeJsonString(std::cout, options.output.string());
+    writeJsonText(std::cout, options.output.string());
     std::cout << ",\"bytes\":" << run.glb.bytes << ",\"vertices\":" << run.glb.vertices
               << ",\"triangles\":" << run.glb.triangles
               << ",\"texture_width\":" << run.glb.textureWidth
@@ -869,7 +872,7 @@ void writeJson(const Run& run)
         if (index != 0) {
             std::cout << ',';
         }
-        writeJsonString(std::cout, run.glb.warnings[index]);
+        writeJsonText(std::cout, run.glb.warnings[index]);
     }
     std::cout << "]},\"seconds\":{\"load\":" << run.times.load << ",\"sweep\":" << run.times.sweep
               << ",\"fusion\":" << run.times.fusion << ",\"extraction\":" << run.times.extract

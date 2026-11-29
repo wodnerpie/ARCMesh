@@ -40,8 +40,15 @@ struct TextureMetrics {
     std::size_t rectangleTexels = 0;   // texel centres inside some chart rectangle
     double meanSampleCount = 0.0;      // over observed texels
     double meanTexelFootprint = 0.0;   // source pixels per texel, over observed texels
-    double chartDistortionMax = 0.0;   // worst |s1 / s2 - 1| over all charts
+    // Parametrisation stretch, recomputed from the mesh and the UV map so the number can be
+    // compared with AtlasLayout::maxDistortion and meanDistortion on the same layout: the
+    // worst |s1 / s2 - 1| of the world-to-UV Jacobian over the measured triangles, and the
+    // world-area-weighted mean over them. Both exclude a triangle whose UV area is under one
+    // square texel: a sliver that spans a fraction of a texel has a Jacobian that is float32
+    // noise, so it would dominate the tail without saying anything about the bake.
+    double chartDistortionMax = 0.0;
     double chartDistortionMean = 0.0;
+    std::size_t distortionExcludedTriangles = 0; // under one square texel of UV area
 
     // Seam quality, measured on pairs of texels that observe the same surface
     // point through two charts. Linear-light luminance difference.
@@ -95,6 +102,10 @@ struct HeldOutView {
 //    skipped rather than counted as agreement;
 //  - the texel footprint is the world size of a texel times the source focal
 //    length divided by the camera-z depth of the sample in the view the bake chose;
+//  - chart distortion is |s1 / s2 - 1| of the world-to-UV Jacobian, maxed and
+//    world-area-weighted over triangles with at least one square texel of UV area,
+//    with the excluded count reported; that is the floor the atlas module applies to
+//    its own statistics, so the two numbers can be compared at all;
 //  - the sharpness ratio is the least-squares slope between the atlas' and the
 //    sources' first differences along the atlas grid, so it is the fraction of the
 //    source detail amplitude the atlas reproduces. The source reference is read at

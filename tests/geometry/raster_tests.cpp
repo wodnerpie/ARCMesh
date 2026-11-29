@@ -1,3 +1,4 @@
+#include "app/json_escape.h"
 #include "geometry/analytic_field.h"
 #include "geometry/atlas.h"
 #include "geometry/camera.h"
@@ -5,6 +6,7 @@
 #include "geometry/raster.h"
 #include "geometry/texture.h"
 #include "image/color.h"
+#include "testkit/json_check.h"
 #include "testkit/texture_scenes.h"
 
 #include <algorithm>
@@ -13,8 +15,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1067,6 +1073,71 @@ void testRealPipelineCoverageAndSharpness()
 
 // A gutter texel carries a colour the bake copied from an observed texel, so it renders
 // that colour; only a texel that is neither observed nor gutter is a hole.
+// A triangle that spans a fraction of a texel has a Jacobian that is float32 noise, so the
+// atlas excludes it from its distortion statistics and the evaluator has to apply the same
+// floor or the two numbers describe different atlases. The fixture makes the floor the only
+// thing between a clean 3.0 and a four-figure worst case: the big triangle stretches a square
+// UV patch by four to one, and the sliver's UV triangle is 0.0009 by 0.00002 while its world
+// triangle is four units long, so its raw distortion is in the thousands.
+void testDistortionFloorExcludesSlivers()
+{
+    const double uvs[6][2] = {{0.0, 0.0},   {1.0, 0.0},         {0.0, 1.0},
+                              {0.5, 0.5},   {0.5009, 0.5},      {0.5, 0.50002}};
+    const Vec3 positions[6] = {{0.0, 0.0, 0.0},    {4.0, 0.0, 0.0},      {0.0, 1.0, 0.0},
+                               {2.0, 0.5, 0.0},    {6.0, 0.5, 0.0},      {2.0, 0.50002, 0.0}};
+    const Vec3 normal{0.0, 0.0, 1.0};
+    Mesh mesh;
+    for (const Vec3& position : positions) {
+        mesh.vertices.push_back({position, normal, 1.0f});
+    }
+    mesh.triangles.push_back({0, 1, 2});
+    mesh.triangles.push_back({3, 4, 5});
+
+    AtlasLayout layout;
+    layout.width = 64;
+    layout.height = 64;
+    layout.gutter = 0;
+    layout.texelsPerUnit = 16.0;
+    layout.coverage = 1.0;
+    for (std::uint32_t index = 0; index < 6; ++index) {
+        layout.vertices.push_back({index, {static_cast<float>(uvs[index][0]),
+                                           static_cast<float>(uvs[index][1])}});
+    }
+    layout.triangles = {{0, 1, 2}, {3, 4, 5}};
+    layout.triangleArea = {2.0f, 4.0e-5f};
+    layout.chartTriangles = {0, 1};
+    layout.sourceChart = {0, 0};
+    arcmesh::AtlasChart chart;
+    chart.firstTriangle = 0;
+    chart.triangleCount = 2;
+    chart.rect = {0, 0, 64, 64};
+    chart.worldArea = 2.00004;
+    chart.texelArea = 64.0 * 64.0;
+    layout.charts.push_back(chart);
+
+    Texture texture;
+    texture.resize(layout.width, layout.height);
+    const arcmesh::TextureMetrics metrics =
+        arcmesh::evaluateTexture(mesh, layout, texture, nullptr, 0, nullptr, 0);
+
+    // The sliver's raw |s1 / s2 - 1| is (4 / 0.0009) / (0.00002 / 0.00002) - 1.
+    const double sliverDistortion = 4.0 / 0.0009 - 1.0;
+    const double sliverTexels = 0.5 * 0.0009 * 0.00002 * 64.0 * 64.0;
+    require(sliverTexels < 1e-3, "The fixture's sliver must be far under one square texel.");
+    require(sliverDistortion > 1000.0, "The fixture's sliver must be wildly distorted.");
+    require(metrics.distortionExcludedTriangles == 1,
+            "The sub-texel triangle must be excluded and counted");
+    requireNear(metrics.chartDistortionMax, 3.0, 1e-9,
+                "The worst measured triangle is the four-to-one stretch");
+    requireNear(metrics.chartDistortionMean, 3.0, 1e-9,
+                "The weighted mean over the measured triangles is that same stretch");
+    std::cout << "  distortion floor: " << metrics.distortionExcludedTriangles
+              << " sub-texel triangle excluded (" << sliverTexels
+              << " texels squared, raw distortion " << sliverDistortion << "), max "
+              << metrics.chartDistortionMax << " mean " << metrics.chartDistortionMean
+              << " over the measured ones\n";
+}
+
 void testGutterRendersItsColour()
 {
     const Mesh mesh = arcmesh::testkit::quadMesh({0.0, 0.0, 1.0}, {16.0, 0.0, 1.0},
@@ -1099,6 +1170,103 @@ void testGutterRendersItsColour()
               << ", " << withGutter.rgb[(3 * 16 + 3) * 3 + 1] << ", "
               << withGutter.rgb[(3 * 16 + 3) * 3 + 2] << "), the same texel without its gutter "
                  "flag renders magenta\n";
+}
+
+// The JSON report has to survive a string from any module: a charting note can carry a
+// quote, a Windows path a backslash, a note a newline, and a path in the local code page a
+// byte that is not UTF-8 at all. The escaping is written so that a JSON reader decodes
+// exactly what went in, apart from bytes that were not text in the first place and become
+// U+FFFD rather than poisoning the document.
+void testJsonStringEscaping()
+{
+    const std::string valid = "caf\xc3\xa9"; // café, a two-byte sequence
+    std::string hostile = "charts \"48\" \\ gutters\n";
+    hostile += '\t';
+    hostile += '\x01';
+    hostile += '\x7f';
+    hostile += valid;
+    hostile += '\xff'; // not the start of any UTF-8 sequence
+    hostile += 'A';
+
+    std::ostringstream escaped;
+    arcmesh::app::writeJsonText(escaped, hostile);
+    const std::string document = "{\"note\":" + escaped.str() + "}";
+    const arcmesh::testkit::JsonValue parsed = arcmesh::testkit::parseJson(document);
+    const std::string decoded = arcmesh::testkit::stringAt(parsed, "note");
+
+    std::string expected = "charts \"48\" \\ gutters\n\t\x01\x7f" + valid + "\xef\xbf\xbd" "A";
+    require(decoded == expected, "An escaped JSON string must decode back to what went in");
+    // Nothing that could end the string or the line may survive raw in the document.
+    for (const char character : escaped.str()) {
+        require(character != '\n' && character != '\t' && character != '\x01' &&
+                    character != '\x7f',
+                "A control character must be written as an escape, never raw");
+    }
+    require(escaped.str().find("\\\"48\\\"") != std::string::npos,
+            "Quotes inside the value must be escaped");
+    require(escaped.str().find("\\\\") != std::string::npos,
+            "A backslash inside the value must be escaped");
+    require(escaped.str().find("\xef\xbf\xbd") != std::string::npos,
+            "A byte that is not UTF-8 must become the replacement character");
+    std::cout << "  json escaping: " << hostile.size() << " bytes in, " << escaped.str().size()
+              << " bytes out, round-tripped through a strict parser\n";
+}
+
+// The command's own report, produced by the binary and read back by the same strict parser.
+// A report a tool cannot load is a report that does not exist, so this runs the command
+// instead of trusting the emitter by inspection.
+void testAnalyticJsonReportParses()
+{
+    const std::filesystem::path executable = std::filesystem::current_path() / "arcmesh.exe";
+    if (!std::filesystem::exists(executable)) {
+        std::cout << "  json report: skipped, " << executable.string()
+                  << " was not built; run the arcmesh target to check the document\n";
+        return;
+    }
+    const std::filesystem::path report = std::filesystem::current_path() / "raster_json_check";
+    std::filesystem::create_directories(report);
+    const std::filesystem::path document = report / "texture.json";
+    const std::filesystem::path glb = report / "texture.glb";
+    const std::filesystem::path log = report / "texture.log";
+    // cmd /c strips the first and last quote of a command that starts with one, which would
+    // eat the redirection targets: the extra outer pair is the documented way to keep a
+    // quoted executable path and a redirect in the same line.
+    std::ostringstream command;
+    command << "\"\"" << executable.string() << "\" texture --shape sphere --resolution 24"
+            << " --synthetic-views 1 --atlas 128 --texels-per-unit 40 --json --output \""
+            << glb.string() << "\" > \"" << document.string() << "\" 2> \"" << log.string()
+            << "\"\"";
+    const int status = std::system(command.str().c_str());
+    if (status != 0) {
+        // The child's own words are the only useful diagnosis here.
+        std::ifstream diagnostics(log, std::ios::binary);
+        const std::string message((std::istreambuf_iterator<char>(diagnostics)),
+                                  std::istreambuf_iterator<char>());
+        throw std::runtime_error("The analytic command exited " + std::to_string(status) +
+                                 ": " + message + " (command: " + command.str() + ")");
+    }
+
+    std::ifstream input(document, std::ios::binary);
+    require(input.good(), "The command must write its report where it was told");
+    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    require(!text.empty(), "The report must not be empty");
+    const arcmesh::testkit::JsonValue root = arcmesh::testkit::parseJson(text);
+    require(arcmesh::testkit::stringAt(root, "stage") == "t022_texture",
+            "The report must name its stage");
+    require(arcmesh::testkit::stringAt(root, "mode") == "analytic",
+            "The report must name its mode");
+    require(arcmesh::testkit::stringAt(root, "input/shape") == "sphere",
+            "The report must echo the shape, which is a string value");
+    const arcmesh::testkit::JsonValue* metrics = root.find("metrics");
+    require(metrics != nullptr && metrics->find("sharpness_ratio") != nullptr,
+            "The report must carry the evaluation block");
+    const arcmesh::testkit::JsonValue* warnings = root.find("glb") == nullptr
+                                                      ? nullptr
+                                                      : root.find("glb")->find("warnings");
+    require(warnings != nullptr && warnings->kind == arcmesh::testkit::JsonValue::Kind::array,
+            "The report must carry the exporter's warnings, which are strings");
+    std::cout << "  json report: " << text.size() << " bytes parsed strictly, " << warnings->elements.size()
+              << " strings in the warning array\n";
 }
 
 std::size_t passed = 0;
@@ -1174,7 +1342,10 @@ int main()
         run("synthetic rig cameras", testSyntheticRigCameras);
         run("synthetic albedo is world space", testSyntheticAlbedoIsWorldSpace);
         run("gutter renders its colour", testGutterRendersItsColour);
+        run("distortion floor excludes slivers", testDistortionFloorExcludesSlivers);
         run("real pipeline coverage and sharpness", testRealPipelineCoverageAndSharpness);
+        run("json string escaping", testJsonStringEscaping);
+        run("analytic json report parses", testAnalyticJsonReportParses);
         std::cout << "All raster tests passed: " << passed << " tests." << '\n';
         return 0;
     } catch (const std::exception& error) {
