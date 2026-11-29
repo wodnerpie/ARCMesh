@@ -32,11 +32,11 @@ int wmain(int argc, wchar_t* argv[])
                      "           [--consistency sweep|none] [--device cpu|gpu|both] [--json]\n"
                      "       arcmesh extract --shape sphere|box|torus --resolution N [--block N]\n"
                      "           --output PATH.ply [--json]\n"
+                     "       arcmesh texture --shape sphere|box|torus --resolution N [--synthetic-views N]\n"
+                     "           [--atlas N] [--gutter N] [--output PATH.glb] [--json]\n"
                      "       arcmesh texture --model DIRECTORY --images DIRECTORY --reference ID\n"
-                     "           --sources ID[,ID] [--planes N] [--patch N] [--scale S] [--voxel V]\n"
-                     "           [--atlas N] [--gutter N] [--device cpu|gpu] [--output PATH.glb] [--json]\n"
-                     "       arcmesh texture --shape sphere|box|torus --resolution N [--atlas N]\n"
-                     "           [--output PATH.glb] [--json]\n";
+                     "           [--sources ID[,ID]] [--planes N] [--patch N] [--scale S] [--voxel V]\n"
+                     "           [--atlas N] [--gutter N] [--output PATH.glb] [--json]\n";
         return 0;
     }
 
