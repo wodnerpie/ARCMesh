@@ -107,6 +107,7 @@ add_library(arcmesh_nn STATIC
     src/nn/optim.cpp
     # END T030 NN SOURCES
     src/nn/descriptor.cpp
+    src/nn/warp.cpp
 )
 target_compile_features(arcmesh_nn PUBLIC cxx_std_20)
 target_include_directories(arcmesh_nn PUBLIC src)
@@ -226,7 +227,8 @@ if(BUILD_TESTING)
         tests/nn/tensor_tests.cpp
         tests/nn/gradcheck_tests.cpp
         tests/nn/optim_tests.cpp
-        tests/nn/train_tests.cpp)
+        tests/nn/train_tests.cpp
+        tests/nn/warp_tests.cpp)
     set_target_properties(arcmesh_nn_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_features(arcmesh_nn_tests PRIVATE cxx_std_20)
     target_include_directories(arcmesh_nn_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

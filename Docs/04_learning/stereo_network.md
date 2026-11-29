@@ -41,3 +41,9 @@ Train using high-confidence classical depth and real-image multi-view losses, fi
 ## Success condition
 
 On held-out scenes, reduce depth error and improve completeness at same evidence thresholds versus classical MVS. Verify no loss on thin structures or high-res edge alignment, report inference/training peak memory, GPU hours, and image registration impact. Keep classical fallback and choose learned/classical depth per pixel using independent cross-view agreement. A prettier rendered image is not the success metric.
+
+## T032: calibrated warp reference
+
+`warpCalibrated` in `src/nn/warp.{h,cpp}` pulls one source feature plane stack into a reference grid at per-pixel camera-z depth. It uses the existing camera models, relative pose and analytic Jacobian in double precision and returns FP32 values plus a detached in-frame mask. Backward scatters bilinear weights into the source features and differentiates projection through depth. Invalid pixels contribute exactly zero; the mask does not estimate occlusion.
+
+`arcmesh_nn` verifies identity and collapsed edges, a known half-pixel translation and its depth gradient, zero masked gradients and the distorted-camera chain. The distorted fixture compared 105 feature/depth components to central differences at step `0.005` in both presets: worst relative error `2.50e-4`. This is the CPU numerical reference, before correlation, stereo training, and A770 warp verification.
