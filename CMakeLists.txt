@@ -99,6 +99,16 @@ target_compile_definitions(arcmesh PRIVATE
 )
 target_link_libraries(arcmesh PRIVATE arcmesh_gpu arcmesh_image arcmesh_colmap)
 
+add_library(arcmesh_nn STATIC
+    # BEGIN T030 NN SOURCES
+    src/nn/tensor.cpp
+    # END T030 NN SOURCES
+)
+target_compile_features(arcmesh_nn PUBLIC cxx_std_20)
+target_include_directories(arcmesh_nn PUBLIC src)
+set_target_properties(arcmesh_nn PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(arcmesh_nn PUBLIC arcmesh_geometry)
+
 include(CTest)
 option(ARCMESH_ONEDNN_PROBE "Build the standalone oneDNN GPU conformance probe" OFF)
 option(ARCMESH_TINY_NN_PROBE "Build the standalone tiny-dpcpp-nn audit" OFF)
@@ -203,6 +213,16 @@ if(BUILD_TESTING)
         add_test(NAME arcmesh_${texture_module} COMMAND arcmesh_${texture_module}_tests)
         set_tests_properties(arcmesh_${texture_module} PROPERTIES LABELS texture TIMEOUT 600)
     endforeach()
+
+    # BEGIN T030 NN TESTS
+    add_executable(arcmesh_nn_tests tests/nn/tensor_tests.cpp)
+    set_target_properties(arcmesh_nn_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_nn_tests PRIVATE cxx_std_20)
+    target_include_directories(arcmesh_nn_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(arcmesh_nn_tests PRIVATE arcmesh_nn)
+    add_test(NAME arcmesh_nn COMMAND arcmesh_nn_tests)
+    set_tests_properties(arcmesh_nn PROPERTIES LABELS nn TIMEOUT 600)
+    # END T030 NN TESTS
 
     add_executable(arcmesh_colmap_tests tests/colmap/model_tests.cpp)
     set_target_properties(arcmesh_colmap_tests PROPERTIES CXX_EXTENSIONS OFF)
