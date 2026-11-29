@@ -15,10 +15,13 @@
 //    triangles themselves for curved surfaces, so a texel's world point is a
 //    point the view really saw.
 
+#include "geometry/analytic_field.h"
 #include "geometry/atlas.h"
 #include "geometry/bake.h"
+#include "geometry/bvh.h"
 #include "geometry/camera.h"
 #include "geometry/marching_cubes.h"
+#include "geometry/raster.h"
 #include "geometry/sweep.h"
 #include "image/linear_image.h"
 #include "image/pyramid.h"
@@ -642,6 +645,159 @@ struct AlignedPlane {
 {
     return camera.worldToCamera.center().x +
            (pixel - camera.intrinsics.cx) * cameraDepth / camera.intrinsics.fx;
+}
+// ---------------------------------------------------------------------------
+// Real layouts
+//
+// Everything above builds its atlas by hand so that the bake can be checked
+// against arithmetic. The scenes below go through the real charting and packing,
+// which is the only way to see what a many-chart atlas does to seam levelling and
+// to the texels a mesh vertex samples.
+// ---------------------------------------------------------------------------
+
+// Sphere of radius one extracted from the analytic field, the way the analytic
+// texture command builds its shapes.
+[[nodiscard]] inline Mesh analyticSphere(std::uint32_t resolution)
+{
+    constexpr double kHalfSize = 1.0;
+    constexpr std::uint32_t kPaddingVoxels = 2;
+    const double voxelSize = 2.0 * kHalfSize /
+                             (static_cast<double>(resolution) -
+                              2.0 * static_cast<double>(kPaddingVoxels));
+    SampleOptions sample;
+    sample.voxelSize = voxelSize;
+    sample.blockSize = 8;
+    sample.truncationVoxels = 2.0;
+    const FieldWindow window = centeredWindow({0.0, 0.0, 0.0}, resolution, voxelSize);
+    const FusionResult field = sampleField(sphereField({0.0, 0.0, 0.0}, kHalfSize), window,
+                                           sample);
+    return extractSurface(field);
+}
+
+// One camera's view of a mesh plus its camera-z depth map, traced through a BVH so
+// that a few thousand triangles stay cheap. The albedo is `wallpaper`, a sum of
+// sines of the world position: smooth, so a 1-ulp difference in a coordinate
+// cannot change a colour, and a real function of the surface rather than of a
+// chart.
+[[nodiscard]] inline TraceResult traceMeshBvh(const Camera& camera, const TriangleBvh& bvh,
+                                              double frequency)
+{
+    TraceResult result;
+    const std::size_t pixelCount =
+        static_cast<std::size_t>(camera.width) * static_cast<std::size_t>(camera.height);
+    result.rgb.assign(pixelCount * 3, 0.0f);
+    result.depth.assign(pixelCount, SweepPixel{});
+    const Vec3 centre = camera.worldToCamera.center();
+    const Mat3 rotationT = arcmesh::transpose(camera.worldToCamera.rotation);
+    for (std::uint32_t y = 0; y < camera.height; ++y) {
+        for (std::uint32_t x = 0; x < camera.width; ++x) {
+            const Vec3 rayCamera{(static_cast<double>(x) - camera.intrinsics.cx) /
+                                     camera.intrinsics.fx,
+                                 (static_cast<double>(y) - camera.intrinsics.cy) /
+                                     camera.intrinsics.fy,
+                                 1.0};
+            const Vec3 direction = rotationT * rayCamera;
+            const RayHit hit =
+                bvh.firstHit(centre, direction, 0.0, std::numeric_limits<double>::infinity());
+            if (!hit.hit) {
+                continue;
+            }
+            const Vec3 point = centre + direction * hit.t;
+            const Vec3 colour = wallpaper(point, frequency);
+            const std::size_t pixel = static_cast<std::size_t>(y) * camera.width + x;
+            result.rgb[pixel * 3 + 0] = static_cast<float>(colour.x);
+            result.rgb[pixel * 3 + 1] = static_cast<float>(colour.y);
+            result.rgb[pixel * 3 + 2] = static_cast<float>(colour.z);
+            result.depth[pixel].valid = true;
+            result.depth[pixel].depth = camera.worldToCamera.apply(point).z;
+            result.depth[pixel].inverseDepth = 1.0 / result.depth[pixel].depth;
+        }
+    }
+    return result;
+}
+
+// A mesh, the atlas the real charting builds for it, and a calibrated rig around
+// it. `views` is what bakeTexture takes, and it stays valid as long as the scene
+// does, because the pyramids and depth maps are owned here.
+struct AtlasScene {
+    Mesh mesh;
+    AtlasLayout layout;
+    std::array<std::uint8_t, 2> axes{0, 1};
+    std::vector<Camera> cameras;
+    std::vector<Pyramid> pyramids;
+    std::vector<std::vector<SweepPixel>> depths;
+    std::vector<BakeSourceView> views;
+};
+
+// Charts `mesh` into an atlas of `atlasSize` texels per side, then renders
+// `viewCount` synthetic cameras of `viewSize` pixels around it: eight views
+// placed the way the analytic texture command places them see the whole closed
+// surface, which is what makes "every chart is observed" a checkable statement.
+[[nodiscard]] inline AtlasScene makeAtlasScene(const Mesh& mesh, std::uint32_t atlasSize,
+                                               std::uint32_t viewCount, std::uint32_t viewSize,
+                                               double frequency)
+{
+    AtlasScene scene;
+    scene.mesh = mesh;
+    AtlasOptions atlas;
+    atlas.targetAtlasSize = atlasSize;
+    atlas.maxAtlasSize = atlasSize;
+    scene.layout = buildAtlas(scene.mesh, atlas);
+    scene.axes = syntheticAxes(scene.mesh);
+    SyntheticRigOptions rig;
+    rig.viewCount = viewCount;
+    rig.width = viewSize;
+    rig.height = viewSize;
+    rig.distanceFactor = 3.0;
+    rig.coverageFraction = 0.7;
+    scene.cameras = syntheticCameras(scene.mesh, rig);
+    TriangleBvh bvh;
+    bvh.build(scene.mesh);
+    scene.pyramids.reserve(scene.cameras.size());
+    scene.depths.reserve(scene.cameras.size());
+    for (const auto& camera : scene.cameras) {
+        TraceResult trace = traceMeshBvh(camera, bvh, frequency);
+        scene.pyramids.push_back(makePyramid(trace.rgb, camera.width, camera.height));
+        scene.depths.push_back(std::move(trace.depth));
+    }
+    scene.views.reserve(scene.cameras.size());
+    for (std::size_t index = 0; index < scene.cameras.size(); ++index) {
+        BakeSourceView view;
+        view.camera = scene.cameras[index];
+        view.pyramid = &scene.pyramids[index];
+        view.depthMap = scene.depths[index].data();
+        view.exposureScale = 1.0;
+        scene.views.push_back(view);
+    }
+    return scene;
+}
+
+// The texel a consumer samples for a UV: scale, truncate, clamp to the atlas. This
+// is what glb.cpp and the rasteriser do, and it is not the same texel as a
+// clamped-into-the-rectangle lookup, which is why the bake has to colour this one.
+[[nodiscard]] inline std::size_t consumerTexel(const Texture& texture, const Uv& uv)
+{
+    const auto x = static_cast<std::uint32_t>(
+        std::min(uv.u * static_cast<float>(texture.width),
+                 static_cast<float>(texture.width) - 1.0f));
+    const auto y = static_cast<std::uint32_t>(
+        std::min(uv.v * static_cast<float>(texture.height),
+                 static_cast<float>(texture.height) - 1.0f));
+    return texture.index(x, y);
+}
+
+// Atlases built for a mesh that appears in more than one chart: `copies` counts,
+// per source vertex, how many vertices carry it.
+[[nodiscard]] inline std::vector<std::uint32_t> vertexCopyCounts(const AtlasLayout& layout,
+                                                                 const Mesh& mesh)
+{
+    std::vector<std::uint32_t> counts(mesh.vertices.size(), 0);
+    for (const auto& vertex : layout.vertices) {
+        if (vertex.sourceVertex < counts.size()) {
+            ++counts[vertex.sourceVertex];
+        }
+    }
+    return counts;
 }
 
 } // namespace arcmesh::testkit

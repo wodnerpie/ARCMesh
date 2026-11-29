@@ -50,9 +50,15 @@ struct BakeOptions {
     double minViewWeight = 0.05;
     // Seam levelling: per-chart linear gain that makes chart boundaries agree.
     bool levelSeams = true;
+    // Passes of the robust reweighting of the log-domain least-squares seam fit.
+    // The first pass is the plain fit weighted by pair count; later passes
+    // downweight pairs whose residual is far outside the run of the data, so one
+    // mis-measured pair cannot drag a whole chart.
     std::uint32_t seamLevelIterations = 2;
     // Gutter: dilate valid texels outward by this many texels, limited to the
-    // chart rectangle plus its gutter, never across unrelated charts.
+    // chart rectangle plus its gutter, never across unrelated charts. The texels a
+    // mesh vertex UV samples are padded whatever this reach is, because a consumer
+    // reads exactly one texel per vertex (see the sampling rule above).
     std::uint32_t gutterDilation = 4;
 };
 
@@ -70,8 +76,14 @@ struct BakeStats {
     std::size_t rejectedDisagreement = 0; // dropped by the consistency filter
     double meanSampleCount = 0.0;         // over valid texels
     double meanTexelFootprint = 0.0;      // source pixels per texel, over valid texels
+    // Seam pairs are (texel, texel) correspondences that observe the same source
+    // vertex through two charts. A pair whose either side is unobserved, or only
+    // gutter padding, is not a colour observation and is skipped: levelling
+    // towards padding is how a levelling pass makes a seam worse.
     double seamColourError = 0.0;         // mean |delta| across chart boundaries after levelling
     double seamColourErrorBefore = 0.0;   // same measure before levelling
+    std::size_t seamPairs = 0;            // pairs the level fit used
+    std::size_t seamPairsSkipped = 0;     // pairs dropped for want of a real colour
     double seconds = 0.0;
 };
 
@@ -97,6 +109,18 @@ struct VisibilityContext {
                                         const Vec3& normal, const BakeOptions& options,
                                         const VisibilityContext* context = nullptr);
 
+// How to sample a baked Texture. A texel is coloured when Texture::valid is 1,
+// because the surface was observed there, or when Texture::gutter is 1, because
+// its colour was copied from an observed texel. A consumer that samples colour
+// must accept both: testing valid alone throws away correct gutter colour and
+// exports black, which is exactly what a mesh vertex sitting on a chart boundary
+// hits, because the texel under a boundary UV has its centre outside every UV
+// triangle of the chart and is padding rather than an observation.
+//
+// Gutter is colour, not evidence. A gutter texel does not mean the surface was
+// observed there, so coverage, leakage and seam statistics test Texture::valid
+// alone; a texel with neither flag is uncoloured and stays black.
+//
 // Bakes the atlas. Every texel is mapped back to a world point through the
 // layout's UV triangles, projected into the candidate views, checked for
 // visibility (frustum, incidence, and occlusion against the source depth map),
@@ -106,9 +130,13 @@ struct VisibilityContext {
 // Visibility uses the depth maps of the source views themselves, so the views
 // passed here must carry depth in the same sense that produced the mesh. Texels
 // with no acceptable view stay invalid; nothing is filled in by assumption.
-// Gutter padding is only ever written outside chart coverage: a texel inside a
-// chart triangle that no view accepted stays invalid, because filling it would
-// be inpainting, not padding.
+//
+// Gutter padding is only ever written outside chart coverage, so a texel inside
+// a chart triangle that no view accepted stays invalid, because filling it would
+// be inpainting, not padding. Dilation is required to reach every texel that a
+// mesh vertex UV can land on: a boundary vertex samples the first texel on or
+// just outside its chart rectangle, so a bake that leaves that texel uncoloured
+// makes a correctly observed chart export a black vertex.
 [[nodiscard]] Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout,
                                   const BakeSourceView* views, std::size_t viewCount,
                                   const BakeOptions& options = {}, BakeStats* stats = nullptr);
