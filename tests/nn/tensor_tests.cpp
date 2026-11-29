@@ -1023,6 +1023,7 @@ int main()
         arcmesh::testkit::runOptimizerTests();
         arcmesh::testkit::runTrainingTests();
         arcmesh::testkit::runWarpTests();
+        arcmesh::testkit::runStereoCostTests();
         std::cout << "All T030 tests passed." << std::endl;
         return 0;
     } catch (const std::exception& error) {

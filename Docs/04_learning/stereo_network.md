@@ -47,3 +47,16 @@ On held-out scenes, reduce depth error and improve completeness at same evidence
 `warpCalibrated` in `src/nn/warp.{h,cpp}` pulls one source feature plane stack into a reference grid at per-pixel camera-z depth. It uses the existing camera models, relative pose and analytic Jacobian in double precision and returns FP32 values plus a detached in-frame mask. Backward scatters bilinear weights into the source features and differentiates projection through depth. Invalid pixels contribute exactly zero; the mask does not estimate occlusion.
 
 `arcmesh_nn` verifies identity and collapsed edges, a known half-pixel translation and its depth gradient, zero masked gradients and the distorted-camera chain. The distorted fixture compared 105 feature/depth components to central differences at step `0.005` in both presets: worst relative error `2.50e-4`. This is the CPU numerical reference, before correlation, stereo training, and A770 warp verification.
+
+### Stereo costs and classical pseudo-depth
+
+`groupwiseCorrelation` scores a single depth hypothesis per group; use the warp mask to distinguish unsupported pixels from zero correlation. `maskedRgbCharbonnier` averages only valid pixels and refuses an empty mask. Invalid pixels are zeroed before residual arithmetic, and the robust loss is exactly zero for an exact match. A joint 48-component gradient check through warp and both costs had worst relative error `9.79e-4` in both Windows presets.
+
+`filterStereoPrior` keeps native plane-sweep camera-z labels only when the sweep supports them with at least two views, the best cost is at most 0.35, and the runner-up costs at least 0.005 more. Two distinct source depth maps must also agree within 3% camera-z and a one-pixel geometric round trip. Source views are chosen from the same reconstruction; overlapping source sets make this pseudo evidence, not ground truth.
+
+```bat
+cmake --build --preset windows-relwithdebinfo --target arcmesh_stereo_prior
+build\windows-relwithdebinfo\arcmesh_stereo_prior.exe RECONSTRUCT_DEPTH_DIR NEW_RUN_DIR 66 59 62 67 70
+```
+
+On five views of the [RGB-only T031 training capture](matching_network.md#t031-reference-and-pilot-data), native reconstruction (`--views 59,62,66,67,70 --sources-per-view 4 --planes 40 --patch 2 --min-support 2 --scale 0.125`) yielded 49,749 valid sweep pixels across 63,750 positions. The confidence gate retained 30,627, and cross-view checks retained 14,031 (22.0% of the grid). Per-view accepted counts for those IDs were 1,266, 2,194, 3,565, 3,473 and 3,533. Sparse counts describe supervision coverage; the filter has not improved the underlying depth values. The `prior.depth` format remains camera-z and the tool reports input and output hashes.

@@ -5,6 +5,7 @@ add_library(arcmesh_geometry STATIC
     src/geometry/se3.cpp
     src/geometry/synthetic.cpp
     src/geometry/sweep.cpp
+    src/geometry/stereo_prior.cpp
     src/geometry/patchmatch.cpp
     src/geometry/fusion.cpp
     src/geometry/marching_cubes.cpp
@@ -108,6 +109,7 @@ add_library(arcmesh_nn STATIC
     # END T030 NN SOURCES
     src/nn/descriptor.cpp
     src/nn/warp.cpp
+    src/nn/stereo_cost.cpp
 )
 target_compile_features(arcmesh_nn PUBLIC cxx_std_20)
 target_include_directories(arcmesh_nn PUBLIC src)
@@ -120,6 +122,10 @@ set_target_properties(arcmesh_descriptor_pilot PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_features(arcmesh_descriptor_pilot PRIVATE cxx_std_20)
 target_compile_options(arcmesh_descriptor_pilot PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
 target_link_libraries(arcmesh_descriptor_pilot PRIVATE arcmesh_gpu arcmesh_nn arcmesh_colmap arcmesh_image)
+add_executable(arcmesh_stereo_prior EXCLUDE_FROM_ALL tools/filter_stereo_prior.cpp)
+set_target_properties(arcmesh_stereo_prior PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_features(arcmesh_stereo_prior PRIVATE cxx_std_20)
+target_link_libraries(arcmesh_stereo_prior PRIVATE arcmesh_geometry arcmesh_image)
 include(CTest)
 option(ARCMESH_ONEDNN_PROBE "Build the standalone oneDNN GPU conformance probe" OFF)
 option(ARCMESH_TINY_NN_PROBE "Build the standalone tiny-dpcpp-nn audit" OFF)
@@ -201,6 +207,13 @@ if(BUILD_TESTING)
     target_include_directories(arcmesh_fusion_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_link_libraries(arcmesh_fusion_tests PRIVATE arcmesh_geometry)
     add_test(NAME arcmesh_fusion COMMAND arcmesh_fusion_tests)
+    add_executable(arcmesh_stereo_prior_tests tests/geometry/stereo_prior_tests.cpp)
+    set_target_properties(arcmesh_stereo_prior_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_stereo_prior_tests PRIVATE cxx_std_20)
+    target_include_directories(arcmesh_stereo_prior_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(arcmesh_stereo_prior_tests PRIVATE arcmesh_geometry)
+    add_test(NAME arcmesh_stereo_prior COMMAND arcmesh_stereo_prior_tests)
+    set_tests_properties(arcmesh_stereo_prior PROPERTIES LABELS geometry TIMEOUT 60)
     set_tests_properties(arcmesh_fusion PROPERTIES LABELS geometry TIMEOUT 300)
     add_executable(arcmesh_marching_cubes_tests tests/geometry/marching_cubes_tests.cpp)
     set_target_properties(arcmesh_marching_cubes_tests PROPERTIES CXX_EXTENSIONS OFF)
@@ -228,7 +241,8 @@ if(BUILD_TESTING)
         tests/nn/gradcheck_tests.cpp
         tests/nn/optim_tests.cpp
         tests/nn/train_tests.cpp
-        tests/nn/warp_tests.cpp)
+        tests/nn/warp_tests.cpp
+        tests/nn/stereo_cost_tests.cpp)
     set_target_properties(arcmesh_nn_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_features(arcmesh_nn_tests PRIVATE cxx_std_20)
     target_include_directories(arcmesh_nn_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
