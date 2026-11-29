@@ -115,6 +115,16 @@ option(ARCMESH_TINY_NN_PROBE "Build the standalone tiny-dpcpp-nn audit" OFF)
 if(ARCMESH_ONEDNN_PROBE OR ARCMESH_TINY_NN_PROBE)
     add_subdirectory(tools/probes)
 endif()
+# Opt-in desktop responsiveness probe. EXCLUDE_FROM_ALL because it samples the
+# live desktop and supervises a child process: it is a measurement tool, not a
+# build artifact or a CTest case. Build it explicitly with
+# `cmake --build <dir> --target arcmesh_desktop_probe`.
+if(WIN32)
+    add_executable(arcmesh_desktop_probe EXCLUDE_FROM_ALL tools/desktop_probe.cpp)
+    set_target_properties(arcmesh_desktop_probe PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_desktop_probe PRIVATE cxx_std_20)
+    target_link_libraries(arcmesh_desktop_probe PRIVATE d3d11 dxgi user32)
+endif()
 if(BUILD_TESTING)
     add_test(NAME arcmesh_smoke COMMAND arcmesh --version)
     foreach(mode IN ITEMS level_zero opencl_only)

@@ -324,7 +324,8 @@ void DeviceContext::recordLaunch(std::chrono::nanoseconds duration) const
     ++state_->pacing.launches;
     state_->pacing.deviceTime += duration;
     state_->pacing.longestLaunch = std::max(state_->pacing.longestLaunch, duration);
-    if (state_->pacing.launchFloor.count() == 0 || duration < state_->pacing.launchFloor) {
+    if (duration.count() > 0 &&
+        (state_->pacing.launchFloor.count() == 0 || duration < state_->pacing.launchFloor)) {
         state_->pacing.launchFloor = duration;
     }
 }
@@ -390,9 +391,9 @@ void LaunchPacer::complete(const DeviceContext& context, sycl::event event)
     if (pending_.size() < batch_) {
         return;
     }
-    if (calibrated_) {
-        // Steady state: release the oldest slice, which has had `batch_` slices of
-        // work submitted behind it and has long finished, so this does not stall.
+    if (calibrated_ && yield_.count() <= 0) {
+        // With no yield, wait only for the oldest slice so the remaining
+        // queued work can overlap the next submission.
         const PendingSlice oldest = std::move(pending_.front());
         pending_.erase(pending_.begin());
         const auto measured = measure(oldest.event);
@@ -401,11 +402,10 @@ void LaunchPacer::complete(const DeviceContext& context, sycl::event event)
         if (measured.count() > 0) {
             advance(measured, oldest.items);
         }
-        if (yield_.count() > 0) {
-            std::this_thread::sleep_for(yield_);
-        }
         return;
     }
+    // Calibrate the first batch; with a yield, always wait for the whole batch
+    // so the pause gives other work a chance to run.
     drain(context);
 }
 
@@ -420,6 +420,7 @@ void LaunchPacer::drain(const DeviceContext& context)
     std::size_t measured = 0;
     for (const auto& slice : pending_) {
         const auto duration = measure(slice.event);
+        context.recordLaunch(duration);
         if (duration.count() > 0) {
             total += duration;
             items += slice.items;
@@ -428,14 +429,10 @@ void LaunchPacer::drain(const DeviceContext& context)
     }
     const std::size_t count = pending_.size();
     pending_.clear();
-    if (count > 0) {
-        const auto average = std::chrono::nanoseconds{total.count() / static_cast<std::int64_t>(count)};
-        context.recordLaunch(average);
-        if (measured == count && items > 0) {
-            advance(total, items);
-        }
-        calibrated_ = true;
+    if (measured == count && items > 0) {
+        advance(total, items);
     }
+    calibrated_ = true;
     if (yield_.count() > 0) {
         std::this_thread::sleep_for(yield_);
     }

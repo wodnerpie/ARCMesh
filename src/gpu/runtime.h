@@ -56,12 +56,10 @@ struct MemoryLimits {
     std::uint64_t wddmMarginBytes = 3ULL << 29; // 1.5 GiB
 };
 
-// WDDM schedules between commands, never inside one, so a single multi-second
-// dispatch stalls every other GPU client on the machine. Measured here: while an
-// unpaced Debug PatchMatch ran, a trivial 256x256 clear issued by another process
-// waited 274 ms at the median and 2.1 s at the tail, which is what made the
-// desktop unusable. Independent work is therefore split into slices and each
-// batch of slices is drained before the next is submitted.
+// Long dispatches can delay other clients on the display GPU, depending on
+// driver and hardware preemption. During an unpaced Debug PatchMatch run, a
+// graphics command from another process waited 274 ms at the median and 2.1 s
+// at the tail. Independent work is split into slices to limit that contention.
 //
 // A drained launch also costs this driver ~5 ms of fixed time whatever its size,
 // so slices are submitted `maxInflight` at a time and sized from the profiling
@@ -81,12 +79,8 @@ struct LaunchPacing {
     // 77 to 120 ms frame gaps with four slices queued. Two slices bound that
     // queue to roughly 40 ms at the 20 ms target.
     std::size_t maxInflight = 2;
-    // Idle time inserted after each drained batch. WDDM on this machine does not
-    // give the desktop and other applications enough of the device while a
-    // background process keeps submitting, so the pass deliberately leaves the
-    // GPU idle for a moment instead of running it flat out. 1.5 ms against a
-    // 40 ms batch costs under 4% of throughput and buys the compositor a
-    // scheduling slot it reliably gets.
+    // Host pause after the entire batch completes. The gap in this pass's
+    // submissions gives competing graphics work an opportunity to run.
     std::chrono::microseconds yieldPerBatch{1500};
 };
 
@@ -227,8 +221,10 @@ public:
     }
 
     // Takes the event of the slice just handed out, so the pass never leaves more
-    // than maxInflight launches queued: the oldest is released once the batch is
-    // full, and its device time sizes the following slices.
+    // than maxInflight launches queued. Once the batch is full, a positive
+    // yieldPerBatch retires the whole batch in submission order and only then
+    // sleeps; with no yield, the oldest launch alone is released. Either way the
+    // released device times size the following slices.
     void complete(const DeviceContext& context, sycl::event event);
     // Release whatever is still queued; call once every slice is submitted.
     void drain(const DeviceContext& context);

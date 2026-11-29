@@ -197,6 +197,29 @@ void testCancellation(const sycl::device& device)
     require(context.memoryStats().ownedBytes == 0, "Cancelled context leaked a buffer.");
 }
 
+void testYieldDrainsBatches(const sycl::device& device)
+{
+    DeviceContext context(device);
+    auto value = context.allocate<int>(1);
+    arcmesh::LaunchPacing pacing;
+    pacing.maxInflight = 2;
+    pacing.yieldPerBatch = std::chrono::microseconds{1500};
+    arcmesh::LaunchPacer pacer(64, pacing);
+
+    for (std::size_t submitted = 1; submitted <= 4; ++submitted) {
+        require(pacer.next().has_value(), "Expected at least two full paced batches.");
+        const int result = static_cast<int>(submitted);
+        pacer.complete(context, context.submit([result](sycl::handler& command, int* address) {
+            command.single_task([=] { *address = result; });
+        }, value));
+        if (submitted % pacing.maxInflight == 0) {
+            require(context.pacingStats().launches == submitted,
+                    "A yielded batch must retire and record all its launches before returning.");
+        }
+    }
+    pacer.drain(context);
+}
+
 void testAsyncFailure(const sycl::device& device)
 {
     std::stop_source stop;
@@ -231,6 +254,7 @@ int main()
         testConcurrentBudget(device);
         testOwnership(device);
         testCancellation(device);
+        testYieldDrainsBatches(device);
         testAsyncFailure(device);
         std::cout << "GPU runtime: USM lifetime, budget, overflow, cancellation and async failure passed.\n";
         return 0;

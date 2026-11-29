@@ -4,6 +4,12 @@
 #include "testkit/launch_probe.h"
 #include "testkit/sweep_scene.h"
 
+// QPC for the high-res timestamps below. NOMINMAX first, and after the project
+// headers, so windows.h neither defines min/max nor reaches the SYCL headers.
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -35,6 +41,13 @@ using arcmesh::Vec3;
 
 
 using namespace arcmesh::testkit;
+
+[[nodiscard]] long long qpcTicks()
+{
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    return static_cast<long long>(counter.QuadPart);
+}
 
 void require(bool condition, std::string_view message)
 {
@@ -437,7 +450,7 @@ void testParityMidSize(DeviceContext& context)
 // High-res memory: 2048x1536 with 96 planes and two sources. A naive D*H*W
 // cost volume would need W*H*planes*4*sources = 2.4 GB per cost buffer plus
 // reductions; the streamed kernel must stay far below that.
-void testHighResMemory(DeviceContext& context)
+void testHighResMemory(DeviceContext& context, bool traceSweepWindow)
 {
     const std::uint32_t width = 2048;
     const std::uint32_t height = 1536;
@@ -454,16 +467,23 @@ void testHighResMemory(DeviceContext& context)
     auto options = gpuOptions(defaultOptions(1.5, 2.5, 96));
     // No single dispatch may monopolise the device: the desktop shares this GPU.
     context.resetPacingStats();
+    // Raw QPC ticks around the sweep itself, on stderr and flushed, so the
+    // supervisor can line this window up with samples.csv.
+    if (traceSweepWindow) {
+        std::cerr << "sweep_begin_qpc," << qpcTicks() << '\n' << std::flush;
+    }
     const GpuSweepResult gpu =
         arcmesh::sweepPlanesGpu(context, cam0, {image0.data(), width, height},
                                 {{cam1, {image1.data(), width, height}, nullptr},
                                  {cam2, {image2.data(), width, height}, nullptr}},
                                 options);
+    if (traceSweepWindow) {
+        std::cerr << "sweep_end_qpc," << qpcTicks() << '\n' << std::flush;
+    }
     const auto pacing = context.pacingStats();
     const double longestMs =
         std::chrono::duration<double, std::milli>(pacing.longestLaunch).count();
-    // Debug builds run the 96-plane kernel unoptimised, so one row costs ~160 ms
-    // there; the point of the bound is that no single dispatch runs for seconds.
+    // This loose guard catches long dispatches, not desktop responsiveness.
     require(longestMs < longestDispatchBoundMs(),
             "Longest high-res dispatch must stay short, saw " + std::to_string(longestMs) + " ms");
     std::cout << "  longest dispatch " << longestMs << " ms over " << pacing.launches
@@ -556,22 +576,39 @@ void run(std::string_view name, Action action)
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    // --high-res-only runs the 2048x1536 / 96-plane case alone, for a short
+    // desktop responsiveness repro. Arguments are checked before discovery.
+    bool highResOnly = false;
+    for (int index = 1; index < argc; ++index) {
+        const std::string_view argument(argv[index]);
+        if (argument == "--high-res-only") {
+            highResOnly = true;
+            continue;
+        }
+        std::cerr << "unknown argument: " << argument << '\n'
+                  << "usage: arcmesh_gpu_sweep_tests [--high-res-only]\n";
+        return 2;
+    }
     try {
         const auto discovery = arcmesh::discoverArcDevices();
         if (!discovery.selected) {
             throw std::runtime_error("GPU sweep tests require the selected Arc A770.");
         }
         DeviceContext context(discovery.selected->device);
-        run("two-view plane CPU/GPU parity", [&] { testParityTwoViewPlane(context); });
-        run("three-view distorted CPU/GPU parity", [&] { testParityThreeViewsDistorted(context); });
-        run("occlusion map CPU/GPU parity", [&] { testParityOcclusionMap(context); });
-        run("launch split bit-exact", [&] { testSlicePolicies(context); });
-        run("launch shape bit-exact", [&] { testLaunchShapeDivisibility(context); });
-        run("mid-size 640x480 parity", [&] { testParityMidSize(context); });
-        run("high-res 2048x1536 memory", [&] { testHighResMemory(context); });
-        run("invalid inputs", [&] { testInvalidInputs(context); });
+        if (highResOnly) {
+            run("high-res 2048x1536 memory", [&] { testHighResMemory(context, true); });
+        } else {
+            run("two-view plane CPU/GPU parity", [&] { testParityTwoViewPlane(context); });
+            run("three-view distorted CPU/GPU parity", [&] { testParityThreeViewsDistorted(context); });
+            run("occlusion map CPU/GPU parity", [&] { testParityOcclusionMap(context); });
+            run("launch split bit-exact", [&] { testSlicePolicies(context); });
+            run("launch shape bit-exact", [&] { testLaunchShapeDivisibility(context); });
+            run("mid-size 640x480 parity", [&] { testParityMidSize(context); });
+            run("high-res 2048x1536 memory", [&] { testHighResMemory(context, false); });
+            run("invalid inputs", [&] { testInvalidInputs(context); });
+        }
         require(context.memoryStats().ownedBytes == 0,
                 "GPU sweep tests leaked tracked device memory.");
         std::cout << "All GPU sweep tests passed.\n";

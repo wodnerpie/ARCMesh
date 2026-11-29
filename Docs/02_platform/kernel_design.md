@@ -41,11 +41,11 @@ Use out-of-order queues with explicit events, copy/compute overlap where profili
 
 ### Bounded dispatch length (display sharing)
 
-The A770 in this machine also drives the desktop, so **the length of a single dispatch is a system-level property, not just a performance detail**. WDDM schedules between commands, never inside one: a kernel that runs for seconds blocks every other GPU client for its whole duration.
+The A770 in this machine also drives the desktop, so **the length of a single dispatch is a system-level property, not just a performance detail**. [Windows preemption](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/gpu-preemption) depends on hardware and driver granularity; long packets can delay other clients even when they have higher priority.
 
 Measured on the target with a probe that does what the shell does (a 1080p blit round trip) while a GPU test ran:
 
-| Workload | blit p50 | blit worst | worst compositor gap |
+| Workload | blit p50 | blit worst | worst `DwmFlush` interval (proxy) |
 |---|---|---|---|
 | idle | 0.15 ms | 0.2 ms | 7 ms |
 | Debug PatchMatch, unoptimised kernels, one dispatch per pass | 274 ms | 2.1 s | up to 1.5 s |
@@ -65,7 +65,7 @@ Three separate faults produced that middle row. Each was measured, not assumed:
    ```
 
    `arcmesh_pacing` now drives that exact loop (every item covered exactly once, terminating with 1, 2, 4 and 8 launches in flight), which is the check that was missing when the bug shipped.
-3. **Debug builds compiled the device code unoptimised.** One 768x576 64-plane sweep took 3.1 s in `windows-debug` against 94 ms in Release. A 33x slower kernel makes the launch floor 35 ms, so a pass needed 1531 launches of 35-113 ms instead of 765 of about 20 ms. `arcmesh_gpu` is now compiled with `-O2` in every preset, which wins over the preset's `/Od` and leaves the rest of the project debuggable.
+3. **Debug builds compiled the device code unoptimised.** One 768x576 64-plane sweep took 3.1 s in `windows-debug` against 94 ms in Release. A 33x slower kernel makes the launch floor 35 ms, so a pass needed 1531 launches of 35-113 ms instead of 765 of about 20 ms. The sweep, PatchMatch and fusion translation units are now compiled with `-O2` in every preset, which wins over the preset's `/Od` and leaves the rest of the project debuggable.
 
 Result of the fixes on the same machine (`windows-debug`, same tests):
 
@@ -78,30 +78,28 @@ Result of the fixes on the same machine (`windows-debug`, same tests):
 | `arcmesh_gpu_patchmatch_tests` high-res case | 416 s | 9.6 s |
 | desktop blit worst case during Debug PatchMatch | 2.1 s | 5.7 ms |
 
-`LaunchPacing` (`src/gpu/runtime.h`) now carries `target` (20 ms of work), `minimumSlice` (1), `maximumSlices` (8192), `maxInflight` (4) and `yieldPerBatch` (0, unused: measurement showed the display is served as soon as dispatches are short, so a pass does not need to idle). `GpuSweepOptions`, `GpuPatchMatchOptions` and `GpuFusionOptions` each expose one. Slices are submitted up to `maxInflight` at a time and the batch is drained, so the driver round trip is amortised; the next slice size comes from profiling timestamps, which report device time rather than host round trip.
+`LaunchPacing` (`src/gpu/runtime.h`) defaults to a 20 ms device-time target, minimum slice 1, slice budget 8192, `maxInflight` 2 and `yieldPerBatch` 1.5 ms. Sweep, PatchMatch and fusion expose pacing options. A positive yield waits for the last event in the in-order batch before the host sleeps. Previously only the oldest event was retired in steady state, so the later dispatch could consume the entire intended pause. A zero yield still permits rolling submissions after calibration. The next slice size is adapted from profiling timestamps; the target is not a hard bound.
 
 Slices only partition a pass. Sweeps, PatchMatch passes and TSDF integration are per-pixel/per-voxel independent, so results are bit-identical for any policy: `arcmesh_gpu_sweep`, `arcmesh_gpu_patchmatch` and `arcmesh_gpu_fusion` sweep several policies and require bit-equality, and their high-resolution cases assert that the longest dispatch stays under 400 ms (Release: 10.9 ms sweep, 13.3 ms PatchMatch; Debug: 22.3 ms).
 
 Known limits:
 
 - A drained launch still costs this driver about 5 ms of fixed device time whatever its size (0.005-0.01 ms while the queue stays busy), so the effective target never drops below twice that floor; asking for 1-4 ms slices was measured at 3200-4000 launches and a 4-16x slower pass.
-- Bounded is not free. One 2048x1536 96-plane sweep still produces an occasional 226 ms blit stall (one probe frame in 144k), the price of a pass that keeps the device busy; the desktop stays usable because no single dispatch exceeds about 22 ms.
-- `-O2` on the GPU layer means the host side of `arcmesh_gpu` is optimised in Debug too: a breakpoint there sees optimised host code.
+- A historical 2048×1536, 96-plane sweep recorded a 226 ms blit outlier. A short maximum kernel duration does not establish that the desktop stayed responsive.
+- `-O2` also optimises the host code in those three translation units, even in Debug.
 
 ### Device priority: the desktop first
 
 Short dispatches bound how long any other GPU client can be made to wait, but they do not decide who the driver schedules first. `DeviceContext` used to create its queue with `in_order` and `enable_profiling` only, which is normal priority, the same priority as the compositor's own submissions; the two then compete on equal terms for the whole duration of a pass.
 
-The queue now also requests `sycl::ext::oneapi::property::queue::priority_low`, which the Level Zero backend maps to a low-priority command queue: desktop submissions are scheduled ahead of ours instead of interleaved with them. The cost is only visible when nothing else wants the device (single-process tests):
+The queue also requests `sycl::ext::oneapi::property::queue::priority_low`, which the Level Zero backend maps to a low-priority command queue. Priority alone cannot guarantee progress for the desktop. Historical single-process test costs:
 
 | Measurement (`windows-relwithdebinfo`) | Normal priority | Low priority |
 |---|---|---|
 | GPU-labelled tests, 9 tests | 58.3 s | 73.0 s |
 | full suite, 25 tests | 118 s | 135 s |
 
-Responsiveness on the same build, measured with the usual probes during `arcmesh_gpu_patchmatch_tests` (the heaviest single test, including the 2048x1536 high-resolution case): compositor frames p50 6.99 ms / p99 12.1 ms / **worst gap 18.1 ms**, and the 1080p blit probe p95 4.97 ms with one 424 ms outlier. The previously recorded residual stall in this section was 226 ms, so the low-priority queue removed the remaining composition hiccup while the pass still runs at full device throughput when the device is otherwise idle.
-
-What is *not* proven yet, and is now written down so it is not rediscovered: this machine also has two virtual display adapters (Parsec, SudoMaker) and both Parsec and Sunshine capture hosts installed, one of which may hold the desktop duplication path. A capture client that is late releasing frames can stall the shell even when compositor gaps look healthy, which matches the reported symptom (taskbar redrawing, cursor updating once every second or two) better than utilisation or priority do. Ruled out by measurement already: CPU load, RAM, VRAM, and driver resets — the System log holds no display-driver timeout or recovery event (`Display`, id 4101) for any of the affected runs, while the Application log does hold an `explorer.exe` `AppHangB1` at 2026-11-29 19:27:42. The next bisection step is to repeat a heavy run with the streaming hosts paused.
+The historical 18.1 ms `DwmFlush` maximum and 424 ms blit outlier came from sequential probe windows around a PatchMatch run; the 226 ms blit outlier came from a different sweep workload and preset. These do not isolate the effect of priority or measure input-to-display latency. Use the [concurrent desktop probe](profiling.md#desktop-responsiveness-on-the-shared-a770) for regression measurements. The behavior of the Parsec and Sunshine capture paths has not been isolated.
 
 ## Memory traffic estimates
 

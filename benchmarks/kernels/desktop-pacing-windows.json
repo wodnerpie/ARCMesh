@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "date": "2026-11-29",
+  "baseline_commit": "cff6cf38443bf05d7313040876282625e080961d",
+  "device": "Intel Arc A770 16 GB, Level Zero",
+  "workload": "windows-debug arcmesh_gpu_sweep_tests",
+  "comparison": "Wait for the whole in-order batch before yielding; same low-priority queue, 20 ms dispatch target, two events per batch, and 1.5 ms yield.",
+  "probe": {
+    "sample_interval_ms": 100,
+    "timeout_ms": 200,
+    "idle_seconds": 5,
+    "recovery_seconds": 2,
+    "lanes": ["taskbar WM_NULL", "A770 D3D11 1080p copy and event"],
+    "positive_control": "A probe-owned window delaying its message reply by 400 ms produced one detected timeout."
+  },
+  "isolated_2048x1536_96_plane_sweep": {
+    "scope": "Between sweep_begin_qpc and sweep_end_qpc; fixture generation excluded. Graphics stops after its first timeout.",
+    "before": {
+      "worker_sha256": "8c581b6fcf0f66b02722648ac19036532828352957bcc7da2e4611529256860e",
+      "wall_seconds": 16.0489,
+      "ui_samples": 69,
+      "ui_timeouts": 46,
+      "ui_max_completed_ms": 85.3513,
+      "graphics_samples": 11,
+      "graphics_timeouts": 1,
+      "graphics_max_completed_ms": 16.0049
+    },
+    "after": {
+      "worker_sha256": "272d248e3be1550a76edf103b27dee2071e7703bcc1352ef228f637dcba39ac8",
+      "wall_seconds": 18.5971,
+      "ui_samples": 186,
+      "ui_timeouts": 0,
+      "ui_max_completed_ms": 3.464,
+      "graphics_samples": 186,
+      "graphics_timeouts": 0,
+      "graphics_max_completed_ms": 47.2201
+    },
+    "both": {
+      "valid_pixels": 2722364,
+      "total_pixels": 3145728,
+      "peak_owned_mib": 204.001
+    }
+  },
+  "complete_sweep_suite": {
+    "scope": "Worker process lifetime, including CPU references. Both runs passed all numerical checks.",
+    "before": {
+      "worker_sha256": "d4b1b5ea34fdcec69416bc7f11960888443cbdf97f13c91785be40dd50132b10",
+      "wall_seconds": 59.2823,
+      "ui_samples": 490,
+      "ui_timeouts": 51,
+      "graphics_samples": 97,
+      "graphics_timeouts": 1
+    },
+    "after": {
+      "worker_sha256": "272d248e3be1550a76edf103b27dee2071e7703bcc1352ef228f637dcba39ac8",
+      "wall_seconds": 58.5068,
+      "ui_samples": 586,
+      "ui_timeouts": 0,
+      "ui_max_completed_ms": 1.6046,
+      "graphics_samples": 585,
+      "graphics_timeouts": 0,
+      "graphics_max_completed_ms": 61.5859,
+      "graphics_completed_at_least_50_ms": 2
+    }
+  },
+  "limits": "No idle timeouts. Short controlled tests on the local Windows desktop; the probes do not establish presented frame timing, input-to-display latency, remote encoder latency, or sustained training behavior. No changes to Windows settings or capture hosts."
+}

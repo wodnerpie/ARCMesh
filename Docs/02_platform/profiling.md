@@ -36,6 +36,28 @@ For roofline analysis, plot achieved FLOP/s vs estimated measured memory bandwid
 
 Keep dispatches short relative to TDR, bound iterations and memory, check cancellation between chunks. Long scene optimization runs in a worker process so a device reset can trigger clean process restart from a durable checkpoint. Log asynchronous errors, never continue using potentially invalid device pointers after `device lost`. Reproduce failures with smallest case, check allocation sizes and barriers, test last-known-good driver. Do not blindly disable watchdogs or overclock. See [recovery](../08_engineering/recovery.md).
 
+### Desktop responsiveness on the shared A770
+
+From the interactive Windows desktop, in the [configured native Windows shell](windows_toolchain.md), build the opt-in probe and one workload. Run one workload at a time:
+
+```bat
+cmake --build --preset windows-relwithdebinfo --target arcmesh_desktop_probe arcmesh_gpu_patchmatch_tests
+powershell -NoProfile -NonInteractive -File tools\run_desktop_probe.ps1 -SelfTest
+powershell -NoProfile -NonInteractive -File tools\run_desktop_probe.ps1
+
+cmake --build --preset windows-debug --target arcmesh_desktop_probe arcmesh_gpu_sweep_tests
+powershell -NoProfile -NonInteractive -File tools\run_desktop_probe.ps1 -BuildDir build\windows-debug -Workload Sweep -HighResOnly -WorkerTimeoutSeconds 45
+```
+
+The runner records a five-second idle window, the lifetime of the workload (60-second limit by default), and two seconds of recovery. The workload and both probe lanes run together. Each has its own log in a new `runs/desktop-probe-*` directory. `samples.csv` records raw QPC ticks before and after each operation; `summary.json` gives the phase boundaries, executable hashes, worst completed latency, successful round trips above 50/200 ms, and timeout counts. A sample belongs to the phase that issued it. The `-NoWorkload` option verifies both lanes without a workload. The positive control makes a hidden window owned by the probe deliberately slow and checks that the same message sampler detects the timeout.
+
+- **Taskbar:** `WM_NULL` round trip to `Shell_TrayWnd`, bounded at 200 ms. No desktop input is injected. A timeout is direct evidence that this window did not service the message within the bound; the probe does not measure keyboard or pointer latency.
+- **Graphics:** a paced 1080p D3D11 texture copy and completion query on the A770. This measures GPU queue progress, not displayed frames, DWM timing or remote encoder latency. The lane stops on an outstanding query timeout so it cannot pile up work.
+- **Coverage:** the lanes sample independently about every 100 ms. Host wake delay is recorded separately. Missing or sparse coverage makes a negative result inconclusive. Report timeouts even when the rest of that lane is missing; a green test executable is not a desktop responsiveness pass.
+- **Sweep isolation:** `-HighResOnly` selects the 2048×1536, 96-plane sweep test. `workload.log.stderr.txt` contains `sweep_begin_qpc` and `sweep_end_qpc` on the same clock, after the fixture images are rendered on the CPU. This separates the actual sweep from the process lifetime.
+
+With low priority already enabled, the Debug sweep caused 51 taskbar timeouts in the full test and 46 in a single isolated sweep. The positive yield was sleeping with another dispatch still queued. Draining the entire batch before the same yield eliminated taskbar and graphics timeouts in both retests. The isolated sweep took 18.60 s instead of 16.05 s, with the same valid pixel count and 204 MiB peak tracked device memory. The full test still passed, although two graphics round trips exceeded 50 ms. See the [paired measurements](../../benchmarks/kernels/desktop-pacing-windows.json) for sample counts, scope and limits. Use the probe again when evaluating sustained GPU work; these short tests do not cover remote display or training.
+
 ## Energy and budget
 
 If accessible, log board power/temperature and use wall-clock GPU hours as a reliable resource measure. Total training time = measured seconds per optimizer step × steps + validation/checkpoint overhead. Example: 0.5 s/step × 200k steps = 27.8 hours of compute; 2 s/step = 111.1 hours. These are scenarios, not measured A770 estimates. Do not promise model quality at a given step count. Report quality per GPU-hour and track plateau before scaling.
