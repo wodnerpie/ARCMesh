@@ -1,6 +1,7 @@
 #pragma once
 
 #include "geometry/atlas.h"
+#include "geometry/bvh.h"
 #include "geometry/camera.h"
 #include "geometry/marching_cubes.h"
 #include "geometry/sweep.h"
@@ -70,6 +71,28 @@ struct BakeStats {
     double seamColourErrorBefore = 0.0;   // same measure before levelling
     double seconds = 0.0;
 };
+
+// Why a view cannot be used for a surface sample. The bake and the evaluator
+// both go through testVisibility, so the leakage metric measures the rule the
+// baker actually applied instead of a second opinion about it.
+enum class Visibility : std::uint8_t {
+    visible = 0,
+    outsideFrustum = 1,
+    behindCamera = 2,
+    backface = 3,
+    occludedByDepth = 4, // the view's own depth map sees something in front
+    occludedByMesh = 5,  // the surface is behind other geometry, given a BVH
+};
+
+struct VisibilityContext {
+    const TriangleBvh* mesh = nullptr; // optional; enables the ray test
+    const Mesh* surface = nullptr;     // the mesh the texel belongs to
+    std::uint32_t skipTriangle = 0;    // triangle the sample sits on
+};
+
+[[nodiscard]] Visibility testVisibility(const BakeSourceView& view, const Vec3& world,
+                                        const Vec3& normal, const BakeOptions& options,
+                                        const VisibilityContext* context = nullptr);
 
 // Bakes the atlas. Every texel is mapped back to a world point through the
 // layout's UV triangles, projected into the candidate views, checked for

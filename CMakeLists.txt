@@ -13,6 +13,7 @@ add_library(arcmesh_geometry STATIC
     src/geometry/ply.cpp
     src/geometry/analytic_field.cpp
     src/geometry/texture.cpp
+    src/geometry/bvh.cpp
     src/geometry/atlas.cpp
     src/geometry/bake.cpp
     src/geometry/glb.cpp
