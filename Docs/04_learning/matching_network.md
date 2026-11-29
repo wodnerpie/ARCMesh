@@ -25,3 +25,18 @@ Retrieval: pool descriptor maps with locally trained aggregation or classical vo
 ## Evaluation and failure cases
 
 Measure verified inliers, spatial coverage, track length, pose error on synthetic/benchmark data, registration percentage and total time/memory. Descriptor recall alone is insufficient. Train/test split by site and object instance; prevent using the same SfM graph in validation and training. Ablate feature widths, detector vs classical, contrastive negatives, local attention, geometric prior, XMX vs FP32. Look at textureless, specular, repeated patterns, extreme viewpoint and exposure. Use fallback SIFT if learned branch is worse on specific images; fusion of candidate sets must still be geometrically verified. Train only if incremental quality per local GPU-hour justifies the work.
+
+## T031 reference and pilot data
+
+The CPU oracle in `src/nn/descriptor.{h,cpp}` uses two 3×3 convolution/tanh layers (3→8→16), spatial mean pooling, and row L2 normalization with epsilon inside the square root. All operations and gradients use T030. From seed alone it initializes weights from scratch and exposes the four parameters to the optimizer. For the symmetric InfoNCE loss, row `i` in each view must represent the same track, with no repeated track across rows. The CPU tests verify the closed-form loss in both directions and gradient flow through both convolutions. The selected central differences at step `5e-3` gave worst relative error `1.65e-4` in Debug and `7.45e-5` in RelWithDebInfo.
+
+The first data pilot uses the two different birdhouses below from [uCO3D](https://github.com/facebookresearch/uco3d) (Liu et al., CVPR 2025, CC BY 4.0). Only the `rgb_video.mp4` members were fetched from the [pinned archive](https://huggingface.co/datasets/facebook/uco3d/tree/56f6662a6aada86f8da7a6087330ba46e7e48dd3), `part_rgb_videos_0001.zip`. No provided pose, segmentation, point cloud or depth was used.
+
+| Split | Archive directory under `animal-related_objects/birdhouse/` | RGB clip SHA-256 | Registered frames | Tracks with ≥3 different views and stored mean error ≤1 px | Native observation error mean |
+|---|---|---|---:|---:|---:|
+| Train | `13-97857-51526` | `fe61e9a0609a5675210aeb8d2daef43f612b315bd579987b1b4f5022bbcb2ec9` | 72/72 | 3,073 | 0.840 px |
+| Dev | `19-55404-77391` | `41ebb3be4534762f76c7a863cadafd38282befebb450fa59be16429683f77548` | 49/72 | 1,794 | 0.812 px |
+
+Decode 72 evenly spaced frames per clip using native FFmpeg with `fps=72/<clip duration>,scale=-2:1200`. From each set separately, run COLMAP 4.2.1 Windows no-CUDA: CPU SIFT (`SIMPLE_RADIAL`, one camera, `SiftExtraction.max_num_features=4096`), CPU sequential SIFT matching (overlap 8, quadratic overlap and loop detection off), CPU mapper (one model, minimum size 3), and a text model export. ARC Mesh's native importer verified the image dimensions and all reprojections. Count distinct images per track; some tracks contain multiple observations of one image. The earlier 24-frame attempt was too sparse to provide a training graph.
+
+This establishes the reference and a small scene-disjoint graph for development. It does not establish matching or registration gains. The A770 training path, held-out comparison against SIFT, and the 1,000-step smoke remain open.

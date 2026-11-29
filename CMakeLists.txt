@@ -104,6 +104,7 @@ add_library(arcmesh_nn STATIC
     src/nn/conv.cpp
     src/nn/optim.cpp
     # END T030 NN SOURCES
+    src/nn/descriptor.cpp
 )
 target_compile_features(arcmesh_nn PUBLIC cxx_std_20)
 target_include_directories(arcmesh_nn PUBLIC src)
