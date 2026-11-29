@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -33,11 +35,14 @@ constexpr double kDistortionAreaRatio = 1e-4;
 // applied, in the builder and in the validator alike.
 constexpr double kUvResolution = 1e-6;
 
-// Chart refinement: the growth cone is narrowed while charts still exceed the
-// distortion limit, down to a floor that leaves room for a chart of a few triangles.
+// Chart refinement: a chart that fails is regrown inside itself with a cone narrowed by
+// this factor, down to a floor that leaves room for a chart of a few triangles.
 constexpr double kConeShrink = 0.75;
 constexpr double kMinConeDegrees = 5.0;
-constexpr int kConeAttempts = 12;
+
+// The growth cone is clamped to this fraction of the angle maxDistortion allows, because
+// the distortion is measured against the area-weighted plane rather than the cone seed.
+constexpr double kConeSafety = 0.85;
 
 // Density search: the requested density is lowered until the rectangles fit. The
 // atlas only grows when even 1x1 rectangles do not fit, because a lower density is
@@ -45,6 +50,11 @@ constexpr int kConeAttempts = 12;
 constexpr double kDensityShrink = 0.7;
 constexpr int kDensityShrinkLevels = 96;
 constexpr int kAtlasGrowthSteps = 16;
+
+// A derived density climbs by this factor while the rectangles still pack, so the atlas is
+// filled instead of left half empty.
+constexpr double kDensityClimb = 1.12;
+constexpr int kDensityClimbSteps = 48;
 
 // Share of the usable atlas area a packing is expected to fill when the density is
 // derived from targetAtlasSize. The rest is rectangle and gutter waste; the packing
@@ -63,6 +73,10 @@ constexpr double kMaxPosition = 1e100;
 constexpr std::size_t kMaxEdgeFan = 8;
 
 constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
+
+// Fragments are grouped into charts of at most this many islands, so one rectangle pays for
+// one gutter instead of one per fragment.
+constexpr std::size_t kIslandsPerGroup = 32;
 
 struct TriangleInfo {
     Vec3 normal{0.0, 0.0, 1.0};
@@ -119,6 +133,14 @@ struct PackSlot {
 [[nodiscard]] double coneCosine(double degrees)
 {
     return std::cos(clampAngle(degrees) * kPi / 180.0);
+}
+
+// The tilt a distortion limit admits: |1 / cos(t) - 1| <= maxDistortion holds up to
+// t = acos(1 / (1 + maxDistortion)), the widest cone a chart of that limit can use.
+[[nodiscard]] double distortionConeDegrees(double maxDistortion)
+{
+    const double bound = 1.0 / (1.0 + std::max(maxDistortion, 0.0));
+    return std::acos(std::clamp(bound, -1.0, 1.0)) * 180.0 / kPi;
 }
 
 [[nodiscard]] std::uint32_t atlasSide(std::uint32_t requested, std::uint32_t gutter)
@@ -304,8 +326,10 @@ void checkMesh(const Mesh& mesh)
 }
 
 // Two triangles are neighbours when they share an edge, which is connectivity in the
-// index graph and therefore independent of where the vertices sit in space.
-[[nodiscard]] std::vector<std::vector<std::uint32_t>> triangleAdjacency(const Mesh& mesh)
+// index graph and therefore independent of where the vertices sit in space. Edges shared
+// by more than two triangles are counted into `nonManifoldEdges`.
+[[nodiscard]] std::vector<std::vector<std::uint32_t>> triangleAdjacency(const Mesh& mesh,
+                                                                      std::uint32_t* nonManifoldEdges)
 {
     struct EdgeRecord {
         std::uint32_t lower = 0;
@@ -343,6 +367,9 @@ void checkMesh(const Mesh& mesh)
             ++end;
         }
         const std::size_t fan = end - start;
+        if (nonManifoldEdges != nullptr && fan > 2) {
+            ++*nonManifoldEdges;
+        }
         if (fan <= kMaxEdgeFan) {
             for (std::size_t first = start; first < end; ++first) {
                 for (std::size_t second = start; second < end; ++second) {
@@ -372,47 +399,96 @@ void checkMesh(const Mesh& mesh)
     return adjacency;
 }
 
-// Charts grown by connectivity inside a normal cone around the seed triangle's
-// normal. Triangles are seeded and visited in source index order, so the chart set and
-// every chart's triangle list are independent of the traversal order of the input.
-[[nodiscard]] std::vector<RawChart> growCharts(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
-                                               const std::vector<std::vector<std::uint32_t>>& adjacency,
-                                               double coneCosine)
+// Membership and visit stamps for a triangle subset. The refinement regrows small subsets
+// but walks the whole-mesh adjacency, so a stamped array gives O(1) membership without
+// clearing anything per chart.
+struct ChartMask {
+    std::vector<std::uint32_t> member;
+    std::vector<std::uint32_t> visited;
+    std::uint32_t generation = 0;
+};
+
+[[nodiscard]] ChartMask makeChartMask(std::size_t triangles)
 {
-    const std::size_t triangleCount = mesh.triangles.size();
-    std::vector<char> visited(triangleCount, 0);
+    ChartMask mask;
+    mask.member.assign(triangles, 0);
+    mask.visited.assign(triangles, 0);
+    return mask;
+}
+
+// Charts grown over `subset` by connectivity inside a normal cone. The cone is measured
+// against the chart's running area-weighted normal, not the seed triangle's normal: a
+// noisy reconstruction whose neighbouring normals jump by 20 degrees is still one flat
+// wall, and a fixed seed turns every jump into a chart boundary. Seeding and visiting
+// follow the source index order, so the chart set and every chart's triangle list are
+// independent of the traversal order of the input. Refusals are counted: a neighbour whose
+// normal left the cone and a neighbour another chart already claimed are the two ways a
+// chart stops growing.
+[[nodiscard]] std::vector<RawChart> growCharts(const std::vector<std::uint32_t>& subset,
+                                               const std::vector<std::vector<std::uint32_t>>& adjacency,
+                                               const std::vector<TriangleInfo>& infos, double coneCosine,
+                                               ChartMask& mask, AtlasChartingStats& stats)
+{
+    if (++mask.generation == 0) {
+        std::fill(mask.member.begin(), mask.member.end(), 0);
+        std::fill(mask.visited.begin(), mask.visited.end(), 0);
+        mask.generation = 1;
+    }
+    for (const auto triangle : subset) {
+        mask.member[triangle] = mask.generation;
+    }
     std::vector<RawChart> charts;
     std::vector<std::uint32_t> queue;
-    for (std::size_t seed = 0; seed < triangleCount; ++seed) {
-        if (visited[seed] != 0) {
+    for (const auto seed : subset) {
+        if (mask.visited[seed] == mask.generation) {
             continue;
         }
         RawChart chart;
-        chart.seedNormal = infos[seed].degenerate ? Vec3{0.0, 0.0, 1.0} : infos[seed].normal;
-        visited[seed] = 1;
-        chart.triangles.push_back(static_cast<std::uint32_t>(seed));
-        queue.assign(1, static_cast<std::uint32_t>(seed));
+        mask.visited[seed] = mask.generation;
+        chart.triangles.push_back(seed);
+        Vec3 normalSum{0.0, 0.0, 0.0};
+        double normalWeight = 0.0;
+        if (!infos[seed].degenerate) {
+            normalSum = infos[seed].normal * infos[seed].area;
+            normalWeight = infos[seed].area;
+        }
+        queue.assign(1, seed);
         for (std::size_t head = 0; head < queue.size(); ++head) {
             for (const auto neighbour : adjacency[queue[head]]) {
-                if (visited[neighbour] != 0) {
+                if (mask.member[neighbour] != mask.generation) {
+                    continue; // no neighbour in this subset: a topology or territory boundary
+                }
+                if (mask.visited[neighbour] == mask.generation) {
+                    ++stats.takenRefusals;
                     continue;
                 }
-                // A triangle without a normal has no orientation that could leave the
-                // cone; it is what keeps a chart connected across a degenerate band.
-                if (!infos[neighbour].degenerate &&
-                    dot(infos[neighbour].normal, chart.seedNormal) < coneCosine) {
-                    continue;
+                // A triangle without a normal has no orientation that could leave the cone;
+                // it is what keeps a chart connected across a degenerate band.
+                if (!infos[neighbour].degenerate) {
+                    const double sumLength = norm(normalSum);
+                    const Vec3 average = sumLength > 0.0 ? normalSum / sumLength
+                                                         : infos[neighbour].normal;
+                    if (dot(infos[neighbour].normal, average) < coneCosine) {
+                        ++stats.coneRefusals;
+                        continue;
+                    }
+                    normalSum = normalSum + infos[neighbour].normal * infos[neighbour].area;
+                    normalWeight += infos[neighbour].area;
                 }
-                visited[neighbour] = 1;
+                mask.visited[neighbour] = mask.generation;
                 chart.triangles.push_back(neighbour);
                 queue.push_back(neighbour);
             }
         }
+        (void)normalWeight;
+        chart.seedNormal = norm(normalSum) > 0.0 ? normalized(normalSum) : Vec3{0.0, 0.0, 1.0};
         std::sort(chart.triangles.begin(), chart.triangles.end());
         charts.push_back(std::move(chart));
+        ++stats.grown;
     }
     return charts;
 }
+
 
 [[nodiscard]] ChartPlane fitChartPlane(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
                                        const std::vector<std::uint32_t>& triangles,
@@ -639,40 +715,175 @@ splitChart(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
     return {std::move(best.lower), std::move(best.upper)};
 }
 
-// Refines grown charts until every chart is invertible and inside the distortion
-// limit. Each split has two non-empty parts, so the loop ends with at most one chart
-// per triangle; a chart of one triangle is always accepted because it is projected
-// onto its own plane, which is exactly conformal. `bisected` reports whether any chart
-// had to be cut, which is the signal that the growth cone was too wide.
+// One chart during refinement: its triangles, the cone it was grown in and that cone's
+// angle, which narrows as the chart is regrown.
+struct PendingChart {
+    std::vector<std::uint32_t> triangles;
+    Vec3 seedNormal{0.0, 0.0, 1.0};
+    double coneDegrees = 0.0;
+};
+
+// Refines charts until every one is invertible and inside the distortion limit. A chart
+// that fails is regrown inside itself with a narrower cone, which peels a curved patch
+// into cap-like parts instead of cutting it arbitrarily; a chart that no cone can separate
+// - a fold whose two sides share their normals - is bisected along its normal spread or
+// its longest extent. A chart of one triangle is always accepted: it is projected onto its
+// own plane, which is exactly conformal. Every step hands down strictly smaller charts, so
+// the refinement ends with at most one chart per triangle.
 [[nodiscard]] std::vector<RawChart> refineCharts(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
+                                                 const std::vector<std::vector<std::uint32_t>>& adjacency,
                                                  std::vector<RawChart> grown, double distortionLimit,
-                                                 bool& bisected)
+                                                 ChartMask& mask, AtlasChartingStats& stats)
 {
-    std::vector<RawChart> pending;
+    std::vector<PendingChart> pending;
     pending.reserve(grown.size());
     for (auto& chart : grown) {
-        pending.push_back(std::move(chart));
+        pending.push_back({std::move(chart.triangles), chart.seedNormal, stats.coneDegrees});
     }
     std::reverse(pending.begin(), pending.end());
     std::vector<RawChart> accepted;
-    bisected = false;
     while (!pending.empty()) {
-        RawChart chart = std::move(pending.back());
+        PendingChart chart = std::move(pending.back());
         pending.pop_back();
         const ChartPlane plane = fitChartPlane(mesh, infos, chart.triangles, chart.seedNormal);
         if ((plane.usable && plane.distortion <= distortionLimit) || chart.triangles.size() <= 1) {
-            accepted.push_back(std::move(chart));
+            accepted.push_back({std::move(chart.triangles), chart.seedNormal});
             continue;
         }
-        auto parts = splitChart(mesh, infos, chart.triangles, plane);
-        bisected = true;
-        pending.push_back({std::move(parts.second), chart.seedNormal});
-        pending.push_back({std::move(parts.first), chart.seedNormal});
+        if (plane.usable) {
+            ++stats.distortionSplits;
+        } else {
+            ++stats.inversionSplits;
+        }
+        if (chart.coneDegrees > kMinConeDegrees) {
+            const double narrower = std::max(chart.coneDegrees * kConeShrink, kMinConeDegrees);
+            std::vector<RawChart> parts =
+                growCharts(chart.triangles, adjacency, infos, coneCosine(narrower), mask, stats);
+            if (parts.size() >= 2) {
+                ++stats.coneSplits;
+                for (auto& part : parts) {
+                    pending.push_back({std::move(part.triangles), part.seedNormal, narrower});
+                }
+                continue;
+            }
+            // One part: every triangle of the chart is inside the narrower cone, so what the
+            // projection cannot represent is a fold, not a cone that is too wide.
+        }
+        ++stats.topologySplits;
+        auto halves = splitChart(mesh, infos, chart.triangles, plane);
+        pending.push_back({std::move(halves.second), chart.seedNormal, chart.coneDegrees});
+        pending.push_back({std::move(halves.first), chart.seedNormal, chart.coneDegrees});
     }
     std::sort(accepted.begin(), accepted.end(), [](const RawChart& a, const RawChart& b) {
         return a.triangles.front() < b.triangles.front();
     });
     return accepted;
+}
+
+// Absorbs charts that are too small to deserve their own rectangle into a chart whose plane
+// they fit. A fragment of a fused reconstruction is usually its own connected component, so
+// adjacency is measured in space: two charts are candidates when their bounding boxes,
+// grown by the small chart's own radius, intersect. The merge is kept only when the merged
+// chart still projects invertibly inside the distortion limit, which is what stops a
+// fragment from being folded onto a plane it does not belong to. Each small chart is tried
+// once against targets in chart order, so the pass is finite and deterministic.
+[[nodiscard]] std::vector<RawChart> mergeSmallCharts(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
+                                                    std::vector<RawChart> charts, double distortionLimit,
+                                                    AtlasChartingStats& stats, std::uint32_t minTriangles)
+{
+    if (minTriangles <= 1 || charts.size() < 2) {
+        return charts;
+    }
+    struct ChartBox {
+        Vec3 lower{0.0, 0.0, 0.0};
+        Vec3 upper{0.0, 0.0, 0.0};
+        double radius = 0.0;
+    };
+    const auto boxOf = [&mesh](const RawChart& chart) {
+        ChartBox box;
+        Vec3 lower{1e300, 1e300, 1e300};
+        Vec3 upper{-1e300, -1e300, -1e300};
+        for (const auto triangle : chart.triangles) {
+            for (const auto corner : mesh.triangles[triangle]) {
+                const Vec3& position = mesh.vertices[corner].position;
+                lower = {std::min(lower.x, position.x), std::min(lower.y, position.y),
+                         std::min(lower.z, position.z)};
+                upper = {std::max(upper.x, position.x), std::max(upper.y, position.y),
+                         std::max(upper.z, position.z)};
+            }
+        }
+        box.lower = lower;
+        box.upper = upper;
+        box.radius = 0.5 * norm(upper - lower);
+        return box;
+    };
+    std::vector<ChartBox> boxes(charts.size());
+    for (std::size_t index = 0; index < charts.size(); ++index) {
+        boxes[index] = boxOf(charts[index]);
+    }
+    std::vector<std::uint32_t> order;
+    for (std::size_t index = 0; index < charts.size(); ++index) {
+        if (charts[index].triangles.size() < minTriangles) {
+            order.push_back(static_cast<std::uint32_t>(index));
+        }
+    }
+    std::sort(order.begin(), order.end(), [&charts](std::uint32_t a, std::uint32_t b) {
+        if (charts[a].triangles.size() != charts[b].triangles.size()) {
+            return charts[a].triangles.size() < charts[b].triangles.size();
+        }
+        return a < b;
+    });
+    std::vector<char> absorbed(charts.size(), 0);
+    for (const auto current : order) {
+        if (absorbed[current] != 0) {
+            continue;
+        }
+        const ChartBox grown = boxes[current];
+        for (std::size_t target = 0; target < charts.size(); ++target) {
+            if (target == current || absorbed[target] != 0) {
+                continue;
+            }
+            if (charts[target].triangles.size() < charts[current].triangles.size()) {
+                continue; // a fragment grows into a chart at least as large as itself
+            }
+            const ChartBox& other = boxes[target];
+            const bool overlap = grown.upper.x + grown.radius >= other.lower.x &&
+                                 other.upper.x + grown.radius >= grown.lower.x &&
+                                 grown.upper.y + grown.radius >= other.lower.y &&
+                                 other.upper.y + grown.radius >= grown.lower.y &&
+                                 grown.upper.z + grown.radius >= other.lower.z &&
+                                 other.upper.z + grown.radius >= grown.lower.z;
+            if (!overlap) {
+                continue;
+            }
+            std::vector<std::uint32_t> combined;
+            combined.reserve(charts[target].triangles.size() + charts[current].triangles.size());
+            std::merge(charts[target].triangles.begin(), charts[target].triangles.end(),
+                       charts[current].triangles.begin(), charts[current].triangles.end(),
+                       std::back_inserter(combined));
+            const ChartPlane plane = fitChartPlane(mesh, infos, combined, charts[target].seedNormal);
+            if (!plane.usable || plane.distortion > distortionLimit) {
+                ++stats.mergeRefusals;
+                continue;
+            }
+            charts[target].triangles = std::move(combined);
+            boxes[target] = boxOf(charts[target]);
+            absorbed[current] = 1;
+            ++stats.merged;
+            break;
+        }
+    }
+    std::vector<RawChart> kept;
+    kept.reserve(charts.size());
+    for (std::size_t index = 0; index < charts.size(); ++index) {
+        if (absorbed[index] == 0) {
+            kept.push_back(std::move(charts[index]));
+        }
+    }
+    std::sort(kept.begin(), kept.end(), [](const RawChart& a, const RawChart& b) {
+        return a.triangles.front() < b.triangles.front();
+    });
+    return kept;
 }
 
 // Half of the usable atlas area is expected to end up in chart rectangles, the rest is
@@ -688,25 +899,136 @@ splitChart(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
     return std::sqrt(kPackingEfficiency * usable * usable / worldArea);
 }
 
-[[nodiscard]] std::vector<PackSlot> chartSlots(const std::vector<ChartPlane>& planes, double density)
+// A chart is one rectangle and one or more islands. An island is a connected group of
+// triangles with its own projection plane; a chart with several islands is how a fused
+// reconstruction's loose fragments share one rectangle instead of each paying for its own
+// gutter. Every island keeps the chart's texelsPerUnit, so the uniform density rule holds
+// per island and therefore per chart.
+struct ChartIsland {
+    std::vector<std::uint32_t> triangles;
+    ChartPlane plane;
+    std::uint32_t x = 0; // placement inside the chart, texels
+    std::uint32_t y = 0;
+    std::uint32_t width = 1;
+    std::uint32_t height = 1;
+    double scale = 0.0; // texels per unit of the island's plane
+};
+
+struct ChartShape {
+    std::vector<ChartIsland> islands;
+    double worldArea = 0.0;
+    Vec3 normal{0.0, 0.0, 1.0};
+};
+
+// Places the islands of one chart inside it: rows of equal height, one texel apart, which
+// is what turns twenty two-triangle fragments into one small rectangle instead of twenty
+// rectangles surrounded by the gutter. Returns false when the placement does not fit the
+// admitted area, which only happens for absurd densities.
+[[nodiscard]] bool packIslands(std::vector<ChartIsland>& islands, std::uint32_t gap,
+                               std::uint32_t& width, std::uint32_t& height)
 {
-    std::vector<PackSlot> slots(planes.size());
-    for (std::size_t index = 0; index < planes.size(); ++index) {
+    if (islands.size() == 1) {
+        width = islands[0].width;
+        height = islands[0].height;
+        islands[0].x = 0;
+        islands[0].y = 0;
+        return true;
+    }
+    std::vector<std::uint32_t> order(islands.size());
+    for (std::size_t index = 0; index < order.size(); ++index) {
+        order[index] = static_cast<std::uint32_t>(index);
+    }
+    std::sort(order.begin(), order.end(), [&islands](std::uint32_t a, std::uint32_t b) {
+        if (islands[a].height != islands[b].height) {
+            return islands[a].height > islands[b].height;
+        }
+        if (islands[a].width != islands[b].width) {
+            return islands[a].width > islands[b].width;
+        }
+        return a < b;
+    });
+    const std::uint64_t islandGap = std::max<std::uint64_t>(gap, 1);
+    std::uint64_t total = 0;
+    std::uint64_t widest = 1;
+    for (const auto& island : islands) {
+        total += static_cast<std::uint64_t>(island.width) * island.height;
+        widest = std::max<std::uint64_t>(widest, island.width);
+    }
+    // A near-square row width keeps the chart's own rectangle tight.
+    std::uint64_t limit = std::max<std::uint64_t>(
+        widest, static_cast<std::uint64_t>(std::sqrt(static_cast<double>(total)) * 1.2));
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        std::uint64_t x = 0;
+        std::uint64_t y = 0;
+        std::uint64_t rowHeight = 0;
+        std::uint64_t used = 0;
+        bool fits = true;
+        for (const auto islandIndex : order) {
+            ChartIsland& island = islands[islandIndex];
+            if (x + island.width > limit) {
+                y += rowHeight + islandGap;
+                x = 0;
+                rowHeight = 0;
+            }
+            if (island.width > limit) {
+                fits = false;
+                break;
+            }
+            island.x = static_cast<std::uint32_t>(x);
+            island.y = static_cast<std::uint32_t>(y);
+            used = std::max(used, y + island.height);
+            x += island.width + islandGap;
+            rowHeight = std::max<std::uint64_t>(rowHeight, island.height);
+        }
+        if (fits) {
+            width = static_cast<std::uint32_t>(limit);
+            height = static_cast<std::uint32_t>(used);
+            return true;
+        }
+        limit *= 2;
+    }
+    return false;
+}
+
+[[nodiscard]] std::vector<PackSlot> chartSlots(std::vector<ChartShape>& shapes, double density,
+                                                std::uint32_t gutter)
+{
+    std::vector<PackSlot> slots(shapes.size());
+    for (std::size_t index = 0; index < shapes.size(); ++index) {
         slots[index].chart = static_cast<std::uint32_t>(index);
-        const ChartPlane& plane = planes[index];
-        if (!plane.usable || !(density > 0.0)) {
+        if (!(density > 0.0)) {
             continue; // one texel, UVs at its centre
         }
-        // One scale per chart, chosen so that the triangles keep the global density:
-        // the projected footprint of the chart is projectedArea, and it must cover
-        // worldArea * density^2 texels whatever the chart is tilted by.
-        const double scale = density * std::sqrt(plane.worldArea / plane.projectedArea);
-        if (!(scale > 0.0) || !std::isfinite(scale)) {
+        ChartShape& shape = shapes[index];
+        for (auto& island : shape.islands) {
+            if (!island.plane.usable) {
+                island.width = 1;
+                island.height = 1;
+                island.scale = 0.0;
+                continue;
+            }
+            // One scale per island, chosen so that the island's UV footprint stands for
+            // worldArea * density^2 texels whatever its plane is tilted by.
+            const double scale = density * std::sqrt(island.plane.worldArea / island.plane.projectedArea);
+            if (!(scale > 0.0) || !std::isfinite(scale)) {
+                island.width = 1;
+                island.height = 1;
+                island.scale = 0.0;
+                continue;
+            }
+            island.scale = scale;
+            island.width = texelCount(scale * island.plane.extentU);
+            island.height = texelCount(scale * island.plane.extentV);
+        }
+        std::uint32_t width = 1;
+        std::uint32_t height = 1;
+        if (!packIslands(shape.islands, std::max<std::uint32_t>(1, gutter / 2), width, height)) {
+            slots[index].width = std::numeric_limits<std::uint32_t>::max();
+            slots[index].height = std::numeric_limits<std::uint32_t>::max();
             continue;
         }
-        slots[index].scale = scale;
-        slots[index].width = texelCount(scale * plane.extentU);
-        slots[index].height = texelCount(scale * plane.extentV);
+        slots[index].width = width;
+        slots[index].height = height;
     }
     return slots;
 }
@@ -772,32 +1094,32 @@ splitChart(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
     return order;
 }
 
-[[nodiscard]] Uv chartUv(const ChartPlane& plane, const PackSlot& slot, const Vec3& position,
-                         std::uint32_t side)
+[[nodiscard]] Uv islandUv(const ChartIsland& island, const Vec3& position, std::uint32_t originX,
+                         std::uint32_t originY, std::uint32_t side)
 {
-    if (!(slot.scale > 0.0)) {
-        // A chart with no measurable area: all of its UVs sit on the texel centre, which
+    if (!(island.scale > 0.0)) {
+        // An island with no measurable area: all of its UVs sit on one texel centre, which
         // is exact in the (i + 0.5) / size convention.
-        const double u = (static_cast<double>(slot.x) + 0.5 * static_cast<double>(slot.width)) /
+        const double u = (static_cast<double>(originX + island.x) + 0.5 * island.width) /
                          static_cast<double>(side);
-        const double v = (static_cast<double>(slot.y) + 0.5 * static_cast<double>(slot.height)) /
+        const double v = (static_cast<double>(originY + island.y) + 0.5 * island.height) /
                          static_cast<double>(side);
         return {static_cast<float>(u), static_cast<float>(v)};
     }
-    // The content is centred in its rectangle and never stretched: the rectangle was
-    // rounded up, so this offset is what keeps one scale for all charts.
-    const double offsetU = 0.5 * (static_cast<double>(slot.width) - slot.scale * plane.extentU);
-    const double offsetV = 0.5 * (static_cast<double>(slot.height) - slot.scale * plane.extentV);
-    const double projectedU = dot(position - plane.origin, plane.axisU) - plane.minU;
-    const double projectedV = dot(position - plane.origin, plane.axisV) - plane.minV;
-    const double u = (static_cast<double>(slot.x) + offsetU + projectedU * slot.scale) /
+    // The content is centred in its island and never stretched: the island was rounded up,
+    // so this offset is what keeps one scale for all islands.
+    const double offsetU = 0.5 * (static_cast<double>(island.width) - island.scale * island.plane.extentU);
+    const double offsetV = 0.5 * (static_cast<double>(island.height) - island.scale * island.plane.extentV);
+    const double projectedU = dot(position - island.plane.origin, island.plane.axisU) - island.plane.minU;
+    const double projectedV = dot(position - island.plane.origin, island.plane.axisV) - island.plane.minV;
+    const double u = (static_cast<double>(originX + island.x) + offsetU + projectedU * island.scale) /
                      static_cast<double>(side);
-    const double v = (static_cast<double>(slot.y) + offsetV + projectedV * slot.scale) /
+    const double v = (static_cast<double>(originY + island.y) + offsetV + projectedV * island.scale) /
                      static_cast<double>(side);
     return {static_cast<float>(u), static_cast<float>(v)};
 }
 
-} // namespace
+}
 
 AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
 {
@@ -817,53 +1139,159 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
     const std::uint32_t maxSide = std::max(options.maxAtlasSize, baseSide);
 
     const std::vector<TriangleInfo> infos = triangleInfos(mesh);
-    const std::vector<std::vector<std::uint32_t>> adjacency = triangleAdjacency(mesh);
+    std::uint32_t nonManifoldEdges = 0;
+    const std::vector<std::vector<std::uint32_t>> adjacency = triangleAdjacency(mesh, &nonManifoldEdges);
     const double splitLimit = std::max(options.maxDistortion, 0.0) * kDistortionMargin;
+    AtlasChartingStats& charting = layout.charting;
+    charting.nonManifoldEdges = nonManifoldEdges;
 
-    // The cone that grows the charts also bounds their distortion, so charts that come
-    // out too stretched are regrown with a narrower cone: that peels the surface into
-    // cap-like regions instead of bisecting it into slivers. A chart that a cone cannot
-    // help - a fold whose two sides share their normals - is bisected, and a triangle
-    // that is still inverting becomes a chart of its own, which is exactly conformal.
-    double coneDegrees = clampAngle(options.maxChartAngleDegrees);
-    std::vector<RawChart> charts;
-    for (int attempt = 0;; ++attempt) {
-        bool bisected = false;
-        charts = refineCharts(mesh, infos, growCharts(mesh, infos, adjacency, coneCosine(coneDegrees)),
-                              splitLimit, bisected);
-        if (!bisected || coneDegrees <= kMinConeDegrees || attempt >= kConeAttempts) {
-            break;
-        }
-        coneDegrees = std::max(coneDegrees * kConeShrink, kMinConeDegrees);
+    // The distortion limit is a tilt limit: |1 / cos(t) - 1| <= maxDistortion admits no
+    // triangle further than acos(1 / (1 + maxDistortion)) off the chart plane. A growth
+    // cone wider than that can only produce charts the refinement has to cut again, so the
+    // cone is clamped to it - otherwise maxChartAngleDegrees is a parameter that no chart
+    // can ever use. The margin covers the plane being the area-weighted normal rather than
+    // the seed the cone is measured from.
+    const double coneLimit =
+        distortionConeDegrees(std::max(options.maxDistortion, 0.0)) * kConeSafety;
+    const double coneDegrees = std::min(clampAngle(options.maxChartAngleDegrees), coneLimit);
+    charting.coneDegrees = coneDegrees;
+
+    ChartMask mask = makeChartMask(mesh.triangles.size());
+    std::vector<std::uint32_t> allTriangles(mesh.triangles.size());
+    for (std::size_t index = 0; index < allTriangles.size(); ++index) {
+        allTriangles[index] = static_cast<std::uint32_t>(index);
     }
+    std::vector<RawChart> charts = refineCharts(
+        mesh, infos, adjacency,
+        growCharts(allTriangles, adjacency, infos, coneCosine(coneDegrees), mask, charting),
+        splitLimit, mask, charting);
+    charts = mergeSmallCharts(mesh, infos, std::move(charts), splitLimit, charting,
+                              options.minChartTriangles);
 
-    std::vector<ChartPlane> planes(charts.size());
+
+    // One island per chart, then the fragments that no plane-compatible neighbour absorbed
+    // are grouped: each keeps its own island and plane, and the group pays one rectangle's
+    // gutter instead of one per fragment. Without this a two-triangle fragment costs more
+    // texels in gutter than in surface, which is what made a 2048 atlas sit at half
+    // coverage with thousands of charts.
+    std::vector<ChartShape> shapes;
+    shapes.reserve(charts.size());
     double totalWorldArea = 0.0;
     for (std::size_t index = 0; index < charts.size(); ++index) {
-        planes[index] = fitChartPlane(mesh, infos, charts[index].triangles, charts[index].seedNormal);
-        totalWorldArea += planes[index].worldArea;
+        ChartShape shape;
+        ChartIsland island;
+        island.triangles = std::move(charts[index].triangles);
+        island.plane = fitChartPlane(mesh, infos, island.triangles, charts[index].seedNormal);
+        totalWorldArea += island.plane.worldArea;
+        shape.worldArea = island.plane.worldArea;
+        shape.normal = island.plane.normal;
+        shape.islands.push_back(std::move(island));
+        shapes.push_back(std::move(shape));
+    }
+    if (options.minChartTriangles > 1) {
+        std::vector<std::uint32_t> fragments;
+        for (std::size_t index = 0; index < shapes.size(); ++index) {
+            if (shapes[index].islands[0].triangles.size() < options.minChartTriangles) {
+                fragments.push_back(static_cast<std::uint32_t>(index));
+            }
+        }
+        if (fragments.size() > 1) {
+            // Order the fragments along a coarse grid so a group stays spatially coherent,
+            // then cut the list into groups of a bounded island count.
+            Vec3 lower{1e300, 1e300, 1e300};
+            Vec3 upper{-1e300, -1e300, -1e300};
+            for (const auto& vertex : mesh.vertices) {
+                lower = {std::min(lower.x, vertex.position.x), std::min(lower.y, vertex.position.y),
+                         std::min(lower.z, vertex.position.z)};
+                upper = {std::max(upper.x, vertex.position.x), std::max(upper.y, vertex.position.y),
+                         std::max(upper.z, vertex.position.z)};
+            }
+            const Vec3 extent = upper - lower;
+            const auto cell = [&lower, &extent](const Vec3& position) {
+                const auto axis = [](double value, double low, double size) {
+                    const double unit = size > 0.0 ? (value - low) / size : 0.0;
+                    return static_cast<std::uint32_t>(std::clamp(unit, 0.0, 0.999999) * 16.0);
+                };
+                return (axis(position.x, lower.x, extent.x) * 16u +
+                        axis(position.y, lower.y, extent.y)) *
+                           16u +
+                       axis(position.z, lower.z, extent.z);
+            };
+            std::sort(fragments.begin(), fragments.end(), [&shapes, &cell](std::uint32_t a, std::uint32_t b) {
+                const std::uint32_t first = cell(shapes[a].islands[0].plane.origin);
+                const std::uint32_t second = cell(shapes[b].islands[0].plane.origin);
+                if (first != second) {
+                    return first < second;
+                }
+                return a < b;
+            });
+            std::vector<char> grouped(shapes.size(), 0);
+            std::vector<ChartShape> groups;
+            for (std::size_t start = 0; start < fragments.size(); start += kIslandsPerGroup) {
+                ChartShape group;
+                Vec3 normalSum{0.0, 0.0, 0.0};
+                for (std::size_t index = start;
+                     index < std::min(start + kIslandsPerGroup, fragments.size()); ++index) {
+                    ChartShape& fragment = shapes[fragments[index]];
+                    for (auto& island : fragment.islands) {
+                        normalSum = normalSum + island.plane.normal * island.plane.worldArea;
+                        group.worldArea += island.plane.worldArea;
+                        group.islands.push_back(std::move(island));
+                    }
+                    grouped[fragments[index]] = 1;
+                    ++charting.grouped;
+                }
+                group.normal = norm(normalSum) > 0.0 ? normalized(normalSum) : Vec3{0.0, 0.0, 1.0};
+                groups.push_back(std::move(group));
+            }
+            std::vector<ChartShape> kept;
+            kept.reserve(shapes.size() + groups.size());
+            for (std::size_t index = 0; index < shapes.size(); ++index) {
+                if (grouped[index] == 0) {
+                    kept.push_back(std::move(shapes[index]));
+                }
+            }
+            for (auto& group : groups) {
+                kept.push_back(std::move(group));
+            }
+            shapes = std::move(kept);
+            // Charts are ordered by their smallest source triangle index, and so are shapes.
+            const auto firstTriangle = [](const ChartShape& shape) {
+                std::uint32_t smallest = std::numeric_limits<std::uint32_t>::max();
+                for (const auto& island : shape.islands) {
+                    smallest = std::min(smallest, island.triangles.front());
+                }
+                return smallest;
+            };
+            std::sort(shapes.begin(), shapes.end(), [&firstTriangle](const ChartShape& a, const ChartShape& b) {
+                return firstTriangle(a) < firstTriangle(b);
+            });
+        }
     }
 
-    // Density search. The requested density (or the one derived from the target size)
-    // is lowered until the rectangles fit; the atlas only grows when even 1x1
-    // rectangles do not fit, and the achieved density is reported either way.
+    // Density search. A requested density is lowered until the rectangles fit and never
+    // raised. A derived one starts from the packing estimate, is lowered if that estimate
+    // was optimistic, and then climbs while the atlas still holds the rectangles: unused
+    // atlas space is wasted texel density, and the packer's own answer to "how much fits"
+    // is better than the estimate. The atlas only grows when even 1x1 rectangles do not
+    // fit, and the achieved density is reported either way.
     std::uint32_t side = baseSide;
-    double density = options.texelsPerUnit;
+    double density = 0.0;
     std::vector<PackSlot> slots;
     std::vector<std::uint32_t> order;
     bool packed = false;
     for (int growth = 0; growth <= kAtlasGrowthSteps; ++growth) {
-        const double baseDensity = options.texelsPerUnit > 0.0
-                                       ? options.texelsPerUnit
-                                       : derivedDensity(side, gutter, totalWorldArea);
-        double candidate = baseDensity > 0.0 ? baseDensity : 1.0;
+        const double estimate = options.texelsPerUnit > 0.0
+                                    ? options.texelsPerUnit
+                                    : derivedDensity(side, gutter, totalWorldArea);
+        double candidate = estimate > 0.0 ? estimate : 1.0;
+        double fitted = 0.0;
         for (int level = 0; level <= kDensityShrinkLevels; ++level) {
-            std::vector<PackSlot> attempt = chartSlots(planes, candidate);
+            std::vector<PackSlot> attempt = chartSlots(shapes, candidate, gutter);
             order = packingOrder(attempt);
             if (packShelves(attempt, order, side, gutter)) {
                 slots = std::move(attempt);
-                density = candidate;
-                packed = true;
+                fitted = candidate;
                 break;
             }
             if (everyRectIsOneTexel(attempt)) {
@@ -871,7 +1299,21 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
             }
             candidate *= kDensityShrink;
         }
-        if (packed) {
+        if (fitted > 0.0) {
+            if (options.texelsPerUnit <= 0.0 && totalWorldArea > 0.0) {
+                for (int step = 0; step < kDensityClimbSteps; ++step) {
+                    std::vector<PackSlot> attempt = chartSlots(shapes, fitted * kDensityClimb, gutter);
+                    std::vector<std::uint32_t> attemptOrder = packingOrder(attempt);
+                    if (!packShelves(attempt, attemptOrder, side, gutter)) {
+                        break;
+                    }
+                    slots = std::move(attempt);
+                    order = std::move(attemptOrder);
+                    fitted *= kDensityClimb;
+                }
+            }
+            density = fitted;
+            packed = true;
             break;
         }
         if (side >= maxSide) {
@@ -881,63 +1323,77 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
         side = static_cast<std::uint32_t>(std::min<std::uint64_t>(doubled, maxSide));
     }
     if (!packed) {
-        throw std::runtime_error("atlas: " + std::to_string(charts.size()) +
+        throw std::runtime_error("atlas: " + std::to_string(shapes.size()) +
                                  " charts do not fit in a " + std::to_string(side) + " x " +
                                  std::to_string(side) + " atlas with a gutter of " +
                                  std::to_string(gutter) + " texels.");
     }
+    // The search leaves the shapes at the last density it tried, which is not the one that
+    // fitted: the island placements have to be rebuilt for the density that is emitted, or
+    // the content of a chart overflows the rectangle it was packed into.
+    slots = chartSlots(shapes, density, gutter);
+    order = packingOrder(slots);
+    if (!packShelves(slots, order, side, gutter)) {
+        throw std::logic_error("atlas: the density that fitted no longer packs, which is a bug");
+    }
 
     layout.width = side;
     layout.height = side;
+    // The size the growth report compares against is the one the caller asked for, raised to
+    // the smallest atlas that can hold one texel with its gutter on both sides: that floor is
+    // the request's own minimum, not the packer growing the atlas.
+    layout.requestedAtlasSize = baseSide;
     layout.gutter = gutter;
     layout.texelsPerUnit = density;
     layout.sourceChart.assign(mesh.triangles.size(), kNone);
 
-    // Vertices are emitted chart by chart, ascending source index inside a chart, so a
-    // vertex that lands on a seam appears once per chart and every copy keeps the
-    // source index.
-    std::vector<std::uint32_t> chartVertexScratch;
-    for (std::size_t index = 0; index < charts.size(); ++index) {
-        const RawChart& source = charts[index];
-        const ChartPlane& plane = planes[index];
+    // Vertices are emitted island by island, ascending source index inside an island: a
+    // vertex on a seam appears once per island and every copy keeps the source index. Two
+    // islands of the same chart may share a source vertex and need distinct UVs, so the
+    // vertex list is per island.
+    std::vector<std::uint32_t> islandVertices;
+    for (std::size_t index = 0; index < shapes.size(); ++index) {
+        const ChartShape& shape = shapes[index];
         const PackSlot& slot = slots[index];
-        chartVertexScratch.clear();
-        for (const auto triangle : source.triangles) {
-            for (const auto corner : mesh.triangles[triangle]) {
-                chartVertexScratch.push_back(corner);
-            }
-        }
-        std::sort(chartVertexScratch.begin(), chartVertexScratch.end());
-        chartVertexScratch.erase(std::unique(chartVertexScratch.begin(), chartVertexScratch.end()),
-                                 chartVertexScratch.end());
-
         AtlasChart chart;
         chart.firstTriangle = static_cast<std::uint32_t>(layout.chartTriangles.size());
-        chart.triangleCount = static_cast<std::uint32_t>(source.triangles.size());
+        chart.triangleCount = 0;
         chart.rect = {slot.x, slot.y, slot.width, slot.height};
-        chart.seedNormal = source.seedNormal;
-        chart.worldArea = plane.worldArea;
+        chart.seedNormal = shape.normal;
+        chart.worldArea = shape.worldArea;
         chart.texelArea = static_cast<double>(slot.width) * static_cast<double>(slot.height);
-        const std::uint32_t base = static_cast<std::uint32_t>(layout.vertices.size());
-        for (const auto vertex : chartVertexScratch) {
-            layout.vertices.push_back(
-                {vertex, chartUv(plane, slot, mesh.vertices[vertex].position, side)});
-        }
-        for (const auto triangle : source.triangles) {
-            std::array<std::uint32_t, 3> corners{};
-            for (std::size_t corner = 0; corner < 3; ++corner) {
-                const auto position = std::lower_bound(chartVertexScratch.begin(),
-                                                      chartVertexScratch.end(),
-                                                      mesh.triangles[triangle][corner]);
-                corners[corner] = base + static_cast<std::uint32_t>(
-                                             position - chartVertexScratch.begin());
+        for (const auto& island : shape.islands) {
+            islandVertices.clear();
+            for (const auto triangle : island.triangles) {
+                for (const auto corner : mesh.triangles[triangle]) {
+                    islandVertices.push_back(corner);
+                }
             }
-            layout.triangles.push_back(corners);
-            layout.chartTriangles.push_back(triangle);
-            layout.triangleArea.push_back(infos[triangle].area32);
-        }
-        for (const auto triangle : source.triangles) {
-            layout.sourceChart[triangle] = static_cast<std::uint32_t>(index);
+            std::sort(islandVertices.begin(), islandVertices.end());
+            islandVertices.erase(std::unique(islandVertices.begin(), islandVertices.end()),
+                                 islandVertices.end());
+            const std::uint32_t base = static_cast<std::uint32_t>(layout.vertices.size());
+            for (const auto vertex : islandVertices) {
+                layout.vertices.push_back(
+                    {vertex, islandUv(island, mesh.vertices[vertex].position, slot.x, slot.y, side)});
+            }
+            for (const auto triangle : island.triangles) {
+                std::array<std::uint32_t, 3> corners{};
+                for (std::size_t corner = 0; corner < 3; ++corner) {
+                    const auto position = std::lower_bound(islandVertices.begin(),
+                                                           islandVertices.end(),
+                                                           mesh.triangles[triangle][corner]);
+                    corners[corner] =
+                        base + static_cast<std::uint32_t>(position - islandVertices.begin());
+                }
+                layout.triangles.push_back(corners);
+                layout.chartTriangles.push_back(triangle);
+                layout.triangleArea.push_back(infos[triangle].area32);
+                ++chart.triangleCount;
+            }
+            for (const auto triangle : island.triangles) {
+                layout.sourceChart[triangle] = static_cast<std::uint32_t>(index);
+            }
         }
         layout.charts.push_back(chart);
     }
@@ -981,6 +1437,22 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
                 ++flips;
                 continue;
             }
+            // A UV triangle narrower than a texel on every edge has no mapping the texel
+            // grid can express: its Jacobian is whichever corner the float32 UVs happened
+            // to land on. Counting it is honest; measuring it would put quantisation noise
+            // into maxDistortion, and the layout would then appear to break a limit it
+            // keeps wherever the mapping is representable.
+            double longestEdge = 0.0;
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                const Vec2& from = texels[corner];
+                const Vec2& to = texels[(corner + 1) % 3];
+                longestEdge =
+                    std::max(longestEdge, std::hypot(to.x - from.x, to.y - from.y));
+            }
+            if (!(longestEdge >= 1.0)) {
+                ++charting.subTexelTriangles;
+                continue;
+            }
             if (!measured || !map.defined || map.inverted) {
                 continue;
             }
@@ -1003,8 +1475,93 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
     std::sort(sources.begin(), sources.end());
     sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
     layout.duplicateVertices = layout.vertices.size() - sources.size();
+
+    // Charting report: sizes, and the seams the bake pass and the exporter have to level,
+    // counted as edges between two charts and as source vertices that appear twice.
+    charting.charts = static_cast<std::uint32_t>(layout.charts.size());
+    for (const auto& chart : layout.charts) {
+        const std::uint32_t count = chart.triangleCount;
+        charting.maxChartTriangles = std::max(charting.maxChartTriangles, count);
+        const int bucket = count == 1     ? 0
+                           : count <= 3   ? 1
+                           : count <= 7   ? 2
+                           : count <= 15  ? 3
+                           : count <= 31  ? 4
+                           : count <= 63  ? 5
+                           : count <= 127 ? 6
+                                         : 7;
+        ++charting.histogram[static_cast<std::size_t>(bucket)];
+    }
+    charting.meanChartTriangles = layout.charts.empty()
+                                      ? 0.0
+                                      : static_cast<double>(layout.triangles.size()) /
+                                            static_cast<double>(layout.charts.size());
+    for (std::size_t triangle = 0; triangle < adjacency.size(); ++triangle) {
+        for (const auto neighbour : adjacency[triangle]) {
+            if (neighbour > triangle &&
+                layout.sourceChart[triangle] != layout.sourceChart[neighbour]) {
+                ++charting.seamEdges;
+            }
+        }
+    }
+    std::vector<std::uint32_t> all(layout.vertices.size());
+    for (std::size_t index = 0; index < layout.vertices.size(); ++index) {
+        all[index] = layout.vertices[index].sourceVertex;
+    }
+    std::sort(all.begin(), all.end());
+    for (std::size_t index = 1; index < all.size(); ++index) {
+        if (all[index] == all[index - 1]) {
+            ++charting.seamVertices;
+            while (index + 1 < all.size() && all[index + 1] == all[index]) {
+                ++index;
+            }
+        }
+    }
     return layout;
 }
+
+std::string describeCharting(const AtlasLayout& layout)
+{
+    const AtlasChartingStats& charting = layout.charting;
+    char cone[32] = {};
+    std::snprintf(cone, sizeof(cone), "%.1f", charting.coneDegrees);
+    const auto number = [](std::uint32_t value) { return std::to_string(value); };
+    std::string text = "charts " + number(charting.charts) + " of " +
+                       number(static_cast<std::uint32_t>(layout.triangles.size())) +
+                       " triangles (grown " + number(charting.grown) + ", merged " +
+                       number(charting.merged) + ", refused " + number(charting.mergeRefusals) +
+                       "), cone " + cone + " deg, splits cone " +
+                       number(charting.coneSplits) + " distortion " +
+                       number(charting.distortionSplits) + " inversion " +
+                       number(charting.inversionSplits) + " topology " +
+                       number(charting.topologySplits) + ", refusals cone " +
+                       number(charting.coneRefusals) + " taken " +
+                       number(charting.takenRefusals) + ", non-manifold edges " +
+                       number(charting.nonManifoldEdges) + ", sizes 1:" +
+                       number(charting.histogram[0]) + " 2-3:" + number(charting.histogram[1]) +
+                       " 4-7:" + number(charting.histogram[2]) + " 8-15:" +
+                       number(charting.histogram[3]) + " 16-31:" + number(charting.histogram[4]) +
+                       " 32-63:" + number(charting.histogram[5]) + " 64-127:" +
+                       number(charting.histogram[6]) + " 128+:" + number(charting.histogram[7]) +
+                       ", largest " + number(charting.maxChartTriangles) + ", seam edges " +
+                       number(charting.seamEdges) + ", seam vertices " +
+                       number(charting.seamVertices) + ", sub-texel " +
+                       number(charting.subTexelTriangles);
+    return text;
+}
+
+std::string describeAtlasGrowth(const AtlasLayout& layout)
+{
+    if (layout.requestedAtlasSize == 0 || layout.width <= layout.requestedAtlasSize) {
+        return {};
+    }
+    return "the atlas grew from " + std::to_string(layout.requestedAtlasSize) + " to " +
+           std::to_string(layout.width) + " texels: " + std::to_string(layout.charts.size()) +
+           " charts of at least one texel with a gutter of " + std::to_string(layout.gutter) +
+           " texels do not fit the requested size, so the texel density is not the one a " +
+           std::to_string(layout.requestedAtlasSize) + " texel atlas would carry";
+}
+
 
 bool validateAtlas(const AtlasLayout& layout, std::string* error)
 {
@@ -1257,6 +1814,38 @@ bool validateAtlas(const AtlasLayout& layout, std::string* error)
     if (duplicates != layout.duplicateVertices) {
         return fail("duplicateVertices is " + std::to_string(layout.duplicateVertices) +
                     ", the layout has " + std::to_string(duplicates));
+    }
+    if (layout.requestedAtlasSize > layout.width) {
+        return fail("the atlas reports " + std::to_string(layout.width) +
+                    " texels for a requested " + std::to_string(layout.requestedAtlasSize) +
+                    ": it can only grow, never shrink");
+    }
+    // The charting report is what a charting regression is read from, so it must describe
+    // this layout and not a previous one.
+    std::uint32_t histogramTotal = 0;
+    std::uint32_t largestChart = 0;
+    for (const auto count : layout.charting.histogram) {
+        histogramTotal += count;
+    }
+    for (const auto& chart : layout.charts) {
+        largestChart = std::max(largestChart, chart.triangleCount);
+    }
+    if (layout.charting.charts != layout.charts.size() || histogramTotal != layout.charts.size()) {
+        return fail("the charting report counts " + std::to_string(layout.charting.charts) +
+                    " charts and " + std::to_string(histogramTotal) +
+                    " histogram entries for " + std::to_string(layout.charts.size()) + " charts");
+    }
+    if (layout.charting.maxChartTriangles != largestChart) {
+        return fail("the charting report claims a largest chart of " +
+                    std::to_string(layout.charting.maxChartTriangles) + " triangles, the layout has " +
+                    std::to_string(largestChart));
+    }
+    const double meanChartTriangles = static_cast<double>(layout.triangles.size()) /
+                                      static_cast<double>(layout.charts.size());
+    if (std::fabs(layout.charting.meanChartTriangles - meanChartTriangles) > 1e-9) {
+        return fail("the charting report claims a mean of " +
+                    std::to_string(layout.charting.meanChartTriangles) +
+                    " triangles per chart, the layout has " + std::to_string(meanChartTriangles));
     }
     return true;
 }
