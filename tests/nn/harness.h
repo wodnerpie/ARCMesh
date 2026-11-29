@@ -207,6 +207,8 @@ void runWarpTests();
 void runStereoCostTests();
 void runStereoRefinerTests();
 void runStereoEvidenceTests();
+void runHashGridTests();
+void runHashSdfTests();
 
 // Fills a leaf with values from a counter RNG; a leaf is the only writable tensor.
 inline void fillRandom(arcmesh::nn::Tensor& tensor, CounterRng& rng, float low, float high)

@@ -14,6 +14,30 @@ For each level l, scale normalized position to grid resolution N_l, fetch 8 vert
 
 Hash collisions are accepted approximation but can couple unrelated locations; at coarse levels use dense grid if small, fine levels hash; log collision statistics and test alternatives. Do not let table index integer overflow change CPU/GPU hash parity. Initialize weights and features deterministically, activate levels progressively. Optimize grid/MLP separate learning rates, retain FP32 masters. Hash interpolation derivatives must be tested at cell boundaries.
 
+### T033: measured CPU/A770 reference (verified, not trained)
+
+`src/nn/hash_grid.{h,cpp}` is the encoder: one trainable feature table per level, dense while the whole vertex lattice fits the slot cap and hashed above it, trilinear interpolation over the closed box, and an analytic backward pass. Its vertex address is one definition, so a device kernel copies it rather than re-deriving it. `src/nn/hash_sdf.{h,cpp}` is the field on top: a fixed 16-wide tanh residual over the concatenated features plus the raw position, added to an analytic coarse sphere centred at 0.5 with radius 0.25, `sqrt(|d|^2 + 1e-8)` inside the root. The sphere is a constant of the function and carries no parameters, so training would move only the residual; the initializer is analytic, not data, and an untrained field is not geometry. `spatialGradient` is a detached central difference of `evaluate` with a caller step, and a step that rounds back onto the same FP32 coordinate is refused instead of being returned as a zero derivative. `src/gpu/hash_sdf.{h,cpp}` evaluates and backpropagates the same field on the A770. Checks: `tests/nn/hash_grid_tests.cpp`, `tests/nn/hash_sdf_tests.cpp`, `tests/gpu/hash_sdf.cpp`.
+
+Both Windows presets, targets `arcmesh_nn_tests` and `arcmesh_gpu_hash_sdf_tests`, tests `arcmesh_nn` and `arcmesh_gpu_hash_sdf`, literal `CMAKE_EXIT_0` and `RUN_EXIT_0`, on an Intel Arc A770:
+
+- CPU spatial gradient against central differences: max component error `3.27587e-5`.
+- Cold extraction of the analytic initializer, with the residual's output weight and bias zeroed and every leaf frozen: 24^3 voxel centres over `[0,1]^3`, one batched evaluation, an index bridge into `sampleField` whose rebuilt voxel centre is compared with every coordinate, then `extractSurface`. `672` vertices, `1,340` triangles, one component, Euler 2, no boundary, non-manifold or misoriented edges, max normalized radial error `0.000672417`, relative volume error `1.64342%`. This scores the initialization and the extractor, not a learned surface.
+- A770 forward parity: max absolute difference `1.19209e-7` from the CPU field, both presets, up to 4096 positions, covering the strengthened residual and forced hash collisions.
+- A770 backward parity: max absolute `9.53674e-7` across both presets and both fixtures, on all 8 default and 6 collided parameter `.grad()` blocks, with signed cotangents, repeated rows, an additive second call and zero tracked bytes. Elementwise bound `3e-5 + 3e-5*|cpu|`, absolute batch cap 512 points, FP32 atomic order may vary between runs.
+
+```bat
+.tools/build.cmd --build --preset windows-relwithdebinfo --target arcmesh_nn_tests
+.tools/build.cmd --build --preset windows-relwithdebinfo --target arcmesh_gpu_hash_sdf_tests
+.tools/build.cmd --build --preset windows-debug --target arcmesh_nn_tests
+.tools/build.cmd --build --preset windows-debug --target arcmesh_gpu_hash_sdf_tests
+.tools/run.cmd ctest --preset windows-relwithdebinfo -R "^arcmesh_nn$" -V
+.tools/run.cmd ctest --preset windows-relwithdebinfo -R "^arcmesh_gpu_hash_sdf$" -V
+.tools/run.cmd ctest --preset windows-debug -R "^arcmesh_nn$" -V
+.tools/run.cmd ctest --preset windows-debug -R "^arcmesh_gpu_hash_sdf$" -V
+```
+
+Verified here means a bounded FP32 CPU/A770 reference and its tiny synthetic surface test. Not verified: sustained desktop behaviour under load (the runs are short and no timing in this result is a performance claim), integrated XMX, meshing or rendering of real reconstructions, training on real scenes, and any geometry-quality claim. No full-suite result is implied, and the exit gate below is unchanged and still unmet.
+
 ## Proposed adaptive residual field
 
 ```
