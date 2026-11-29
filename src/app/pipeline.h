@@ -59,6 +59,20 @@ struct Stage {
     std::string name;
     std::vector<std::string> dependsOn;
     std::vector<std::filesystem::path> artifacts; // relative to the run directory
+    // Everything the stage's output depends on that is not one of its declared
+    // artifacts: input files, options, thresholds, the code path. A resume skips a
+    // finished stage only when the fingerprint recorded with it still equals this
+    // string, because an artifact that exists is not evidence that it was built from
+    // today's inputs. Empty means the caller describes nothing, and a resume then
+    // trusts the artifacts alone.
+    std::string fingerprint;
+    // Expected cost of one run of the stage, used by the budget before the stage has
+    // ever run here. Zero means unknown. Unknown cannot be refused up front - there is
+    // nothing to compare - so an unknown stage is only stopped once the budget is
+    // already spent; a duration or peak recorded by an earlier run of the same stage
+    // takes precedence, because a measurement beats an estimate.
+    double estimatedSeconds = 0.0;
+    std::uint64_t estimatedBytes = 0;
     StageBody body;
 };
 
@@ -79,6 +93,9 @@ struct StageRecord {
     std::string nextStep;
     std::string detail;
     std::vector<std::filesystem::path> artifacts;
+    // The fingerprint the stage was run or skipped with; a later resume compares it
+    // against the declared one, so it has to survive the manifest round trip.
+    std::string fingerprint;
 };
 
 struct PipelineResult {
@@ -98,6 +115,11 @@ struct PipelineResult {
 // or a cycle, is rejected before anything runs.
 [[nodiscard]] PipelineResult runPipeline(const std::vector<Stage>& stages,
                                          const PipelineOptions& options);
+
+// Name of a status as the manifest spells it ("succeeded", "skipped", "not_started", ...). One
+// spelling for the manifest, the text report and any JSON a caller prints: a status a log calls
+// one thing and a reader calls another is two statuses for one decision.
+[[nodiscard]] std::string_view stageStatusName(StageStatus status);
 
 // Writes the manifest (one record per stage plus the options and totals) and
 // returns the path. `runPipeline` calls it; a caller may also write it after a

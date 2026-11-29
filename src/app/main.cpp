@@ -39,8 +39,10 @@ int wmain(int argc, wchar_t* argv[])
                      "           [--sources ID[,ID]] [--planes N] [--patch N] [--scale S] [--voxel V]\n"
                      "           [--atlas N] [--gutter N] [--output PATH.glb] [--json]\n"
                      "       arcmesh reconstruct --model DIRECTORY --images DIRECTORY --run DIRECTORY\n"
-                     "           [--views ID[,ID]] [--planes N] [--voxel V] [--atlas N] [--resume]\n"
-                     "           [--budget-seconds S] [--json]\n";
+                     "           [--views ID[,ID]] [--sources-per-view N] [--planes N] [--patch N]\n"
+                     "           [--min-support N] [--scale S] [--voxel V] [--atlas N] [--gutter N]\n"
+                     "           [--texels-per-unit D] [--depth-min D] [--depth-max D] [--resume]\n"
+                     "           [--budget-seconds S] [--budget-memory-mib M] [--freeze PATH] [--json]\n";
         return 0;
     }
 
