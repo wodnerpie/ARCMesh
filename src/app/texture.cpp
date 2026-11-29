@@ -1,21 +1,9 @@
 #include "colmap/model.h"
-#include "dense_common.h"
-#include "geometry/analytic_field.h"
-#include "geometry/atlas.h"
-#include "geometry/bake.h"
-#include "geometry/fusion.h"
-#include "geometry/glb.h"
-#include "geometry/marching_cubes.h"
-#include "geometry/metrics.h"
-#include "geometry/raster.h"
-#include "geometry/sweep.h"
-#include "image/pyramid.h"
 #include "json_escape.h"
+#include "surface_stage.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
@@ -28,17 +16,6 @@
 #include <vector>
 
 namespace {
-
-constexpr double kPi = 3.14159265358979323846;
-constexpr double kPaddingVoxels = 4.0;
-constexpr std::uint32_t kMinimumPyramidSize = 32;
-// A derived density outside this band is a measurement failure, not a choice: one texel
-// per world unit is unusably coarse and a hundred thousand is beyond any source image.
-constexpr double kMinimumTexelsPerUnit = 1.0;
-constexpr double kMaximumTexelsPerUnit = 100000.0;
-// Below this side an atlas is not worth searching under: a chart plus its gutter already
-// needs more room than the canvas has, and every probe would lower the density.
-constexpr std::uint32_t kMinimumAtlasSide = 64;
 
 struct Options {
     // Analytic input.
@@ -237,7 +214,7 @@ Options parse(int count, wchar_t* const args[])
         if (options.shape != "sphere" && options.shape != "box" && options.shape != "torus") {
             throw std::invalid_argument("--shape must be sphere, box or torus.");
         }
-        if (options.resolution <= 2 * kPaddingVoxels + 8.0) {
+        if (options.resolution <= 2.0 * arcmesh::app::surface::analyticPaddingVoxels + 8.0) {
             throw std::invalid_argument("--resolution must be at least 24.");
         }
         if (options.block < 1) {
@@ -306,83 +283,6 @@ Options parse(int count, wchar_t* const args[])
     return options;
 }
 
-struct ShapeSpec {
-    arcmesh::FieldFunction value;
-    double halfSize = 1.0;
-    double analyticVolume = 0.0;
-    std::string parameters;
-};
-
-ShapeSpec makeShape(const std::string& name)
-{
-    if (name == "sphere") {
-        const double radius = 1.0;
-        return {arcmesh::sphereField({0.0, 0.0, 0.0}, radius), radius,
-                4.0 / 3.0 * kPi * radius * radius * radius, "radius 1"};
-    }
-    if (name == "box") {
-        const arcmesh::Vec3 halfExtents{0.8, 0.8, 0.8};
-        return {arcmesh::boxField({0.0, 0.0, 0.0}, halfExtents), halfExtents.x,
-                8.0 * halfExtents.x * halfExtents.y * halfExtents.z, "half extents 0.8 0.8 0.8"};
-    }
-    const double major = 0.9;
-    const double minor = 0.35;
-    return {arcmesh::torusField({0.0, 0.0, 0.0}, major, minor), major + minor,
-            2.0 * kPi * kPi * major * minor * minor, "major 0.9 minor 0.35"};
-}
-
-// One source view: the pyramid the bake samples and the camera-z depth map the
-// occlusion test (and therefore the leakage metric) reads. Both live in the camera
-// frame of the working scale, which is the only frame the bake can index. A view is
-// either loaded from the model or synthesised by the analytic rig, and everything
-// downstream treats them the same.
-struct ViewStage {
-    arcmesh::Camera camera;
-    std::uint64_t id = 0;
-    std::vector<float> rgb; // working-scale linear light, released by finalise
-    arcmesh::Pyramid pyramid;
-    std::vector<arcmesh::SweepPixel> depthMap;
-    std::size_t pyramidBytes = 0;
-
-    [[nodiscard]] arcmesh::SweepImage image() const
-    {
-        return {rgb.data(), camera.width, camera.height};
-    }
-
-    // Converts the loaded image into pyramid level zero and renders the depth map.
-    // The three-channel buffer is released first so the decoded image and its level
-    // zero are never resident together.
-    void finalise(const arcmesh::Mesh& mesh)
-    {
-        std::vector<float> source = std::move(rgb);
-        rgb.clear();
-        arcmesh::LinearImage base;
-        base.width = camera.width;
-        base.height = camera.height;
-        base.rgba.resize(base.pixelCount() * 4);
-        for (std::size_t pixel = 0; pixel < base.pixelCount(); ++pixel) {
-            base.rgba[pixel * 4 + 0] = source[pixel * 3 + 0];
-            base.rgba[pixel * 4 + 1] = source[pixel * 3 + 1];
-            base.rgba[pixel * 4 + 2] = source[pixel * 3 + 2];
-            base.rgba[pixel * 4 + 3] = 1.0f;
-        }
-        std::vector<float>().swap(source);
-        pyramid = arcmesh::buildPyramid(std::move(base), kMinimumPyramidSize);
-        pyramidBytes = 0;
-        for (const auto& entry : pyramid.levels) {
-            pyramidBytes += entry.image.rgba.size() * sizeof(float);
-        }
-        const arcmesh::RenderedView depth = arcmesh::renderUntextured(mesh, camera);
-        depthMap.assign(depth.depth.size(), {});
-        for (std::size_t pixel = 0; pixel < depthMap.size(); ++pixel) {
-            depthMap[pixel].valid = depth.coverage[pixel] != 0;
-            depthMap[pixel].depth = depth.depth[pixel];
-            depthMap[pixel].inverseDepth =
-                depth.depth[pixel] > 0.0 ? 1.0 / depth.depth[pixel] : 0.0;
-        }
-    }
-};
-
 struct Timings {
     double load = 0.0;
     double sweep = 0.0;
@@ -433,189 +333,200 @@ double secondsSince(const std::chrono::steady_clock::time_point& start)
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-ViewStage loadStage(const arcmesh::ColmapModel& model, const arcmesh::ColmapImage& image,
-                    const std::filesystem::path& imagesDir, double scale)
+Run execute(const Options& options)
 {
-    arcmesh::app::dense::LevelView level =
-        arcmesh::app::dense::loadLevelView(model, image, imagesDir, scale);
-    ViewStage stage;
-    stage.camera = level.camera;
-    stage.id = level.id;
-    stage.rgb = std::move(level.rgb);
-    return stage;
-}
-
-// One synthesised view: the analytic rig's camera plus the albedo image it sees. The
-// image is converted to the three-channel working form so that the rest of the pipeline
-// cannot tell a synthetic view from a decoded one.
-ViewStage syntheticStage(const arcmesh::Mesh& mesh, const arcmesh::Camera& camera,
-                         std::array<std::uint8_t, 2> axes,
-                         const arcmesh::SyntheticRigOptions& rig)
-{
-    const arcmesh::LinearImage albedo = arcmesh::syntheticViewImage(mesh, camera, axes, rig);
-    ViewStage stage;
-    stage.camera = camera;
-    stage.id = camera.id;
-    stage.rgb.resize(static_cast<std::size_t>(camera.width) * camera.height * 3);
-    for (std::size_t pixel = 0; pixel < albedo.pixelCount(); ++pixel) {
-        const float* source = albedo.rgba.data() + pixel * 4;
-        stage.rgb[pixel * 3 + 0] = source[0];
-        stage.rgb[pixel * 3 + 1] = source[1];
-        stage.rgb[pixel * 3 + 2] = source[2];
-    }
-    return stage;
-}
-
-arcmesh::Mesh buildAnalyticMesh(const Options& options, double& voxelSize, std::string& parameters,
-                                Timings& times)
-{
-    const ShapeSpec shape = makeShape(options.shape);
-    parameters = shape.parameters;
-    const double resolution = static_cast<double>(options.resolution);
-    voxelSize = 2.0 * shape.halfSize / (resolution - 2.0 * kPaddingVoxels);
-    arcmesh::SampleOptions sample;
-    sample.voxelSize = voxelSize;
-    sample.blockSize = options.block;
-    sample.truncationVoxels = 2.0;
-    const arcmesh::FieldWindow window =
-        arcmesh::centeredWindow({0.0, 0.0, 0.0}, options.resolution, voxelSize);
-    const auto start = std::chrono::steady_clock::now();
-    const arcmesh::FusionResult field = arcmesh::sampleField(shape.value, window, sample);
-    arcmesh::Mesh mesh = arcmesh::extractSurface(field);
-    times.extract = secondsSince(start);
-    if (mesh.triangles.empty()) {
-        throw std::runtime_error("Extraction produced no triangles.");
-    }
-    return mesh;
-}
-
-arcmesh::Mesh buildReconstructionMesh(const Options& options, std::vector<ViewStage>& stages,
-                                      const arcmesh::ColmapModel& model,
-                                      const arcmesh::ColmapImage& referenceImage,
-                                      double& voxelSize, std::size_t& depthPoints,
-                                      Timings& times)
-{
-    // The sweep and the fusion describe the reference view, so its depth map is the
-    // geometry input; the colour of the reference is deliberately not baked.
-    arcmesh::SweepOptions sweepOptions;
-    sweepOptions.planeCount = options.planes;
-    sweepOptions.patchRadius = options.patch;
-    sweepOptions.minSupport = options.minSupport;
-    bool rangeFromSparse = false;
-    const arcmesh::DepthRange range = arcmesh::app::dense::resolveDepthRange(
-        model, referenceImage, options.depthMin, options.depthMax, rangeFromSparse);
-    sweepOptions.minDepth = range.minDepth;
-    sweepOptions.maxDepth = range.maxDepth;
-    std::vector<arcmesh::SweepSourceView> sweepSources;
-    for (std::size_t index = 1; index < stages.size(); ++index) {
-        arcmesh::SweepSourceView source;
-        source.camera = stages[index].camera;
-        source.image = stages[index].image();
-        source.occlusionDepth = nullptr;
-        sweepSources.push_back(source);
-    }
-    if (sweepSources.empty()) {
-        throw std::runtime_error(
-            "The sweep needs at least one source view; pass --sources ID[,ID] with ids other "
-            "than the reference.");
-    }
-    const auto sweepStart = std::chrono::steady_clock::now();
-    const arcmesh::SweepResult sweep = arcmesh::sweepPlanes(
-        stages.front().camera, stages.front().image(), sweepSources, sweepOptions);
-    times.sweep = secondsSince(sweepStart);
-    if (sweep.stats.validCount == 0) {
-        throw std::runtime_error(
-            "The sweep produced no valid depth pixels, so there is no surface to texture.");
-    }
-
-    const double focal = 0.5 * (stages.front().camera.intrinsics.fx +
-                                stages.front().camera.intrinsics.fy);
-    voxelSize = options.voxel;
-    if (voxelSize <= 0.0) {
-        // Two source pixels at the mean depth of the sweep range, which is the finest
-        // voxel that the reference view can still support.
-        voxelSize = 2.0 * 0.5 * (range.minDepth + range.maxDepth) / std::max(1.0, focal);
-    }
-    arcmesh::FusionOptions fusionOptions;
-    fusionOptions.voxelSize = voxelSize;
-    const arcmesh::FusionView fusionView{stages.front().camera, sweep.pixels.data(), nullptr};
-    const auto fusionStart = std::chrono::steady_clock::now();
-    const arcmesh::FusionResult field = arcmesh::fuseViews({fusionView}, fusionOptions);
-    times.fusion = secondsSince(fusionStart);
-    depthPoints = sweep.stats.validCount;
-
-    const auto extractStart = std::chrono::steady_clock::now();
-    arcmesh::Mesh mesh = arcmesh::extractSurface(field);
-    times.extract = secondsSince(extractStart);
-    if (mesh.triangles.empty()) {
-        throw std::runtime_error("Marching cubes produced no triangles from the fused volume.");
-    }
-    return mesh;
-}
-
-// Texel density the loaded views can support: the median over the surface they actually
-// see of focal / camera-z depth, which is source pixels per world unit at the working
-// scale. Sampling the occlusion depth maps means the measurement covers the surface the
-// bake will sample, not the whole mesh including whatever is hidden. A density above this
-// bakes texels that can only interpolate between source pixels.
-[[nodiscard]] double derivedTexelsPerUnit(const std::vector<ViewStage>& stages,
-                                          std::size_t& sampleCount)
-{
-    std::vector<double> densities;
-    for (const auto& stage : stages) {
-        if (stage.depthMap.empty() || stage.camera.width == 0) {
-            continue;
+    using arcmesh::app::surface::AtlasRequest;
+    using arcmesh::app::surface::AtlasResult;
+    using arcmesh::app::surface::BakeRequest;
+    using arcmesh::app::surface::BakeResult;
+    using arcmesh::app::surface::DepthMap;
+    using arcmesh::app::surface::DepthSweep;
+    using arcmesh::app::surface::Evaluation;
+    using arcmesh::app::surface::EvaluationRequest;
+    using arcmesh::app::surface::GlbRequest;
+    using arcmesh::app::surface::RenderCheck;
+    using arcmesh::app::surface::SweepOptions;
+    using arcmesh::app::surface::View;
+    Run run;
+    run.options = options;
+    const auto totalStart = std::chrono::steady_clock::now();
+    std::vector<View> views;
+    std::optional<arcmesh::ColmapModel> model;
+    std::optional<arcmesh::ColmapImage> referenceImage;
+    if (!options.shape.empty()) {
+        run.mode = "analytic";
+        arcmesh::app::surface::AnalyticMesh analytic = arcmesh::app::surface::buildAnalyticMesh(
+            options.shape, options.resolution, options.block);
+        run.mesh = std::move(analytic.mesh);
+        run.voxelSize = analytic.voxelSize;
+        run.parameters = analytic.parameters;
+        run.times.extract = analytic.seconds;
+        // The analytic shapes come from a field, not from images, so the rig supplies the
+        // cameras and a world-space albedo. A view's occlusion depth map is rendered from the
+        // same camera by finalise(), which is why the rig only has to produce colours.
+        const auto rigStart = std::chrono::steady_clock::now();
+        arcmesh::SyntheticRigOptions rig;
+        rig.viewCount = options.syntheticViews;
+        const auto axes = arcmesh::syntheticAxes(run.mesh);
+        const auto cameras = arcmesh::syntheticCameras(run.mesh, rig);
+        for (const auto& camera : cameras) {
+            views.push_back(arcmesh::app::surface::syntheticView(run.mesh, camera, axes, rig));
         }
-        const double focal = 0.5 * (stage.camera.intrinsics.fx + stage.camera.intrinsics.fy);
-        const std::uint32_t stride = std::max<std::uint32_t>(1, stage.camera.width / 128);
-        for (std::uint32_t y = 0; y < stage.camera.height; y += stride) {
-            for (std::uint32_t x = 0; x < stage.camera.width; x += stride) {
-                const arcmesh::SweepPixel& pixel =
-                    stage.depthMap[static_cast<std::size_t>(y) * stage.camera.width + x];
-                if (pixel.valid && pixel.depth > 0.0) {
-                    densities.push_back(focal / pixel.depth);
-                }
+        run.syntheticViews = cameras.size();
+        run.syntheticWidth = rig.width;
+        run.syntheticHeight = rig.height;
+        run.syntheticCellsPerUnit = rig.cellsPerUnit;
+        run.times.load += secondsSince(rigStart);
+    } else {
+        run.mode = "reconstruction";
+        run.parameters = "colmap";
+        const auto loadStart = std::chrono::steady_clock::now();
+        model = arcmesh::loadColmapTextModel(options.model);
+        const auto referenceIt = model->images.find(options.reference);
+        if (referenceIt == model->images.end()) {
+            throw std::runtime_error("The model has no image with the reference id.");
+        }
+        referenceImage = referenceIt->second;
+        std::vector<std::uint64_t> loadOrder;
+        loadOrder.push_back(options.reference);
+        for (const auto id : options.sources) {
+            const auto it = model->images.find(id);
+            if (it == model->images.end()) {
+                throw std::runtime_error("The model has no image with source id " +
+                                         std::to_string(id) + ".");
             }
+            loadOrder.push_back(id);
         }
-    }
-    sampleCount = densities.size();
-    if (densities.empty()) {
-        return 0.0;
-    }
-    std::sort(densities.begin(), densities.end());
-    const double position = 0.5 * static_cast<double>(densities.size() - 1);
-    const auto lower = static_cast<std::size_t>(std::floor(position));
-    const auto upper = std::min(lower + 1, densities.size() - 1);
-    const double fraction = position - static_cast<double>(lower);
-    return densities[lower] * (1.0 - fraction) + densities[upper] * fraction;
-}
+        views.reserve(loadOrder.size());
+        for (const auto id : loadOrder) {
+            views.push_back(arcmesh::app::surface::loadView(*model, model->images.at(id),
+                                                           options.images, options.scale));
+        }
+        run.times.load = secondsSince(loadStart);
 
-std::vector<uint64_t> collectViewIds(const std::vector<ViewStage>& stages)
-{
-    std::vector<uint64_t> ids;
-    ids.reserve(stages.size());
-    for (const auto& stage : stages) {
-        ids.push_back(stage.id);
-    }
-    return ids;
-}
+        // The sweep and the fusion describe the reference view, so its depth map is the
+        // geometry input; the colour of the reference is deliberately not baked.
+        SweepOptions sweep;
+        sweep.planes = options.planes;
+        sweep.patch = options.patch;
+        sweep.minSupport = options.minSupport;
+        sweep.depthMin = options.depthMin;
+        sweep.depthMax = options.depthMax;
+        std::vector<const View*> sources;
+        for (std::size_t index = 1; index < views.size(); ++index) {
+            sources.push_back(&views[index]);
+        }
+        const DepthSweep depth = arcmesh::app::surface::sweepViewDepth(
+            *model, *referenceImage, views.front(), sources, sweep);
+        run.times.sweep = depth.seconds;
+        run.depthPoints = depth.sweep.stats.validCount;
+        const double focal = 0.5 * (views.front().camera.intrinsics.fx +
+                                    views.front().camera.intrinsics.fy);
+        run.voxelSize = options.voxel;
+        if (run.voxelSize <= 0.0) {
+            run.voxelSize = arcmesh::app::surface::deriveVoxelSize(focal, depth.range.minDepth,
+                                                                  depth.range.maxDepth);
+        }
+        const auto fusionStart = std::chrono::steady_clock::now();
+        const arcmesh::FusionResult field = arcmesh::app::surface::fuseDepthMaps(
+            {DepthMap{views.front().camera, depth.sweep.pixels.data(), depth.sweep.pixels.size()}},
+            run.voxelSize);
+        run.times.fusion = secondsSince(fusionStart);
 
-std::vector<arcmesh::BakeSourceView> makeSourceViews(const std::vector<ViewStage>& stages,
-                                                    std::size_t first)
-{
-    std::vector<arcmesh::BakeSourceView> views;
-    views.reserve(stages.size() - std::min(first, stages.size()));
-    for (std::size_t index = first; index < stages.size(); ++index) {
-        const ViewStage& stage = stages[index];
-        arcmesh::BakeSourceView view;
-        view.camera = stage.camera;
-        view.pyramid = &stage.pyramid;
-        view.depthMap = stage.depthMap.empty() ? nullptr : stage.depthMap.data();
-        view.confidence = nullptr;
-        view.exposureScale = 1.0;
-        views.push_back(view);
+        const auto extractStart = std::chrono::steady_clock::now();
+        run.mesh = arcmesh::app::surface::extractSurface(field);
+        run.times.extract = secondsSince(extractStart);
     }
-    return views;
+
+    // From here on the mesh is frozen: the atlas parametrises it and every view renders its
+    // occlusion depth map from it.
+    const auto loadRestStart = std::chrono::steady_clock::now();
+    for (auto& view : views) {
+        view.finalise(run.mesh);
+        run.pyramidBytes += view.pyramidBytes;
+        run.depthMapPixels += view.depthMap.size();
+    }
+    run.times.load += secondsSince(loadRestStart);
+    for (const View& view : views) {
+        run.viewIds.push_back(view.id);
+    }
+    // In a reconstruction with at least one source view the reference is held out: it fixes
+    // the geometry and the held-out comparison but never contributes colour to the atlas. With
+    // no source view it is the only view and has to bake the atlas itself. The analytic rig has
+    // no held-out view: every synthetic camera bakes, which is what makes the exported board
+    // checkable from every side.
+    const std::size_t firstBakeView = run.mode == "reconstruction" && views.size() > 1 ? 1 : 0;
+    for (std::size_t index = firstBakeView; index < run.viewIds.size(); ++index) {
+        run.bakeViewIds.push_back(run.viewIds[index]);
+    }
+
+    AtlasRequest atlasRequest;
+    atlasRequest.atlas = options.atlas;
+    atlasRequest.gutter = options.gutter;
+    atlasRequest.texelsPerUnit = options.texelsPerUnit;
+    if (options.texelsPerUnit <= 0.0) {
+        atlasRequest.derivedTexelsPerUnit = arcmesh::app::surface::derivedTexelsPerUnit(
+            arcmesh::app::surface::depthMapsOf(views), run.densitySamples);
+    }
+    const AtlasResult atlas = arcmesh::app::surface::buildAtlasForMesh(run.mesh, atlasRequest);
+    run.layout = atlas.layout;
+    run.densityDerived = atlas.densityDerived;
+    run.wantedTexelsPerUnit = atlas.wantedTexelsPerUnit;
+    run.texelsPerUnit = run.layout.texelsPerUnit;
+    run.times.atlas = atlas.seconds;
+
+    BakeRequest bakeRequest;
+    bakeRequest.gutter = options.gutter;
+    bakeRequest.firstView = firstBakeView;
+    const BakeResult bake =
+        arcmesh::app::surface::bakeAtlas(run.mesh, run.layout, views, bakeRequest);
+    run.texture = bake.texture;
+    run.bake = bake.stats;
+    run.times.bake = bake.seconds;
+
+    // The reference image is the held-out view whenever it was not a bake source, which is the
+    // case whenever --sources names other images. It still fixes the geometry, so the
+    // comparison measures the texture and nothing else.
+    arcmesh::HeldOutView heldOut;
+    if (firstBakeView == 1) {
+        run.heldOutView = views.front().id;
+        heldOut.camera = views.front().camera;
+        heldOut.image = views.front().pyramid.levels.empty()
+                            ? nullptr
+                            : &views.front().pyramid.levels.front().image;
+    }
+    EvaluationRequest evaluationRequest;
+    evaluationRequest.heldOut = run.heldOutView.has_value() ? &heldOut : nullptr;
+    evaluationRequest.heldOutCount = run.heldOutView.has_value() ? 1 : 0;
+    const Evaluation evaluation = arcmesh::app::surface::evaluateAtlas(
+        run.mesh, run.layout, run.texture, bake.sources, evaluationRequest);
+    run.metrics = evaluation.metrics;
+    run.perView = evaluation.perView;
+    run.visibilityStride = evaluation.visibilityStride;
+    run.times.evaluate = evaluation.seconds;
+    run.wastedFraction = arcmesh::app::surface::wastedAtlasFraction(run.layout, run.metrics);
+
+    // A render from the reference camera, which is not one of the bake sources: a texel that is
+    // neither observed nor gutter padding paints magenta, so this is the number of pixels where
+    // the exported texture has a hole a consumer would see.
+    if (!views.empty()) {
+        const RenderCheck check = arcmesh::app::surface::renderCheck(
+            run.mesh, run.layout, run.texture, views.front().camera, views.front().id);
+        run.renderViewId = check.viewId;
+        run.renderedPixels = check.coveredPixels;
+        run.holePixels = check.holePixels;
+    }
+
+    GlbRequest glbRequest;
+    glbRequest.output = options.output;
+    glbRequest.textureSourceIds = run.bakeViewIds;
+    // A COLMAP model without a metric calibration is unitless, and the analytic shapes are
+    // synthetic, so the export never claims metres.
+    glbRequest.metricScale = false;
+    run.glb = arcmesh::app::surface::exportGlb(run.mesh, run.layout, run.texture, glbRequest);
+
+    run.times.total = secondsSince(totalStart);
+    return run;
 }
 
 void writeText(const Run& run)
@@ -922,203 +833,6 @@ void writeJson(const Run& run)
     if (!std::cout) {
         throw std::runtime_error("Could not write the texture diagnostic.");
     }
-}
-
-Run execute(const Options& options)
-{
-    Run run;
-    run.options = options;
-    const auto totalStart = std::chrono::steady_clock::now();
-    std::vector<ViewStage> stages;
-    std::optional<arcmesh::ColmapModel> model;
-    std::optional<arcmesh::ColmapImage> referenceImage;
-    if (!options.shape.empty()) {
-        run.mode = "analytic";
-        run.mesh = buildAnalyticMesh(options, run.voxelSize, run.parameters, run.times);
-        // The analytic shapes come from a field, not from images, so the rig supplies the
-        // cameras and a world-space albedo. A view's occlusion depth map is rendered from
-        // the same camera by finalise(), which is why the rig only has to produce colours.
-        const auto rigStart = std::chrono::steady_clock::now();
-        arcmesh::SyntheticRigOptions rig;
-        rig.viewCount = options.syntheticViews;
-        const auto axes = arcmesh::syntheticAxes(run.mesh);
-        const auto cameras = arcmesh::syntheticCameras(run.mesh, rig);
-        for (const auto& camera : cameras) {
-            stages.push_back(syntheticStage(run.mesh, camera, axes, rig));
-        }
-        run.syntheticViews = cameras.size();
-        run.syntheticWidth = rig.width;
-        run.syntheticHeight = rig.height;
-        run.syntheticCellsPerUnit = rig.cellsPerUnit;
-        run.times.load += secondsSince(rigStart);
-    } else {
-        run.mode = "reconstruction";
-        run.parameters = "colmap";
-        const auto loadStart = std::chrono::steady_clock::now();
-        model = arcmesh::loadColmapTextModel(options.model);
-        const auto referenceIt = model->images.find(options.reference);
-        if (referenceIt == model->images.end()) {
-            throw std::runtime_error("The model has no image with the reference id.");
-        }
-        referenceImage = referenceIt->second;
-        std::vector<std::uint64_t> loadOrder;
-        loadOrder.push_back(options.reference);
-        for (const auto id : options.sources) {
-            const auto it = model->images.find(id);
-            if (it == model->images.end()) {
-                throw std::runtime_error("The model has no image with source id " +
-                                         std::to_string(id) + ".");
-            }
-            loadOrder.push_back(id);
-        }
-        stages.reserve(loadOrder.size());
-        for (const auto id : loadOrder) {
-            stages.push_back(loadStage(*model, model->images.at(id), options.images, options.scale));
-        }
-        run.times.load = secondsSince(loadStart);
-        run.mesh = buildReconstructionMesh(options, stages, *model, *referenceImage, run.voxelSize,
-                                           run.depthPoints, run.times);
-    }
-
-    // From here on the mesh is frozen: the atlas parametrises it and every view renders
-    // its occlusion depth map from it.
-    const auto loadRestStart = std::chrono::steady_clock::now();
-    for (auto& stage : stages) {
-        stage.finalise(run.mesh);
-        run.pyramidBytes += stage.pyramidBytes;
-        run.depthMapPixels += stage.depthMap.size();
-    }
-    run.times.load += secondsSince(loadRestStart);
-    run.viewIds = collectViewIds(stages);
-    // In a reconstruction with at least one source view the reference is held out: it
-    // fixes the geometry and the held-out comparison but never contributes colour to the
-    // atlas. With no source view it is the only view and has to bake the atlas itself.
-    // The analytic rig has no held-out view: every synthetic camera bakes, which is what
-    // makes the exported board checkable from every side.
-    const std::size_t firstBakeView =
-        run.mode == "reconstruction" && stages.size() > 1 ? 1 : 0;
-    const std::vector<arcmesh::BakeSourceView> views = makeSourceViews(stages, firstBakeView);
-    for (std::size_t index = firstBakeView; index < run.viewIds.size(); ++index) {
-        run.bakeViewIds.push_back(run.viewIds[index]);
-    }
-
-    const auto atlasStart = std::chrono::steady_clock::now();
-    arcmesh::AtlasOptions atlasOptions;
-    // --atlas is a maximum, not a request: an atlas sized from the canvas alone gives the
-    // charts a density the source images cannot support, and the bake then spends its time
-    // interpolating texels that carry no detail.
-    atlasOptions.targetAtlasSize = options.atlas;
-    atlasOptions.gutter = options.gutter;
-    run.densityDerived = options.texelsPerUnit <= 0.0;
-    run.wantedTexelsPerUnit = options.texelsPerUnit;
-    if (run.densityDerived) {
-        run.wantedTexelsPerUnit = derivedTexelsPerUnit(stages, run.densitySamples);
-    }
-    run.wantedTexelsPerUnit = std::clamp(run.wantedTexelsPerUnit, kMinimumTexelsPerUnit,
-                                        kMaximumTexelsPerUnit);
-    atlasOptions.texelsPerUnit = run.wantedTexelsPerUnit;
-    run.layout = arcmesh::buildAtlas(run.mesh, atlasOptions);
-    if (run.layout.width > kMinimumAtlasSide && run.wantedTexelsPerUnit > 0.0) {
-        // The canvas was only an upper bound. A side the charts do not fill exports a PNG
-        // that is mostly empty space, so the smallest canvas that still packs them at the
-        // requested density is the one worth writing. It is found by asking the packer
-        // rather than by estimating: the packing efficiency depends on how many charts the
-        // mesh splits into, and the packer is the only thing that knows it. The packer
-        // lowers the density when the charts do not fit, so "still holds the density" is a
-        // monotone test and a bisection finds the side exactly.
-        std::uint32_t tooSmall = kMinimumAtlasSide;
-        std::uint32_t fits = run.layout.width;
-        while (tooSmall + 1 < fits) {
-            const auto middle = tooSmall + (fits - tooSmall) / 2;
-            atlasOptions.targetAtlasSize = middle;
-            const arcmesh::AtlasLayout probe = arcmesh::buildAtlas(run.mesh, atlasOptions);
-            if (probe.texelsPerUnit >= 0.99 * run.wantedTexelsPerUnit) {
-                fits = middle;
-            } else {
-                tooSmall = middle;
-            }
-        }
-        if (fits < run.layout.width) {
-            atlasOptions.targetAtlasSize = fits;
-            run.layout = arcmesh::buildAtlas(run.mesh, atlasOptions);
-        }
-    }
-    // The bake and the exporter both trust the layout, so it is checked where it is made:
-    // an invalid layout must stop the pipeline here, not become wrong texels.
-    std::string atlasError;
-    if (!arcmesh::validateAtlas(run.layout, &atlasError)) {
-        throw std::runtime_error("atlas: " + atlasError);
-    }
-    run.texelsPerUnit = run.layout.texelsPerUnit;
-    run.times.atlas = secondsSince(atlasStart);
-
-    arcmesh::BakeOptions bakeOptions;
-    bakeOptions.gutterDilation = options.gutter;
-    const auto bakeStart = std::chrono::steady_clock::now();
-    run.texture = arcmesh::bakeTexture(run.mesh, run.layout, views.data(), views.size(),
-                                       bakeOptions, &run.bake);
-    run.times.bake = secondsSince(bakeStart);
-
-    // The reference image is the held-out view whenever it was not a bake source, which
-    // is the case whenever --sources names other images. It still fixes the geometry, so
-    // the comparison measures the texture and nothing else.
-    arcmesh::HeldOutView heldOut;
-    if (firstBakeView == 1) {
-        run.heldOutView = stages.front().id;
-        heldOut.camera = stages.front().camera;
-        heldOut.image = stages.front().pyramid.levels.empty()
-                            ? nullptr
-                            : &stages.front().pyramid.levels.front().image;
-    }
-    const auto evaluateStart = std::chrono::steady_clock::now();
-    run.metrics = arcmesh::evaluateTexture(
-        run.mesh, run.layout, run.texture, views.empty() ? nullptr : views.data(), views.size(),
-        run.heldOutView.has_value() ? &heldOut : nullptr, run.heldOutView.has_value() ? 1 : 0);
-    if (!views.empty()) {
-        run.perView = arcmesh::measureViewVisibility(run.mesh, run.layout, run.texture, views.data(),
-                                                     views.size(), 4000000,
-                                                     &run.visibilityStride);
-    }
-    run.times.evaluate = secondsSince(evaluateStart);
-    const auto atlasTexels = static_cast<double>(run.layout.width) * run.layout.height;
-    run.wastedFraction =
-        atlasTexels > 0.0
-            ? 1.0 - static_cast<double>(run.metrics.triangleTexels) / atlasTexels
-            : 0.0;
-
-    // A render from the reference camera, which is not one of the bake sources: a texel
-    // that is neither observed nor gutter padding paints magenta, so this is the number
-    // of pixels where the exported texture has a hole a consumer would see. Magenta is
-    // the renderer's own literal, so the comparison is exact.
-    if (!stages.empty()) {
-        const arcmesh::RenderedView check =
-            arcmesh::renderTextured(run.mesh, run.layout, run.texture, stages.front().camera);
-        run.renderViewId = stages.front().id;
-        for (std::size_t pixel = 0; pixel < check.coverage.size(); ++pixel) {
-            if (check.coverage[pixel] == 0) {
-                continue;
-            }
-            ++run.renderedPixels;
-            const bool isHole = check.rgb[pixel * 3 + 0] == 1.0f &&
-                                check.rgb[pixel * 3 + 1] == 0.0f &&
-                                check.rgb[pixel * 3 + 2] == 1.0f;
-            run.holePixels += isHole ? 1 : 0;
-        }
-    }
-
-    arcmesh::GlbExportOptions glbOptions;
-    glbOptions.generator = "ARCMesh";
-    // A COLMAP model without a metric calibration is unitless, and the analytic shapes
-    // are synthetic, so the export never claims metres.
-    glbOptions.metricScale = false;
-    glbOptions.sRGBTexture = true;
-    for (const auto id : run.bakeViewIds) {
-        glbOptions.textureSourceIds.push_back(std::to_string(id));
-    }
-    arcmesh::writeGlb(options.output, run.mesh, run.layout, run.texture, glbOptions, &run.glb);
-
-    run.times.total = secondsSince(totalStart);
-    return run;
 }
 
 } // namespace

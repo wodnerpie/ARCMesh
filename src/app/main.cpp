@@ -10,6 +10,7 @@ int runSweep(int count, wchar_t* const args[]);
 int runPatchMatch(int count, wchar_t* const args[]);
 int runExtract(int count, wchar_t* const args[]);
 int runTexture(int count, wchar_t* const args[]);
+int runReconstruct(int count, wchar_t* const args[]);
 
 int wmain(int argc, wchar_t* argv[])
 {
@@ -36,7 +37,16 @@ int wmain(int argc, wchar_t* argv[])
                      "           [--atlas N] [--gutter N] [--output PATH.glb] [--json]\n"
                      "       arcmesh texture --model DIRECTORY --images DIRECTORY --reference ID\n"
                      "           [--sources ID[,ID]] [--planes N] [--patch N] [--scale S] [--voxel V]\n"
-                     "           [--atlas N] [--gutter N] [--output PATH.glb] [--json]\n";
+                     "           [--atlas N] [--gutter N] [--output PATH.glb] [--json]\n"
+                     "       arcmesh reconstruct --model DIRECTORY --images DIRECTORY --run DIRECTORY\n"
+                     "           [--views ID[,ID]] [--sources-per-view N] [--planes N] [--patch N]\n"
+                     "           [--min-support N] [--scale S] [--voxel V] [--atlas N] [--gutter N]\n"
+                     "           [--texels-per-unit D] [--depth-min D] [--depth-max D] [--resume]\n"
+                     "           [--budget-seconds S] [--budget-memory-mib M] [--freeze PATH] [--json]\n"
+                     "       Without --views, every image in the model whose file exists under\n"
+                     "       --images is used, sorted by image id; fewer than two is refused.\n"
+                     "       Without --voxel, the size comes from the two-pixel rule, coarsened\n"
+                     "       when it would need more than 2000000 fusion blocks (a warning says so).\n";
         return 0;
     }
 
@@ -83,6 +93,9 @@ int wmain(int argc, wchar_t* argv[])
     }
     if (command == L"texture") {
         return runTexture(argc - 2, argv + 2);
+    }
+    if (command == L"reconstruct") {
+        return runReconstruct(argc - 2, argv + 2);
     }
 
     std::cerr << "Invalid arguments. Run arcmesh --help for usage.\n";
