@@ -41,9 +41,12 @@ struct TextureMetrics {
 
     // Leakage: texels whose chosen view could not actually see the surface
     // (occluded, outside the frustum, back-facing) but which got a colour
-    // anyway. Any value above zero means the visibility test has a hole.
+    // anyway. Any value above zero means the visibility test has a hole. The
+    // fraction is over observed texels, because 3120 leaked of 4000 and 3120 of
+    // four million are different diagnoses.
     std::size_t leakedTexels = 0;
     std::size_t leakedTexelsFromOcclusion = 0;
+    double leakageFraction = 0.0;
 
     // Blur, as the sharpness ratio of the atlas against the source images it was
     // baked from: 1 means the atlas holds as much high-frequency energy as the

@@ -1,3 +1,4 @@
+#include "geometry/analytic_field.h"
 #include "geometry/atlas.h"
 #include "geometry/camera.h"
 #include "geometry/metrics.h"
@@ -630,6 +631,7 @@ void testMetricsOnPerfectBake()
 
     require(metrics.leakedTexels == 0, "A view that sees the surface leaks nothing");
     require(metrics.leakedTexelsFromOcclusion == 0, "Nothing is occluded in this scene");
+    requireNear(metrics.leakageFraction, 0.0, 0.0, "A clean bake has no leakage fraction");
     requireNear(metrics.sharpnessRatio, 1.0, 1e-12,
                 "A constant atlas against a constant source has unit sharpness");
 
@@ -685,6 +687,13 @@ void testMetricsOnWrongBake()
             "A depth map that occludes the surface must be counted as leakage");
     require(metrics.leakedTexels == metrics.leakedTexelsFromOcclusion,
             "Every leaked texel here is leaked by occlusion");
+    // The painted charts hold 3840 texels and 3120 of them land on a triangle, so the
+    // fraction is what separates this diagnosis from "3120 of four million".
+    require(metrics.leakageFraction > 0.75 && metrics.leakageFraction <= 1.0,
+            "Leakage must be reported as a fraction of the observed texels");
+    // The fixture paints both {30, 64} chart rectangles, so the denominator is 3840.
+    requireNear(metrics.leakageFraction, static_cast<double>(metrics.leakedTexels) / 3840.0,
+                1e-12, "The fraction is leaked texels over the painted texels");
     requireNear(metrics.seamErrorMean, 1.0, 1e-9,
                 "White against black is a full luminance step at every seam vertex");
     requireNear(metrics.seamErrorMax, 1.0, 1e-9, "The worst seam step is the whole range");
@@ -708,7 +717,8 @@ void testMetricsOnWrongBake()
     require(good.seamErrorMean < metrics.seamErrorMean,
             "The correct bake must have the smaller seam error");
     std::cout << "  wrong bake: leakage " << metrics.leakedTexels << " of which occlusion "
-              << metrics.leakedTexelsFromOcclusion << ", seam error " << metrics.seamErrorMean
+              << metrics.leakedTexelsFromOcclusion << " (fraction " << metrics.leakageFraction
+              << "), seam error " << metrics.seamErrorMean
               << " (correct bake " << good.seamErrorMean << "), held-out PSNR "
               << metrics.heldOutPsnr << " dB against " << good.heldOutPsnr << " dB, SSIM "
               << metrics.heldOutSsim << ", mean abs error " << metrics.heldOutMeanAbsError
@@ -820,11 +830,234 @@ void testViewVisibilityAccounting()
                  "budget\n";
 }
 
+// The analytic rig's mesh: the same field and extraction the command uses, at the
+// resolution the lead's checkerboard check calls for.
+Mesh analyticalSphere(double voxelSize, std::uint32_t samplesPerAxis)
+{
+    arcmesh::SampleOptions sample;
+    sample.voxelSize = voxelSize;
+    sample.blockSize = 8;
+    sample.truncationVoxels = 2.0;
+    const arcmesh::FieldWindow window =
+        arcmesh::centeredWindow({0.0, 0.0, 0.0}, samplesPerAxis, voxelSize);
+    const arcmesh::FusionResult field =
+        arcmesh::sampleField(arcmesh::sphereField({0.0, 0.0, 0.0}, 1.0), window, sample);
+    return arcmesh::extractSurface(field);
+}
+
+void testSyntheticRigCameras()
+{
+    const Mesh mesh = analyticalSphere(0.1, 24);
+    require(!mesh.triangles.empty(), "The analytic sphere must extract.");
+    arcmesh::SyntheticRigOptions rig;
+    require(rig.viewCount == 8 && rig.width == 512 && rig.height == 512,
+            "The rig defaults must be eight 512x512 views.");
+    const std::vector<Camera> cameras = arcmesh::syntheticCameras(mesh, rig);
+    require(cameras.size() == 8, "The rig must produce one camera per requested view.");
+    const std::vector<Camera> single = arcmesh::syntheticCameras(mesh, [] {
+        arcmesh::SyntheticRigOptions one;
+        one.viewCount = 1;
+        return one;
+    }());
+    require(single.size() == 1, "One requested view is one camera.");
+
+    // The mesh centre is the point every camera was aimed at.
+    Vec3 centre{0.0, 0.0, 0.0};
+    for (const auto& vertex : mesh.vertices) {
+        centre = centre + vertex.position;
+    }
+    centre = centre / static_cast<double>(mesh.vertices.size());
+    double worstOffset = 0.0;
+    for (std::size_t index = 0; index < cameras.size(); ++index) {
+        const Camera& camera = cameras[index];
+        require(camera.width == 512 && camera.height == 512, "Synthetic view extent");
+        require(camera.id == index + 1, "Synthetic view ids run from 1");
+        const auto projected = arcmesh::project(camera, centre);
+        require(projected.valid && projected.depth > 0.0,
+                "Every synthetic camera must see the centre in front of it.");
+        require(arcmesh::inImage(camera, projected.u, projected.v),
+                "The projected centre must land inside the image.");
+        worstOffset = std::max(worstOffset, std::fabs(projected.u - camera.intrinsics.cx));
+        worstOffset = std::max(worstOffset, std::fabs(projected.v - camera.intrinsics.cy));
+        require(camera.worldToCamera.isApproxRotation(),
+                "A synthetic camera pose must be a rotation with a translation.");
+    }
+    require(worstOffset < 1e-9,
+            "A camera aimed at the centre projects it onto the principal point.");
+    // The images are filled, not empty: the silhouette must cover a real fraction of the
+    // frame, which is what coverageFraction promises.
+    const std::array<std::uint8_t, 2> axes = arcmesh::syntheticAxes(mesh);
+    const arcmesh::LinearImage image =
+        arcmesh::syntheticViewImage(mesh, cameras.front(), axes, rig);
+    std::size_t covered = 0;
+    std::size_t rows = 0;
+    for (std::uint32_t y = 0; y < image.height; ++y) {
+        std::size_t rowCovered = 0;
+        for (std::uint32_t x = 0; x < image.width; ++x) {
+            const float* pixel = image.pixel(x, y);
+            rowCovered += pixel[3] > 0.5f ? 1 : 0;
+            if (pixel[3] > 0.5f) {
+                require(pixel[0] >= 0.0f && pixel[0] <= 1.0f,
+                        "Synthetic albedo must stay in [0, 1].");
+            }
+        }
+        covered += rowCovered;
+        rows += rowCovered > 0 ? 1 : 0;
+    }
+    const double fraction = static_cast<double>(covered) / image.pixelCount();
+    require(fraction > 0.25 && fraction < 0.65,
+            "The silhouette must cover a plausible share of the 512x512 frame.");
+    require(rows > 200, "The silhouette must span most of the image height.");
+    // "Fills about 70% of the image" is a diameter, so the covered bounding box must be
+    // about seven tenths of the frame in both directions.
+    std::uint32_t firstColumn = image.width;
+    std::uint32_t lastColumn = 0;
+    std::uint32_t firstRow = image.height;
+    std::uint32_t lastRow = 0;
+    for (std::uint32_t y = 0; y < image.height; ++y) {
+        for (std::uint32_t x = 0; x < image.width; ++x) {
+            if (image.pixel(x, y)[3] > 0.5f) {
+                firstColumn = std::min(firstColumn, x);
+                lastColumn = std::max(lastColumn, x);
+                firstRow = std::min(firstRow, y);
+                lastRow = std::max(lastRow, y);
+            }
+        }
+    }
+    const double widthFraction =
+        static_cast<double>(lastColumn - firstColumn + 1) / image.width;
+    const double heightFraction = static_cast<double>(lastRow - firstRow + 1) / image.height;
+    requireNear(widthFraction, 0.7, 0.1, "The silhouette must fill about 70% of the width.");
+    requireNear(heightFraction, 0.7, 0.1, "The silhouette must fill about 70% of the height.");
+    std::cout << "  synthetic rig: " << cameras.size() << " cameras of " << cameras.front().width
+              << 'x' << cameras.front().height << ", focal " << cameras.front().intrinsics.fx
+              << ", centre on the principal point within " << worstOffset
+              << " px, silhouette fills " << 100.0 * widthFraction << " x "
+              << 100.0 * heightFraction << "% of the frame (" << 100.0 * fraction << "% of its "
+                 "area)\n";
+}
+
+// The milestone evidence the analytic rig exists for: with one texel density and eight
+// synthetic views of a sphere, no texel inside a chart rectangle may be left unobserved.
+// The assertion needs buildAtlas and bakeTexture, which belong to the other T022
+// workstreams. While those are stubs it reports SKIPPED with the reason instead of
+// passing vacuously; the moment they exist the same code asserts for real.
+bool testSyntheticBakeLeavesNoHole()
+{
+    // The command's analytic sphere at resolution 24: voxel 2 / (24 - 8).
+    const Mesh mesh = analyticalSphere(2.0 / (24.0 - 2.0 * 4.0), 24);
+    require(!mesh.triangles.empty(), "The analytic sphere must extract.");
+    arcmesh::SyntheticRigOptions rig;
+    const std::array<std::uint8_t, 2> axes = arcmesh::syntheticAxes(mesh);
+    const std::vector<Camera> cameras = arcmesh::syntheticCameras(mesh, rig);
+    const std::vector<arcmesh::testkit::PreparedView> prepared =
+        arcmesh::testkit::prepareSyntheticViews(mesh, cameras, axes, rig);
+    std::vector<arcmesh::BakeSourceView> sources =
+        arcmesh::testkit::bakeSourceViews(prepared);
+
+    arcmesh::AtlasOptions atlasOptions;
+    atlasOptions.targetAtlasSize = 256;
+    atlasOptions.gutter = 4;
+    arcmesh::AtlasLayout layout;
+    arcmesh::Texture texture;
+    try {
+        layout = arcmesh::buildAtlas(mesh, atlasOptions);
+        texture = arcmesh::bakeTexture(mesh, layout, sources.data(), sources.size(), {});
+    } catch (const std::runtime_error& error) {
+        const std::string message = error.what();
+        if (message.find("not implemented yet") == std::string::npos) {
+            throw;
+        }
+        std::cout << "  deferred: " << message << '\n';
+        return false;
+    }
+    require(!layout.charts.empty(), "The atlas must produce charts.");
+    std::size_t rectangleTexels = 0;
+    std::size_t unobserved = 0;
+    for (const auto& chart : layout.charts) {
+        for (std::uint32_t y = chart.rect[1];
+             y < std::min(layout.height, chart.rect[1] + chart.rect[3]); ++y) {
+            for (std::uint32_t x = chart.rect[0];
+                 x < std::min(layout.width, chart.rect[0] + chart.rect[2]); ++x) {
+                ++rectangleTexels;
+                unobserved += texture.valid[texture.index(x, y)] == 0 ? 1 : 0;
+            }
+        }
+    }
+    require(rectangleTexels > 1000, "The atlas must have a real chart area to check.");
+    const double fraction = static_cast<double>(unobserved) / static_cast<double>(rectangleTexels);
+    require(fraction <= 0.02,
+            "Eight synthetic views must leave almost no chart-rectangle texel unobserved.");
+    std::cout << "  synthetic bake: " << layout.charts.size() << " charts, " << rectangleTexels
+              << " chart-rectangle texels, " << unobserved << " unobserved ("
+              << 100.0 * fraction << "%), valid " << texture.valid.size() << " texels\n";
+    return true;
+}
+
+std::size_t passed = 0;
+std::size_t skipped = 0;
+
 template <class Action>
 void run(std::string_view name, Action action)
 {
     action();
+    ++passed;
     std::cout << "PASS " << name << '\n';
+}
+
+// A test that cannot run until another workstream's module exists says so instead of
+// counting as a pass.
+template <class Action>
+void runDeferred(std::string_view name, Action action)
+{
+    if (action()) {
+        ++passed;
+        std::cout << "PASS " << name << '\n';
+    } else {
+        ++skipped;
+        std::cout << "SKIP " << name << " (pipeline still a stub)\n";
+    }
+}
+
+void testSyntheticAlbedoIsWorldSpace()
+{
+    const Mesh mesh = analyticalSphere(0.1, 24);
+    const std::array<std::uint8_t, 2> axes = arcmesh::syntheticAxes(mesh);
+    require(axes[0] == 0 && axes[1] == 1,
+            "A sphere ties on every extent, so the fixed order picks x then y.");
+    arcmesh::SyntheticRigOptions rig;
+    const double cell = 1.0 / rig.cellsPerUnit;
+    const Vec3 inside{0.2, 0.3, 0.0};
+    const Vec3 closeBy = inside + Vec3{1e-3, 0.0, 0.0};
+    const double value = arcmesh::syntheticAlbedo(inside, axes, rig);
+    require(value >= 0.0 && value <= 1.0, "Albedo is linear light in [0, 1].");
+    requireNear(arcmesh::syntheticAlbedo(closeBy, axes, rig), value, 1e-2,
+                "The albedo is continuous inside one cell.");
+    // One cell to the right the checker flips, so the step is the board amplitude.
+    const Vec3 across{inside.x + cell, inside.y, 0.0};
+    requireNear(std::fabs(arcmesh::syntheticAlbedo(across, axes, rig) - value), 0.8, 0.06,
+                "Crossing a cell boundary flips the checkerboard by the full amplitude.");
+    // And an image of it carries the same values: covered pixels only.
+    const std::vector<Camera> cameras = arcmesh::syntheticCameras(mesh, rig);
+    const arcmesh::LinearImage image =
+        arcmesh::syntheticViewImage(mesh, cameras.front(), axes, rig);
+    std::size_t checked = 0;
+    for (std::uint32_t y = 0; y < image.height; y += 37) {
+        for (std::uint32_t x = 0; x < image.width; x += 41) {
+            const float* pixel = image.pixel(x, y);
+            if (!(pixel[3] > 0.5f)) {
+                continue;
+            }
+            ++checked;
+            require(pixel[0] == pixel[1] && pixel[1] == pixel[2],
+                    "The rig albedo is grey, so all three channels agree.");
+        }
+    }
+    require(checked > 20, "The image must have covered pixels to sample.");
+    std::cout << "  synthetic albedo: " << rig.cellsPerUnit << " cells per unit on axes "
+              << static_cast<int>(axes[0]) << ',' << static_cast<int>(axes[1])
+              << ", cell " << cell << ", value " << value << " jumps by 0.8 across the boundary, "
+              << checked << " grey image samples agree\n";
 }
 
 } // namespace
@@ -846,7 +1079,11 @@ int main()
         run("metrics on a wrong bake", testMetricsOnWrongBake);
         run("psnrMasked convention", testPsnrMaskedConvention);
         run("per-view visibility accounting", testViewVisibilityAccounting);
-        std::cout << "All raster tests passed.\n";
+        run("synthetic rig cameras", testSyntheticRigCameras);
+        run("synthetic albedo is world space", testSyntheticAlbedoIsWorldSpace);
+        runDeferred("synthetic bake leaves no hole", testSyntheticBakeLeavesNoHole);
+        std::cout << "All raster tests passed: " << passed << " executed, " << skipped
+                  << " skipped.\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Raster test failed: " << error.what() << '\n';

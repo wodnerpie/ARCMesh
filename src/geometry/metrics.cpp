@@ -590,6 +590,9 @@ TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout, cons
                                     static_cast<double>(insideRectTexels);
     metrics.meanSampleCount =
         observed == 0 ? 0.0 : sampleCountSum / static_cast<double>(observed);
+    metrics.leakageFraction =
+        observed == 0 ? 0.0
+                      : static_cast<double>(metrics.leakedTexels) / static_cast<double>(observed);
     metrics.meanTexelFootprint =
         footprintCount == 0 ? 0.0 : footprintSum / static_cast<double>(footprintCount);
 

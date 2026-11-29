@@ -345,4 +345,47 @@ inline LinearImage constantImage(std::uint32_t width, std::uint32_t height, floa
     return image;
 }
 
+// A synthetic source view prepared the way `arcmesh texture` prepares its analytic rig:
+// the albedo image becomes pyramid level zero and the occlusion depth map is rendered
+// from the same camera, so a bake test reads the same structures the command builds.
+struct PreparedView {
+    Camera camera;
+    Pyramid pyramid;
+    std::vector<SweepPixel> depthMap;
+};
+
+inline std::vector<PreparedView> prepareSyntheticViews(
+    const Mesh& mesh, const std::vector<Camera>& cameras, std::array<std::uint8_t, 2> axes,
+    const SyntheticRigOptions& rig)
+{
+    std::vector<PreparedView> views;
+    views.reserve(cameras.size());
+    for (const Camera& camera : cameras) {
+        LinearImage base = syntheticViewImage(mesh, camera, axes, rig);
+        for (std::size_t pixel = 0; pixel < base.pixelCount(); ++pixel) {
+            base.rgba[pixel * 4 + 3] = 1.0f;
+        }
+        PreparedView view;
+        view.camera = camera;
+        view.pyramid = buildPyramid(std::move(base), 32);
+        view.depthMap = sweepDepthFrom(renderUntextured(mesh, camera));
+        views.push_back(std::move(view));
+    }
+    return views;
+}
+
+inline std::vector<BakeSourceView> bakeSourceViews(const std::vector<PreparedView>& views)
+{
+    std::vector<BakeSourceView> sources;
+    sources.reserve(views.size());
+    for (const PreparedView& view : views) {
+        BakeSourceView source;
+        source.camera = view.camera;
+        source.pyramid = &view.pyramid;
+        source.depthMap = view.depthMap.empty() ? nullptr : view.depthMap.data();
+        sources.push_back(source);
+    }
+    return sources;
+}
+
 } // namespace arcmesh::testkit

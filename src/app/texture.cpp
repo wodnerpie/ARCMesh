@@ -51,11 +51,12 @@ struct Options {
     double depthMin = 0.0;
     double depthMax = 0.0;
     bool denseGiven = false; // a dense-stereo flag was set, which analytic mode cannot use
+    // Synthetic rig for the analytic mode.
+    std::uint32_t syntheticViews = 8;
+    bool syntheticGiven = false;
     // Atlas and texture.
     std::uint32_t atlas = 2048;
     std::uint32_t gutter = 4;
-    double depthScale = 0.25;
-    bool depthScaleGiven = false;
     std::filesystem::path output = "texture.glb";
     std::string device = "cpu";
     bool json = false;
@@ -155,9 +156,9 @@ Options parse(int count, wchar_t* const args[])
             options.atlas = static_cast<std::uint32_t>(std::stoul(needValue(index)));
         } else if (flag == L"--gutter") {
             options.gutter = static_cast<std::uint32_t>(std::stoul(needValue(index)));
-        } else if (flag == L"--depth-scale") {
-            options.depthScale = std::stod(needValue(index));
-            options.depthScaleGiven = true;
+        } else if (flag == L"--synthetic-views") {
+            options.syntheticViews = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.syntheticGiven = true;
         } else if (flag == L"--output") {
             options.output = needValue(index);
         } else if (flag == L"--device") {
@@ -178,10 +179,11 @@ Options parse(int count, wchar_t* const args[])
     }
     if (!analytic && !reconstruction) {
         throw std::invalid_argument(
-            "Texture requires --shape sphere|box|torus --resolution N [--block N] or "
+            "Texture requires --shape sphere|box|torus --resolution N [--block N] "
+            "[--synthetic-views N] or "
             "--model DIR --images DIRECTORY --reference ID [--sources ID[,ID]] [--planes N] "
             "[--patch N] [--scale S] [--voxel V], with [--atlas N] [--gutter N] "
-            "[--depth-scale S] [--output PATH.glb] [--json].");
+            "[--output PATH.glb] [--json].");
     }
     if (analytic) {
         if (options.shape != "sphere" && options.shape != "box" && options.shape != "torus") {
@@ -197,6 +199,9 @@ Options parse(int count, wchar_t* const args[])
             throw std::invalid_argument(
                 "--planes, --patch, --min-support, --scale, --voxel, --depth-min and --depth-max "
                 "describe a reconstruction; the analytic mode has no views.");
+        }
+        if (options.syntheticViews < 1 || options.syntheticViews > 64) {
+            throw std::invalid_argument("--synthetic-views must be between 1 and 64.");
         }
     } else {
         if (options.model.empty() || options.images.empty() || options.reference == 0) {
@@ -222,6 +227,11 @@ Options parse(int count, wchar_t* const args[])
         if (options.voxel < 0.0) {
             throw std::invalid_argument("--voxel must be positive or zero (zero derives it).");
         }
+        if (options.syntheticGiven) {
+            throw std::invalid_argument(
+                "--synthetic-views belongs to the analytic mode; a reconstruction bakes from the "
+                "images named by --reference and --sources.");
+        }
     }
     if (options.atlas < 64 || options.atlas > 8192) {
         throw std::invalid_argument("--atlas must be between 64 and 8192 texels.");
@@ -229,19 +239,10 @@ Options parse(int count, wchar_t* const args[])
     if (options.gutter > 64) {
         throw std::invalid_argument("--gutter must be at most 64 texels.");
     }
-    if (!(options.depthScale > 0.0) || options.depthScale > 1.0) {
-        throw std::invalid_argument("--depth-scale must be in (0, 1].");
-    }
-    // The occlusion depth map is indexed with the bake view's own camera grid, so it
-    // has to be rendered at the one working scale: a different fraction would describe
-    // the view at a resolution the bake never uses.
-    if (options.depthScaleGiven && std::fabs(options.depthScale - options.scale) > 1e-12) {
-        throw std::invalid_argument(
-            "--depth-scale must equal --scale: the occlusion depth map is indexed by the bake "
-            "view's camera grid, so it is rendered at the working scale (default 0.25 of the "
-            "source resolution).");
-    }
-    options.depthScale = options.scale;
+    // The occlusion depth map is indexed with the bake view's own camera grid, so it is
+    // always rendered on the pyramid base grid: the view's working scale is the only
+    // resolution at which the bake can read it, and a separately scaled depth map would
+    // describe the view at a resolution it never uses.
     if (options.output.empty()) {
         throw std::invalid_argument("--output must name a GLB file.");
     }
@@ -280,38 +281,46 @@ ShapeSpec makeShape(const std::string& name)
 
 // One source view: the pyramid the bake samples and the camera-z depth map the
 // occlusion test (and therefore the leakage metric) reads. Both live in the camera
-// frame of the working scale, which is the only frame the bake can index.
+// frame of the working scale, which is the only frame the bake can index. A view is
+// either loaded from the model or synthesised by the analytic rig, and everything
+// downstream treats them the same.
 struct ViewStage {
-    arcmesh::app::dense::LevelView level;
+    arcmesh::Camera camera;
+    std::uint64_t id = 0;
+    std::vector<float> rgb; // working-scale linear light, released by finalise
     arcmesh::Pyramid pyramid;
     std::vector<arcmesh::SweepPixel> depthMap;
     std::size_t pyramidBytes = 0;
+
+    [[nodiscard]] arcmesh::SweepImage image() const
+    {
+        return {rgb.data(), camera.width, camera.height};
+    }
 
     // Converts the loaded image into pyramid level zero and renders the depth map.
     // The three-channel buffer is released first so the decoded image and its level
     // zero are never resident together.
     void finalise(const arcmesh::Mesh& mesh)
     {
-        std::vector<float> rgb = std::move(level.rgb);
-        level.rgb.clear();
-        level.image = {nullptr, level.camera.width, level.camera.height};
+        std::vector<float> source = std::move(rgb);
+        rgb.clear();
         arcmesh::LinearImage base;
-        base.width = level.camera.width;
-        base.height = level.camera.height;
+        base.width = camera.width;
+        base.height = camera.height;
         base.rgba.resize(base.pixelCount() * 4);
         for (std::size_t pixel = 0; pixel < base.pixelCount(); ++pixel) {
-            base.rgba[pixel * 4 + 0] = rgb[pixel * 3 + 0];
-            base.rgba[pixel * 4 + 1] = rgb[pixel * 3 + 1];
-            base.rgba[pixel * 4 + 2] = rgb[pixel * 3 + 2];
+            base.rgba[pixel * 4 + 0] = source[pixel * 3 + 0];
+            base.rgba[pixel * 4 + 1] = source[pixel * 3 + 1];
+            base.rgba[pixel * 4 + 2] = source[pixel * 3 + 2];
             base.rgba[pixel * 4 + 3] = 1.0f;
         }
-        std::vector<float>().swap(rgb);
+        std::vector<float>().swap(source);
         pyramid = arcmesh::buildPyramid(std::move(base), kMinimumPyramidSize);
         pyramidBytes = 0;
         for (const auto& entry : pyramid.levels) {
             pyramidBytes += entry.image.rgba.size() * sizeof(float);
         }
-        const arcmesh::RenderedView depth = arcmesh::renderUntextured(mesh, level.camera);
+        const arcmesh::RenderedView depth = arcmesh::renderUntextured(mesh, camera);
         depthMap.assign(depth.depth.size(), {});
         for (std::size_t pixel = 0; pixel < depthMap.size(); ++pixel) {
             depthMap[pixel].valid = depth.coverage[pixel] != 0;
@@ -351,6 +360,10 @@ struct Run {
     std::size_t depthMapPixels = 0;
     std::optional<std::uint64_t> heldOutView;
     std::size_t depthPoints = 0;
+    std::size_t syntheticViews = 0;
+    std::uint32_t syntheticWidth = 0;
+    std::uint32_t syntheticHeight = 0;
+    double syntheticCellsPerUnit = 0.0;
     arcmesh::GlbReport glb;
     Timings times;
 };
@@ -363,8 +376,33 @@ double secondsSince(const std::chrono::steady_clock::time_point& start)
 ViewStage loadStage(const arcmesh::ColmapModel& model, const arcmesh::ColmapImage& image,
                     const std::filesystem::path& imagesDir, double scale)
 {
+    arcmesh::app::dense::LevelView level =
+        arcmesh::app::dense::loadLevelView(model, image, imagesDir, scale);
     ViewStage stage;
-    stage.level = arcmesh::app::dense::loadLevelView(model, image, imagesDir, scale);
+    stage.camera = level.camera;
+    stage.id = level.id;
+    stage.rgb = std::move(level.rgb);
+    return stage;
+}
+
+// One synthesised view: the analytic rig's camera plus the albedo image it sees. The
+// image is converted to the three-channel working form so that the rest of the pipeline
+// cannot tell a synthetic view from a decoded one.
+ViewStage syntheticStage(const arcmesh::Mesh& mesh, const arcmesh::Camera& camera,
+                         std::array<std::uint8_t, 2> axes,
+                         const arcmesh::SyntheticRigOptions& rig)
+{
+    const arcmesh::LinearImage albedo = arcmesh::syntheticViewImage(mesh, camera, axes, rig);
+    ViewStage stage;
+    stage.camera = camera;
+    stage.id = camera.id;
+    stage.rgb.resize(static_cast<std::size_t>(camera.width) * camera.height * 3);
+    for (std::size_t pixel = 0; pixel < albedo.pixelCount(); ++pixel) {
+        const float* source = albedo.rgba.data() + pixel * 4;
+        stage.rgb[pixel * 3 + 0] = source[0];
+        stage.rgb[pixel * 3 + 1] = source[1];
+        stage.rgb[pixel * 3 + 2] = source[2];
+    }
     return stage;
 }
 
@@ -411,8 +449,8 @@ arcmesh::Mesh buildReconstructionMesh(const Options& options, std::vector<ViewSt
     std::vector<arcmesh::SweepSourceView> sweepSources;
     for (std::size_t index = 1; index < stages.size(); ++index) {
         arcmesh::SweepSourceView source;
-        source.camera = stages[index].level.camera;
-        source.image = stages[index].level.image;
+        source.camera = stages[index].camera;
+        source.image = stages[index].image();
         source.occlusionDepth = nullptr;
         sweepSources.push_back(source);
     }
@@ -423,15 +461,15 @@ arcmesh::Mesh buildReconstructionMesh(const Options& options, std::vector<ViewSt
     }
     const auto sweepStart = std::chrono::steady_clock::now();
     const arcmesh::SweepResult sweep = arcmesh::sweepPlanes(
-        stages.front().level.camera, stages.front().level.image, sweepSources, sweepOptions);
+        stages.front().camera, stages.front().image(), sweepSources, sweepOptions);
     times.sweep = secondsSince(sweepStart);
     if (sweep.stats.validCount == 0) {
         throw std::runtime_error(
             "The sweep produced no valid depth pixels, so there is no surface to texture.");
     }
 
-    const double focal = 0.5 * (stages.front().level.camera.intrinsics.fx +
-                                stages.front().level.camera.intrinsics.fy);
+    const double focal = 0.5 * (stages.front().camera.intrinsics.fx +
+                                stages.front().camera.intrinsics.fy);
     voxelSize = options.voxel;
     if (voxelSize <= 0.0) {
         // Two source pixels at the mean depth of the sweep range, which is the finest
@@ -440,7 +478,7 @@ arcmesh::Mesh buildReconstructionMesh(const Options& options, std::vector<ViewSt
     }
     arcmesh::FusionOptions fusionOptions;
     fusionOptions.voxelSize = voxelSize;
-    const arcmesh::FusionView fusionView{stages.front().level.camera, sweep.pixels.data(), nullptr};
+    const arcmesh::FusionView fusionView{stages.front().camera, sweep.pixels.data(), nullptr};
     const auto fusionStart = std::chrono::steady_clock::now();
     const arcmesh::FusionResult field = arcmesh::fuseViews({fusionView}, fusionOptions);
     times.fusion = secondsSince(fusionStart);
@@ -460,7 +498,7 @@ std::vector<uint64_t> collectViewIds(const std::vector<ViewStage>& stages)
     std::vector<uint64_t> ids;
     ids.reserve(stages.size());
     for (const auto& stage : stages) {
-        ids.push_back(stage.level.id);
+        ids.push_back(stage.id);
     }
     return ids;
 }
@@ -473,7 +511,7 @@ std::vector<arcmesh::BakeSourceView> makeSourceViews(const std::vector<ViewStage
     for (std::size_t index = first; index < stages.size(); ++index) {
         const ViewStage& stage = stages[index];
         arcmesh::BakeSourceView view;
-        view.camera = stage.level.camera;
+        view.camera = stage.camera;
         view.pyramid = &stage.pyramid;
         view.depthMap = stage.depthMap.empty() ? nullptr : stage.depthMap.data();
         view.confidence = nullptr;
@@ -494,8 +532,13 @@ void writeText(const Run& run)
         std::cout << ", model " << options.model.string() << ", images " << options.images.string()
                   << ", reference image " << options.reference;
     }
-    std::cout << "\n  Working scale " << options.scale << " (voxel size " << run.voxelSize << ")\n"
-              << "  Mesh: vertices " << run.mesh.vertices.size() << ", triangles "
+    std::cout << "\n  Working scale " << options.scale << " (voxel size " << run.voxelSize << ")";
+    if (run.syntheticViews != 0) {
+        std::cout << "\n  Synthetic rig: " << run.syntheticViews << " views of "
+                  << run.syntheticWidth << 'x' << run.syntheticHeight << ", "
+                  << run.syntheticCellsPerUnit << " checkerboard cells per world unit";
+    }
+    std::cout << "\n  Mesh: vertices " << run.mesh.vertices.size() << ", triangles "
               << run.mesh.triangles.size() << "\n"
               << "  Atlas: " << run.layout.width << 'x' << run.layout.height << " texels, "
               << run.layout.charts.size() << " charts, " << run.layout.duplicateVertices
@@ -507,7 +550,8 @@ void writeText(const Run& run)
         std::cout << ' ' << id;
     }
     std::cout << " (" << run.pyramidBytes / (1024.0 * 1024.0) << " MiB of pyramids, "
-              << run.depthMapPixels << " occlusion depth pixels), " << run.bakeViewIds.size()
+              << run.depthMapPixels << " occlusion depth pixels on the pyramid base grid), "
+              << run.bakeViewIds.size()
               << " baked the atlas";
     if (run.heldOutView.has_value()) {
         std::cout << ", " << *run.heldOutView << " held out";
@@ -528,7 +572,8 @@ void writeText(const Run& run)
               << "  Seams: " << run.metrics.seamSamples << " pairs, error mean "
               << run.metrics.seamErrorMean << ", p95 " << run.metrics.seamErrorP95 << ", max "
               << run.metrics.seamErrorMax << "; leakage " << run.metrics.leakedTexels << " ("
-              << run.metrics.leakedTexelsFromOcclusion << " from occlusion); sharpness ratio "
+              << run.metrics.leakedTexelsFromOcclusion << " from occlusion, "
+              << 100.0 * run.metrics.leakageFraction << "% of observed texels); sharpness ratio "
               << run.metrics.sharpnessRatio << "\n";
     if (run.heldOutView.has_value()) {
         std::cout << "  Held-out image " << *run.heldOutView << ": " << run.metrics.heldOutPixels
@@ -601,7 +646,10 @@ void writeJson(const Run& run)
                   << ",\"depth_pixels\":" << run.depthPoints;
     }
     std::cout << ",\"scale\":" << options.scale << ",\"voxel_size\":" << run.voxelSize
-              << ",\"depth_scale\":" << options.depthScale << '}'
+              << ",\"synthetic_views\":" << run.syntheticViews
+              << ",\"synthetic\":{\"width\":" << run.syntheticWidth
+              << ",\"height\":" << run.syntheticHeight
+              << ",\"cells_per_unit\":" << run.syntheticCellsPerUnit << "}}"
               << ",\"options\":{\"atlas\":" << options.atlas << ",\"gutter\":" << options.gutter
               << ",\"device\":";
     writeJsonString(std::cout, options.device);
@@ -670,6 +718,7 @@ void writeJson(const Run& run)
               << ",\"seam_error_max\":" << run.metrics.seamErrorMax
               << ",\"leaked_texels\":" << run.metrics.leakedTexels
               << ",\"leaked_texels_from_occlusion\":" << run.metrics.leakedTexelsFromOcclusion
+              << ",\"leakage_fraction\":" << run.metrics.leakageFraction
               << ",\"sharpness_ratio\":" << run.metrics.sharpnessRatio
               << ",\"seconds\":" << run.metrics.seconds << '}'
               << ",\"held_out\":";
@@ -718,6 +767,22 @@ Run execute(const Options& options)
     if (!options.shape.empty()) {
         run.mode = "analytic";
         run.mesh = buildAnalyticMesh(options, run.voxelSize, run.parameters, run.times);
+        // The analytic shapes come from a field, not from images, so the rig supplies the
+        // cameras and a world-space albedo. A view's occlusion depth map is rendered from
+        // the same camera by finalise(), which is why the rig only has to produce colours.
+        const auto rigStart = std::chrono::steady_clock::now();
+        arcmesh::SyntheticRigOptions rig;
+        rig.viewCount = options.syntheticViews;
+        const auto axes = arcmesh::syntheticAxes(run.mesh);
+        const auto cameras = arcmesh::syntheticCameras(run.mesh, rig);
+        for (const auto& camera : cameras) {
+            stages.push_back(syntheticStage(run.mesh, camera, axes, rig));
+        }
+        run.syntheticViews = cameras.size();
+        run.syntheticWidth = rig.width;
+        run.syntheticHeight = rig.height;
+        run.syntheticCellsPerUnit = rig.cellsPerUnit;
+        run.times.load += secondsSince(rigStart);
     } else {
         run.mode = "reconstruction";
         run.parameters = "colmap";
@@ -757,10 +822,13 @@ Run execute(const Options& options)
     }
     run.times.load += secondsSince(loadRestStart);
     run.viewIds = collectViewIds(stages);
-    // With a source view present the reference is held out, so it fixes the geometry and
-    // the held-out comparison but never contributes colour to the atlas; with no source
-    // view it is the only view and has to bake the atlas itself.
-    const std::size_t firstBakeView = stages.size() > 1 ? 1 : 0;
+    // In a reconstruction with at least one source view the reference is held out: it
+    // fixes the geometry and the held-out comparison but never contributes colour to the
+    // atlas. With no source view it is the only view and has to bake the atlas itself.
+    // The analytic rig has no held-out view: every synthetic camera bakes, which is what
+    // makes the exported board checkable from every side.
+    const std::size_t firstBakeView =
+        run.mode == "reconstruction" && stages.size() > 1 ? 1 : 0;
     const std::vector<arcmesh::BakeSourceView> views = makeSourceViews(stages, firstBakeView);
     for (std::size_t index = firstBakeView; index < run.viewIds.size(); ++index) {
         run.bakeViewIds.push_back(run.viewIds[index]);
@@ -780,13 +848,13 @@ Run execute(const Options& options)
                                        bakeOptions, &run.bake);
     run.times.bake = secondsSince(bakeStart);
 
-    // The reference image is the held-out view when it was not a bake source, which is
-    // the case whenever --sources names other images. It still fixes the geometry, so
+    // The reference image is the held-out view whenever it was not a bake source, which
+    // is the case whenever --sources names other images. It still fixes the geometry, so
     // the comparison measures the texture and nothing else.
     arcmesh::HeldOutView heldOut;
-    if (!stages.empty() && stages.size() > 1) {
-        run.heldOutView = stages.front().level.id;
-        heldOut.camera = stages.front().level.camera;
+    if (firstBakeView == 1) {
+        run.heldOutView = stages.front().id;
+        heldOut.camera = stages.front().camera;
         heldOut.image = stages.front().pyramid.levels.empty()
                             ? nullptr
                             : &stages.front().pyramid.levels.front().image;

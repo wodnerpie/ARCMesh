@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -525,6 +526,183 @@ RenderedView renderUntextured(const Mesh& mesh, const Camera& camera,
                      [&camera](const Fragment& fragment, float out[3]) {
                          shadeNormal(fragment.normal, camera, out);
                      });
+}
+
+// Synthetic rig ---------------------------------------------------------------------
+
+namespace {
+
+constexpr double kGoldenAngle = 2.39996322972865332; // pi * (3 - sqrt(5))
+constexpr double kPinnedPi = 3.14159265358979323846;
+
+struct RigFrame {
+    Vec3 centre;
+    double radius = 0.0;
+};
+
+[[nodiscard]] RigFrame rigFrame(const Mesh& mesh)
+{
+    RigFrame frame;
+    if (mesh.vertices.empty()) {
+        throw std::invalid_argument("The synthetic rig needs a mesh with vertices.");
+    }
+    Vec3 lower = mesh.vertices.front().position;
+    Vec3 upper = lower;
+    for (const auto& vertex : mesh.vertices) {
+        lower.x = std::min(lower.x, vertex.position.x);
+        lower.y = std::min(lower.y, vertex.position.y);
+        lower.z = std::min(lower.z, vertex.position.z);
+        upper.x = std::max(upper.x, vertex.position.x);
+        upper.y = std::max(upper.y, vertex.position.y);
+        upper.z = std::max(upper.z, vertex.position.z);
+    }
+    frame.centre = (lower + upper) * 0.5;
+    for (const auto& vertex : mesh.vertices) {
+        frame.radius = std::max(frame.radius, norm(vertex.position - frame.centre));
+    }
+    if (!(frame.radius > 0.0)) {
+        throw std::invalid_argument("The synthetic rig needs a mesh with a positive extent.");
+    }
+    return frame;
+}
+
+[[nodiscard]] double coordinate(const Vec3& value, std::uint8_t axis)
+{
+    return axis == 0 ? value.x : (axis == 1 ? value.y : value.z);
+}
+
+} // namespace
+
+std::array<std::uint8_t, 2> syntheticAxes(const Mesh& mesh)
+{
+    const RigFrame frame = rigFrame(mesh);
+    double extent[3] = {0.0, 0.0, 0.0};
+    for (const auto& vertex : mesh.vertices) {
+        for (std::uint8_t axis = 0; axis < 3; ++axis) {
+            extent[axis] = std::max(extent[axis],
+                                    std::fabs(coordinate(vertex.position, axis) -
+                                              coordinate(frame.centre, axis)));
+        }
+    }
+    std::array<std::uint8_t, 3> order{0, 1, 2};
+    std::stable_sort(order.begin(), order.end(), [&extent](std::uint8_t left, std::uint8_t right) {
+        return extent[left] > extent[right];
+    });
+    return {order[0], order[1]};
+}
+
+double syntheticAlbedo(const Vec3& world, std::array<std::uint8_t, 2> axes,
+                       const SyntheticRigOptions& options)
+{
+    const double first = coordinate(world, axes[0]) * options.cellsPerUnit;
+    const double second = coordinate(world, axes[1]) * options.cellsPerUnit;
+    const auto cell = [](double value) { return static_cast<std::int64_t>(std::floor(value)); };
+    const std::int64_t parity = cell(first) + cell(second);
+    const bool dark = ((parity % 2) + 2) % 2 != 0;
+    const double checker = dark ? -1.0 : 1.0;
+    // Two cycles per world unit along the diagonal: slow enough that one cell holds
+    // almost one value, which is what makes the board checkable in atlas space.
+    const double modulation =
+        options.modulationAmplitude *
+        std::sin(2.0 * kPinnedPi * 2.0 * (coordinate(world, axes[0]) + coordinate(world, axes[1])));
+    return std::clamp(0.5 + 0.4 * checker + modulation, 0.0, 1.0);
+}
+
+std::vector<Camera> syntheticCameras(const Mesh& mesh, const SyntheticRigOptions& options)
+{
+    if (options.viewCount == 0) {
+        throw std::invalid_argument("The synthetic rig needs at least one view.");
+    }
+    if (options.width == 0 || options.height == 0) {
+        throw std::invalid_argument("Synthetic view dimensions must be positive.");
+    }
+    if (!(options.coverageFraction > 0.0) || options.coverageFraction >= 1.0) {
+        throw std::invalid_argument("Synthetic coverage must be in (0, 1).");
+    }
+    if (!(options.distanceFactor > 1.0)) {
+        throw std::invalid_argument("Synthetic cameras must sit outside the bounding sphere.");
+    }
+    const RigFrame frame = rigFrame(mesh);
+    const double distance = options.distanceFactor * frame.radius;
+    // A sphere of radius r at distance d covers tan(asin(r / d)) of the half image, so
+    // this focal length puts its silhouette at exactly the requested fraction.
+    const double silhouette =
+        std::sqrt(distance * distance / (frame.radius * frame.radius) - 1.0);
+    const double focal = options.coverageFraction *
+                         (0.5 * static_cast<double>(std::min(options.width, options.height))) *
+                         silhouette;
+    std::vector<Camera> cameras;
+    cameras.reserve(options.viewCount);
+    for (std::uint32_t view = 0; view < options.viewCount; ++view) {
+        // Fibonacci sphere: one latitude per view, longitudes on the golden angle, so the
+        // positions are spread and identical for the same count on every run.
+        const double fraction = (static_cast<double>(view) + 0.5) /
+                                static_cast<double>(options.viewCount);
+        const double cosTheta = 1.0 - 2.0 * fraction;
+        const double sinTheta = std::sqrt(std::max(0.0, 1.0 - cosTheta * cosTheta));
+        const double phi = static_cast<double>(view) * kGoldenAngle;
+        const Vec3 direction{sinTheta * std::cos(phi), cosTheta, sinTheta * std::sin(phi)};
+        const Vec3 eye = frame.centre + direction * distance;
+
+        const Vec3 forward = normalized(frame.centre - eye);
+        Vec3 up{0.0, 1.0, 0.0};
+        Vec3 right = cross(forward, up);
+        if (norm(right) < 1e-6) {
+            right = cross(forward, Vec3{1.0, 0.0, 0.0});
+        }
+        right = normalized(right);
+        const Vec3 down = cross(forward, right); // x cross y = z keeps the frame right-handed
+        Camera camera;
+        camera.id = view + 1;
+        camera.width = options.width;
+        camera.height = options.height;
+        camera.intrinsics.model = CameraModel::pinhole;
+        camera.intrinsics.fx = focal;
+        camera.intrinsics.fy = focal;
+        camera.intrinsics.cx = 0.5 * static_cast<double>(options.width);
+        camera.intrinsics.cy = 0.5 * static_cast<double>(options.height);
+        camera.worldToCamera.rotation =
+            Mat3{{right.x, right.y, right.z, down.x, down.y, down.z, forward.x, forward.y,
+                  forward.z}};
+        camera.worldToCamera.translation = -(camera.worldToCamera.rotation * eye);
+        cameras.push_back(camera);
+    }
+    return cameras;
+}
+
+LinearImage syntheticViewImage(const Mesh& mesh, const Camera& camera,
+                               std::array<std::uint8_t, 2> axes,
+                               const SyntheticRigOptions& options)
+{
+    LinearImage image;
+    image.width = camera.width;
+    image.height = camera.height;
+    image.rgba.assign(image.pixelCount() * 4, 0.0f);
+    if (image.pixelCount() == 0) {
+        return image;
+    }
+    const RenderedView depth = renderUntextured(mesh, camera);
+    for (std::uint32_t y = 0; y < camera.height; ++y) {
+        for (std::uint32_t x = 0; x < camera.width; ++x) {
+            const std::size_t index = static_cast<std::size_t>(y) * camera.width + x;
+            if (depth.coverage[index] == 0) {
+                continue; // alpha stays 0: nothing was observed here
+            }
+            const UnprojectedPoint point =
+                unproject(camera, static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5,
+                          depth.depth[index]);
+            if (!point.valid) {
+                continue;
+            }
+            const auto value = static_cast<float>(syntheticAlbedo(point.world, axes, options));
+            float* pixel = image.rgba.data() + index * 4;
+            pixel[0] = value;
+            pixel[1] = value;
+            pixel[2] = value;
+            pixel[3] = 1.0f;
+        }
+    }
+    return image;
 }
 
 } // namespace arcmesh
