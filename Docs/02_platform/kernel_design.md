@@ -88,6 +88,21 @@ Known limits:
 - Bounded is not free. One 2048x1536 96-plane sweep still produces an occasional 226 ms blit stall (one probe frame in 144k), the price of a pass that keeps the device busy; the desktop stays usable because no single dispatch exceeds about 22 ms.
 - `-O2` on the GPU layer means the host side of `arcmesh_gpu` is optimised in Debug too: a breakpoint there sees optimised host code.
 
+### Device priority: the desktop first
+
+Short dispatches bound how long any other GPU client can be made to wait, but they do not decide who the driver schedules first. `DeviceContext` used to create its queue with `in_order` and `enable_profiling` only, which is normal priority, the same priority as the compositor's own submissions; the two then compete on equal terms for the whole duration of a pass.
+
+The queue now also requests `sycl::ext::oneapi::property::queue::priority_low`, which the Level Zero backend maps to a low-priority command queue: desktop submissions are scheduled ahead of ours instead of interleaved with them. The cost is only visible when nothing else wants the device (single-process tests):
+
+| Measurement (`windows-relwithdebinfo`) | Normal priority | Low priority |
+|---|---|---|
+| GPU-labelled tests, 9 tests | 58.3 s | 73.0 s |
+| full suite, 25 tests | 118 s | 135 s |
+
+Responsiveness on the same build, measured with the usual probes during `arcmesh_gpu_patchmatch_tests` (the heaviest single test, including the 2048x1536 high-resolution case): compositor frames p50 6.99 ms / p99 12.1 ms / **worst gap 18.1 ms**, and the 1080p blit probe p95 4.97 ms with one 424 ms outlier. The previously recorded residual stall in this section was 226 ms, so the low-priority queue removed the remaining composition hiccup while the pass still runs at full device throughput when the device is otherwise idle.
+
+What is *not* proven yet, and is now written down so it is not rediscovered: this machine also has two virtual display adapters (Parsec, SudoMaker) and both Parsec and Sunshine capture hosts installed, one of which may hold the desktop duplication path. A capture client that is late releasing frames can stall the shell even when compositor gaps look healthy, which matches the reported symptom (taskbar redrawing, cursor updating once every second or two) better than utilisation or priority do. Ruled out by measurement already: CPU load, RAM, VRAM, and driver resets — the System log holds no display-driver timeout or recovery event (`Display`, id 4101) for any of the affected runs, while the Application log does hold an `explorer.exe` `AppHangB1` at 2026-11-29 19:27:42. The next bisection step is to repeat a heavy run with the streaming hosts paused.
+
 ## Memory traffic estimates
 
 For each candidate compute intensity = operations / bytes moved. A warp with four FP16 RGB reads plus coordinates and a score is often memory-bound; improve tile reuse and fusion. A dense MLP batched across many points is more likely compute-bound with XMX. Measure with real memory counters where available, not theoretical marketing TOPS. Record compiled kernel resource usage, register spills, occupancy, launch count, p50/p95 device time and end-to-end throughput.

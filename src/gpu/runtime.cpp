@@ -135,11 +135,15 @@ struct GpuState {
     GpuState(const sycl::device& device, MemoryLimits limits, std::stop_token stop)
         : limits(limits), stop(std::move(stop)), adapter(findAdapter(device)),
           maxAllocationBytes(device.get_info<sycl::info::device::max_mem_alloc_size>()),
+          // The A770 also drives the display. A low-priority command queue lets
+          // the driver schedule the desktop's own submissions ahead of ours
+          // instead of interleaving them at equal priority.
           queue(device, [errors = failure](sycl::exception_list pending) {
               for (const auto& error : pending) {
                   errors->record(error);
               }
-          }, {sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{}})
+          }, {sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{},
+              sycl::ext::oneapi::property::queue::priority_low{}})
     {}
 
     MemoryStats stats() const

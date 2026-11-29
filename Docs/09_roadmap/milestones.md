@@ -35,3 +35,19 @@ A stage passes if it runs on target Windows machine, numerical tests pass, resou
 ## Resource reality
 
 The card is capable of substantial per-scene optimization and compact neural training. Neither published training schedules nor GPU speedups transfer directly. Measure throughput before promising dataset size/model width or training duration. A larger model trained poorly is inferior to a small model with good geometric constraints and long test-time refinement. A770 specificity permits hard optimization for hardware, but cannot create new information about invisible surfaces or guarantee broad foundation-model generalization.
+
+## G3 surface review
+
+The gate asks for sparse TSDF, extraction and texture/export with valid GLB/PLY, mesh metrics on real and analytic scenes, confidence and restart. T020–T023 supply each of those with measured evidence, and the gate passes with the limits below stated rather than hidden.
+
+| Requirement | Evidence |
+|---|---|
+| Sparse TSDF | T020: 25,961 blocks and 13.29 M voxels for the south building, 117,707 integrated cells, separate free-space votes, capped weights, CPU/SYCL parity within 9 voxels of 13.29 M ([evidence](../../benchmarks/fusion/t020-south-building.json)) |
+| Extraction | T021: streamed Marching Cubes with canonical int64 edge keys, asymptotic-decider faces and brick-bit-identical vertices; analytic sphere watertight, χ = 2, volume error 0.076%, seam-identical across block sizes 48/8/7 ([evidence](../../benchmarks/mesh/t021-analytic.json)) |
+| Texture and export | T022: 82 test scenarios, triangle coverage 1.000 and sharpness 0.998 on the analytic sphere, 171 charts on the real mesh where the first implementation needed 6,643, leakage 0, held-out view 128 at 23.82 dB PSNR and 0.811 SSIM, GLB with zero black triangles on the sphere and 10.9% honestly reported on the real shell ([evidence](../../benchmarks/texture)) |
+| Valid GLB/PLY | A strict local GLB validator (container, accessors, indices, winding, PNG, UV range) plus a Blender 5.2 import that measures welded geometry, normals, UV range and texel density uniformity; both files import with no failed check |
+| Mesh metrics on real and analytic scenes | Analytic: volume, χ, watertightness, normal agreement. Real: 16,807 vertices, 17,318 triangles, 2,425 components, 2 non-manifold edges, χ = 2,831, open shell with 10,638 boundary edges |
+| Confidence | Per-vertex confidence from the fused weight, per-texel sample counts and per-view accept/reject counts in the report; leakage is measured against the baker's own visibility rule |
+| Restart | T023: 12-stage graph, atomic manifest after every stage, resume in 3 s against a 78 s cold run, 13 of 13 artifacts byte-identical across two binaries and both resumes, plus a frozen geometry baseline with a stated comparability rule |
+
+What G3 does **not** establish, and what the next gate inherits: the reconstruction geometry is a single-pass 32-plane sweep per view at 2 cm voxels with no PatchMatch refinement, so the mesh is an open facade shell and 27% of its triangles sample texels no view observed; GPU baking, graph-cut view labelling and multiband blending are deferred; resume has not been exercised across a mid-stage kill; and the learning half of the pipeline (T030 onward) is where the quality work now moves.
