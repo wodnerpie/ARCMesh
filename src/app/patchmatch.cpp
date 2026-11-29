@@ -626,8 +626,6 @@ int runPatchMatch(int count, wchar_t* const args[])
             gpuOptions.geometryCheck = pmOptions.geometryCheck;
             gpuOptions.consistencyEpsilon = pmOptions.consistencyEpsilon;
             gpuOptions.minConsistentViews = pmOptions.minConsistentViews;
-            gpuOptions.tileWidth = 16;
-            gpuOptions.tileHeight = 16;
             std::vector<arcmesh::GpuPatchMatchSource> gpuSources;
             for (std::size_t s = 0; s < sources.size(); ++s) {
                 gpuSources.push_back({sources[s].camera,

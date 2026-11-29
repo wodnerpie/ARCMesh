@@ -23,6 +23,7 @@ using arcmesh::FusionResult;
 using arcmesh::FusionView;
 using arcmesh::FusionVoxel;
 using arcmesh::GpuFusionOptions;
+using arcmesh::LaunchPacing;
 using arcmesh::GpuFusionResult;
 using arcmesh::VoxelClass;
 using namespace arcmesh::testkit;
@@ -256,11 +257,11 @@ void testDeterminismAndTiles(DeviceContext& context)
                 a.coords == b.coords,
             "GPU fusion must be bit-deterministic.");
     auto wide = options;
-    wide.tileSize = 1u << 20;
+    wide.pacing = LaunchPacing{std::chrono::milliseconds(1000), 1, 1};
     const GpuFusionResult c = arcmesh::fuseViewsGpu(context, views, wide);
     require(a.tsdf == c.tsdf && a.weight == c.weight && a.freeCount == c.freeCount,
-            "Tile size must not change results (bit-identical).");
-    std::cout << "  deterministic + tile bit-exact over " << a.stats.totalVoxels << " voxels\n";
+            "Launch split must not change results (bit-identical).");
+    std::cout << "  deterministic + launch-split bit-exact over " << a.stats.totalVoxels << " voxels\n";
 }
 
 // Higher-resolution memory bound: 640x480 views, voxelSize 0.01.
@@ -312,10 +313,10 @@ void testInvalidInputs(DeviceContext& context)
     expectThrow<std::invalid_argument>(
         [&] {
             auto bad = options;
-            bad.tileSize = 0;
+            bad.pacing.maximumSlices = 0;
             (void)arcmesh::fuseViewsGpu(context, views, bad);
         },
-        "Zero tileSize must throw.");
+        "Zero slice budget must throw.");
 
     const auto before = context.memoryStats().ownedBytes;
     (void)arcmesh::fuseViewsGpu(context, views, options);

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -24,11 +25,14 @@ using arcmesh::GpuSweepOptions;
 using arcmesh::GpuSweepPixel;
 using arcmesh::GpuSweepResult;
 using arcmesh::GpuSweepSource;
+using arcmesh::LaunchPacing;
 using arcmesh::SweepOptions;
 using arcmesh::SweepPixel;
 using arcmesh::SweepResult;
 using arcmesh::SweepSourceView;
 using arcmesh::Vec3;
+
+
 using namespace arcmesh::testkit;
 
 void require(bool condition, std::string_view message)
@@ -36,6 +40,15 @@ void require(bool condition, std::string_view message)
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
+}
+
+[[nodiscard]] double longestDispatchBoundMs()
+{
+#ifdef NDEBUG
+    return 400.0;
+#else
+    return 2000.0;
+#endif
 }
 
 void requireNear(double actual, double expected, double tolerance, std::string_view message)
@@ -281,9 +294,10 @@ void testParityOcclusionMap(DeviceContext& context)
     std::cout << "  occlusion map: " << occludedInvalid << " band pixels invalid on GPU\n";
 }
 
-// Tile boundaries: every pixel is computed independently of the work-group
-// tile, so all tile shapes must give bit-identical results.
-void testTileBoundaries(DeviceContext& context)
+// Slice policies: every pixel is computed independently, so any launch split
+// must give bit-identical results. This is what also keeps the display usable:
+// row slices instead of one pass over the whole image.
+void testSlicePolicies(DeviceContext& context)
 {
     const Camera cam0 = testCamera(0, 0.0);
     const Camera cam1 = testCamera(1, 0.4);
@@ -298,11 +312,14 @@ void testTileBoundaries(DeviceContext& context)
 
     GpuSweepResult reference;
     bool first = true;
-    for (const auto& tile : std::vector<std::pair<std::uint32_t, std::uint32_t>>{
-             {16, 16}, {37, 53}, {160, 120}, {1, 1}, {5, 240}}) {
+    const std::vector<std::pair<std::string, LaunchPacing>> policies{
+        {"default slices", LaunchPacing{}},
+        {"fine slices", LaunchPacing{std::chrono::microseconds(1000), 4096, 4096}},
+        {"coarse slices", LaunchPacing{std::chrono::milliseconds(40), 1, 4096}},
+        {"single launch", LaunchPacing{std::chrono::milliseconds(1000), 1, 1}}};
+    for (const auto& [label, pacing] : policies) {
         auto runOptions = options;
-        runOptions.tileWidth = tile.first;
-        runOptions.tileHeight = tile.second;
+        runOptions.pacing = pacing;
         auto result = arcmesh::sweepPlanesGpu(context, cam0, {image0.data(), kWidth, kHeight},
                                               sources, runOptions);
         if (first) {
@@ -310,19 +327,18 @@ void testTileBoundaries(DeviceContext& context)
             first = false;
             continue;
         }
-        require(result.pixels.size() == reference.pixels.size(), "Tile result size.");
+        require(result.pixels.size() == reference.pixels.size(), "Slice result size.");
         for (std::size_t index = 0; index < result.pixels.size(); ++index) {
             const auto& a = result.pixels[index];
             const auto& b = reference.pixels[index];
             require(a.valid == b.valid && a.reason == b.reason && a.support == b.support &&
                         a.planeIndex == b.planeIndex && a.depth == b.depth && a.cost == b.cost &&
                         a.secondCost == b.secondCost && a.inverseDepth == b.inverseDepth,
-                    "Tile shape " + std::to_string(tile.first) + "x" +
-                        std::to_string(tile.second) + " changed pixel " + std::to_string(index) +
-                        ": results must be bit-identical across tile boundaries.");
+                    label + " changed pixel " + std::to_string(index) +
+                        ": results must be bit-identical across launch splits.");
         }
     }
-    std::cout << "  tile boundaries: 5 tile shapes bit-identical over "
+    std::cout << "  slice policies: 4 launch splits bit-identical over "
               << reference.pixels.size() << " pixels\n";
 }
 
@@ -367,13 +383,24 @@ void testHighResMemory(DeviceContext& context)
     const auto image2 = renderSurfaces(cam2, surfaces, 40.0);
 
     auto options = gpuOptions(defaultOptions(1.5, 2.5, 96));
-    options.tileWidth = 16;
-    options.tileHeight = 16;
+    // No single dispatch may monopolise the device: the desktop shares this GPU.
+    context.resetPacingStats();
     const GpuSweepResult gpu =
         arcmesh::sweepPlanesGpu(context, cam0, {image0.data(), width, height},
                                 {{cam1, {image1.data(), width, height}, nullptr},
                                  {cam2, {image2.data(), width, height}, nullptr}},
                                 options);
+    const auto pacing = context.pacingStats();
+    const double longestMs =
+        std::chrono::duration<double, std::milli>(pacing.longestLaunch).count();
+    // Debug builds run the 96-plane kernel unoptimised, so one row costs ~160 ms
+    // there; the point of the bound is that no single dispatch runs for seconds.
+    require(longestMs < longestDispatchBoundMs(),
+            "Longest high-res dispatch must stay short, saw " + std::to_string(longestMs) + " ms");
+    std::cout << "  longest dispatch " << longestMs << " ms over " << pacing.launches
+              << " launches, floor "
+              << std::chrono::duration<double, std::milli>(pacing.launchFloor).count()
+              << " ms" << std::endl;
     const double naiveVolumeBytes = static_cast<double>(width) * height * options.planeCount *
                                     sizeof(float) * 2.0; // cost per plane per source
     require(gpu.stats.validCount > 0, "High-res sweep must produce valid pixels.");
@@ -434,11 +461,11 @@ void testInvalidInputs(DeviceContext& context)
     expectThrow<std::invalid_argument>(
         [&] {
             auto bad = options;
-            bad.tileWidth = 0;
+            bad.pacing.maximumSlices = 0;
             (void)arcmesh::sweepPlanesGpu(context, cam0, {image0.data(), kWidth, kHeight}, sources,
                                          bad);
         },
-        "Zero tile must throw.");
+        "Zero slice budget must throw.");
     expectThrow<std::invalid_argument>(
         [&] {
             auto bad = options;
@@ -469,7 +496,7 @@ int main()
         run("two-view plane CPU/GPU parity", [&] { testParityTwoViewPlane(context); });
         run("three-view distorted CPU/GPU parity", [&] { testParityThreeViewsDistorted(context); });
         run("occlusion map CPU/GPU parity", [&] { testParityOcclusionMap(context); });
-        run("tile boundaries bit-exact", [&] { testTileBoundaries(context); });
+        run("launch split bit-exact", [&] { testSlicePolicies(context); });
         run("mid-size 640x480 parity", [&] { testParityMidSize(context); });
         run("high-res 2048x1536 memory", [&] { testHighResMemory(context); });
         run("invalid inputs", [&] { testInvalidInputs(context); });

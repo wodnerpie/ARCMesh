@@ -216,8 +216,8 @@ void validateGpuFusionInputs(const std::vector<FusionView>& views, const GpuFusi
     // Reuses the CPU validator for the shared fields (throws invalid_argument).
     std::size_t unused = 0;
     (void)allocateSurfaceBlocks(views, cpuOptions, unused);
-    if (options.tileSize == 0) {
-        throw std::invalid_argument("tileSize must be positive.");
+    if (options.pacing.maximumSlices == 0 || options.pacing.target.count() <= 0) {
+        throw std::invalid_argument("Fusion pacing needs a positive target and slice budget.");
     }
 }
 
@@ -307,9 +307,6 @@ GpuFusionResult fuseViewsGpu(DeviceContext& context, const std::vector<FusionVie
     params.minIncidence = static_cast<float>(options.minIncidence);
     params.viewCount = static_cast<std::uint32_t>(views.size());
 
-    const std::uint32_t tile = options.tileSize;
-    const std::uint32_t groups = static_cast<std::uint32_t>((voxelCount + tile - 1) / tile);
-
     auto deviceCoords = context.allocate<std::int32_t>(voxelCount * 3);
     auto deviceDepth = context.allocate<DepthF>(packedDepth.size());
     auto deviceConf = context.allocate<float>(packedConfidence.size());
@@ -333,90 +330,98 @@ GpuFusionResult fuseViewsGpu(DeviceContext& context, const std::vector<FusionVie
     }, deviceMetas));
 
     // One work item per voxel; the view loop and all accumulation happen in
-    // registers, and each voxel writes its own state exactly once.
-    context.wait(context.submit(
-        [=](sycl::handler& command, const std::int32_t* coords, const DepthF* depthMaps,
-            const float* confidences, const ViewMetaF* metas, float* tsdf, float* weight,
-            std::uint32_t* freeCount, std::uint32_t* samples) {
-            command.parallel_for(sycl::range<1>{groups * tile}, [=](sycl::id<1> id) {
-                const std::size_t index = static_cast<std::size_t>(id[0]);
-                if (index >= voxelCount) {
-                    return;
-                }
-                const float vx = static_cast<float>(coords[index * 3 + 0]);
-                const float vy = static_cast<float>(coords[index * 3 + 1]);
-                const float vz = static_cast<float>(coords[index * 3 + 2]);
-                const F3 center{(vx + 0.5f) * params.voxelSize, (vy + 0.5f) * params.voxelSize,
-                                (vz + 0.5f) * params.voxelSize};
-                float localT = 0.0f;
-                float localW = 0.0f;
-                std::uint32_t localFree = 0;
-                std::uint32_t sampleCount = 0;
-                for (std::uint32_t s = 0; s < params.viewCount; ++s) {
-                    const ViewMetaF& meta = metas[s];
-                    float u = 0.0f;
-                    float v = 0.0f;
-                    float cameraZ = 0.0f;
-                    if (!projectDevice(meta.camera, center.x, center.y, center.z, u, v, cameraZ)) {
-                        continue;
+    // registers, and each voxel writes its own state exactly once. Voxels are
+    // independent, so the pass is launched in slices short enough for WDDM to
+    // service the display and other clients between them.
+    LaunchPacer pacer(voxelCount, options.pacing);
+    while (const auto slice = pacer.next()) {
+        const auto sliceFirst = static_cast<std::uint32_t>(slice->first);
+        const auto sliceCount = static_cast<std::uint32_t>(slice->count);
+        pacer.complete(context, context.submit(
+            [=](sycl::handler& command, const std::int32_t* coords, const DepthF* depthMaps,
+                const float* confidences, const ViewMetaF* metas, float* tsdf, float* weight,
+                std::uint32_t* freeCount, std::uint32_t* samples) {
+                command.parallel_for(sycl::range<1>{sliceCount}, [=](sycl::id<1> id) {
+                    const std::size_t index = static_cast<std::size_t>(id[0]) + sliceFirst;
+                    if (index >= voxelCount) {
+                        return;
                     }
-                    const std::uint32_t sw = meta.camera.width;
-                    const std::uint32_t sh = meta.camera.height;
-                    if (u < 0.0f || v < 0.0f || u > static_cast<float>(sw - 1) ||
-                        v > static_cast<float>(sh - 1)) {
-                        continue;
+                    const float vx = static_cast<float>(coords[index * 3 + 0]);
+                    const float vy = static_cast<float>(coords[index * 3 + 1]);
+                    const float vz = static_cast<float>(coords[index * 3 + 2]);
+                    const F3 center{(vx + 0.5f) * params.voxelSize, (vy + 0.5f) * params.voxelSize,
+                                    (vz + 0.5f) * params.voxelSize};
+                    float localT = 0.0f;
+                    float localW = 0.0f;
+                    std::uint32_t localFree = 0;
+                    std::uint32_t sampleCount = 0;
+                    for (std::uint32_t s = 0; s < params.viewCount; ++s) {
+                        const ViewMetaF& meta = metas[s];
+                        float u = 0.0f;
+                        float v = 0.0f;
+                        float cameraZ = 0.0f;
+                        if (!projectDevice(meta.camera, center.x, center.y, center.z, u, v, cameraZ)) {
+                            continue;
+                        }
+                        const std::uint32_t sw = meta.camera.width;
+                        const std::uint32_t sh = meta.camera.height;
+                        if (u < 0.0f || v < 0.0f || u > static_cast<float>(sw - 1) ||
+                            v > static_cast<float>(sh - 1)) {
+                            continue;
+                        }
+                        const DepthF* depthMap = depthMaps + meta.depthOffset;
+                        bool known = false;
+                        const float mapDepth = depthBilinear(depthMap, sw, sh, u, v, known);
+                        if (!known) {
+                            continue;
+                        }
+                        const float sdist = mapDepth - cameraZ;
+                        if (sdist > params.mu) {
+                            ++localFree;
+                            continue;
+                        }
+                        if (sdist < -params.mu) {
+                            continue;
+                        }
+                        const float t = sycl::clamp(sdist / params.mu, -1.0f, 1.0f);
+                        const F3 normal = depthNormalDevice(meta.camera, depthMap, sw, sh, u, v);
+                        const auto& r = meta.camera.rotation;
+                        const F3 camCenter{
+                            -r[0] * meta.camera.translation[0] - r[3] * meta.camera.translation[1] -
+                                r[6] * meta.camera.translation[2],
+                            -r[1] * meta.camera.translation[0] - r[4] * meta.camera.translation[1] -
+                                r[7] * meta.camera.translation[2],
+                            -r[2] * meta.camera.translation[0] - r[5] * meta.camera.translation[1] -
+                                r[8] * meta.camera.translation[2]};
+                        const F3 rayDir = normalizedF(center - camCenter);
+                        const float incidence = dotF(normal * -1.0f, rayDir);
+                        if (incidence < params.minIncidence) {
+                            continue;
+                        }
+                        float confidence = 1.0f;
+                        if (meta.confidenceOffset != 0xFFFFFFFFu) {
+                            confidence = confidenceBilinear(confidences + meta.confidenceOffset, sw, sh,
+                                                            u, v);
+                        }
+                        const float w = confidence * incidence;
+                        if (w <= 0.0f) {
+                            continue;
+                        }
+                        const float newWeight = sycl::min(localW + w, params.maxWeight);
+                        localT = (localW * localT + w * t) / newWeight;
+                        localW = newWeight;
+                        ++sampleCount;
                     }
-                    const DepthF* depthMap = depthMaps + meta.depthOffset;
-                    bool known = false;
-                    const float mapDepth = depthBilinear(depthMap, sw, sh, u, v, known);
-                    if (!known) {
-                        continue;
-                    }
-                    const float sdist = mapDepth - cameraZ;
-                    if (sdist > params.mu) {
-                        ++localFree;
-                        continue;
-                    }
-                    if (sdist < -params.mu) {
-                        continue;
-                    }
-                    const float t = sycl::clamp(sdist / params.mu, -1.0f, 1.0f);
-                    const F3 normal = depthNormalDevice(meta.camera, depthMap, sw, sh, u, v);
-                    const auto& r = meta.camera.rotation;
-                    const F3 camCenter{
-                        -r[0] * meta.camera.translation[0] - r[3] * meta.camera.translation[1] -
-                            r[6] * meta.camera.translation[2],
-                        -r[1] * meta.camera.translation[0] - r[4] * meta.camera.translation[1] -
-                            r[7] * meta.camera.translation[2],
-                        -r[2] * meta.camera.translation[0] - r[5] * meta.camera.translation[1] -
-                            r[8] * meta.camera.translation[2]};
-                    const F3 rayDir = normalizedF(center - camCenter);
-                    const float incidence = dotF(normal * -1.0f, rayDir);
-                    if (incidence < params.minIncidence) {
-                        continue;
-                    }
-                    float confidence = 1.0f;
-                    if (meta.confidenceOffset != 0xFFFFFFFFu) {
-                        confidence = confidenceBilinear(confidences + meta.confidenceOffset, sw, sh,
-                                                        u, v);
-                    }
-                    const float w = confidence * incidence;
-                    if (w <= 0.0f) {
-                        continue;
-                    }
-                    const float newWeight = sycl::min(localW + w, params.maxWeight);
-                    localT = (localW * localT + w * t) / newWeight;
-                    localW = newWeight;
-                    ++sampleCount;
-                }
-                tsdf[index] = localT;
-                weight[index] = localW;
-                freeCount[index] = localFree;
-                samples[index] = sampleCount;
-            });
-        },
-        deviceCoords, deviceDepth, deviceConf, deviceMetas, deviceTsdf, deviceWeight, deviceFree,
-        deviceSamples));
+                    tsdf[index] = localT;
+                    weight[index] = localW;
+                    freeCount[index] = localFree;
+                    samples[index] = sampleCount;
+                });
+            },
+            deviceCoords, deviceDepth, deviceConf, deviceMetas, deviceTsdf, deviceWeight, deviceFree,
+            deviceSamples));
+    }
+    pacer.drain(context);
 
     result.stats.peakOwnedBytes = context.memoryStats().ownedBytes;
 

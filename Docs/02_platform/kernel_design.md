@@ -37,7 +37,56 @@ Regular SYCL for divergent geometry and scans; ESIMD for predictable vector/gath
 
 ## Queue and launch model
 
-Use out-of-order queues with explicit events, copy/compute overlap where profiling proves it, small bounded dispatches; `wait_and_throw` at checkpoint/stage boundaries. Keep kernel lambdas simple/trivially copyable, no host pointers unless USM. Use pinned staging and double buffering; avoid a wait after each launch. Test experimental SYCL command graphs only for fixed stable loops; if memory addresses/shapes change, rebuild or fall back. Do not require extension support for correctness.
+Use out-of-order queues with explicit events, copy/compute overlap where profiling proves it, small bounded dispatches; `wait_and_throw` at checkpoint/stage boundaries. Keep kernel lambdas simple/trivially copyable, no host pointers unless USM. Use pinned staging and double buffering. Test experimental SYCL command graphs only for fixed stable loops; if memory addresses/shapes change, rebuild or fall back. Do not require extension support for correctness.
+
+### Bounded dispatch length (display sharing)
+
+The A770 in this machine also drives the desktop, so **the length of a single dispatch is a system-level property, not just a performance detail**. WDDM schedules between commands, never inside one: a kernel that runs for seconds blocks every other GPU client for its whole duration.
+
+Measured on the target with a probe that does what the shell does (a 1080p blit round trip) while a GPU test ran:
+
+| Workload | blit p50 | blit worst | worst compositor gap |
+|---|---|---|---|
+| idle | 0.15 ms | 0.2 ms | 7 ms |
+| Debug PatchMatch, unoptimised kernels, one dispatch per pass | 274 ms | 2.1 s | up to 1.5 s |
+| Debug PatchMatch, after the three fixes below | 0.15 ms | 5.7 ms | 68 ms |
+
+Three separate faults produced that middle row. Each was measured, not assumed:
+
+1. **Monolithic dispatches.** Every pass was one kernel over the whole image, so a slow build produced single kernels of 1-26 s. Games and inference runtimes never behave like this because they submit millisecond-scale packets, and pure utilisation does not reproduce it either: a controlled load of 1000 ms kernels at 100% GPU left the desktop untouched, which is why the queued state below mattered as much as the kernel length.
+2. **The pacer never retired the slice it handed out.** `LaunchPacer` advanced its cursor only when it drained a batch, so once the pacer was calibrated the loop re-submitted the same rows forever: passes never finished (`arcmesh_gpu_sweep_tests` in Release went from 14 s to over 280 s of continuous submission) and the GPU was monopolised indefinitely instead of for a bounded time. The API now retires a range when it is handed out, which makes the pass terminate by construction:
+
+   ```cpp
+   LaunchPacer pacer(height, options.pacing);
+   while (const auto slice = pacer.next()) {
+       pacer.complete(context, context.submit(command, slice->first, slice->count));
+   }
+   pacer.drain(context);
+   ```
+
+   `arcmesh_pacing` now drives that exact loop (every item covered exactly once, terminating with 1, 2, 4 and 8 launches in flight), which is the check that was missing when the bug shipped.
+3. **Debug builds compiled the device code unoptimised.** One 768x576 64-plane sweep took 3.1 s in `windows-debug` against 94 ms in Release. A 33x slower kernel makes the launch floor 35 ms, so a pass needed 1531 launches of 35-113 ms instead of 765 of about 20 ms. `arcmesh_gpu` is now compiled with `-O2` in every preset, which wins over the preset's `/Od` and leaves the rest of the project debuggable.
+
+Result of the fixes on the same machine (`windows-debug`, same tests):
+
+| Measurement | Before | After |
+|---|---|---|
+| `arcmesh_gpu_sweep_tests` total | 162.5 s | 14.8 s |
+| longest dispatch in the 2048x1536 96-plane sweep | 113.5 ms | 22.3 ms |
+| launches for that sweep | 1531 | 765 |
+| device launch floor | 35.3 ms | 11.2 ms |
+| `arcmesh_gpu_patchmatch_tests` high-res case | 416 s | 9.6 s |
+| desktop blit worst case during Debug PatchMatch | 2.1 s | 5.7 ms |
+
+`LaunchPacing` (`src/gpu/runtime.h`) now carries `target` (20 ms of work), `minimumSlice` (1), `maximumSlices` (8192), `maxInflight` (4) and `yieldPerBatch` (0, unused: measurement showed the display is served as soon as dispatches are short, so a pass does not need to idle). `GpuSweepOptions`, `GpuPatchMatchOptions` and `GpuFusionOptions` each expose one. Slices are submitted up to `maxInflight` at a time and the batch is drained, so the driver round trip is amortised; the next slice size comes from profiling timestamps, which report device time rather than host round trip.
+
+Slices only partition a pass. Sweeps, PatchMatch passes and TSDF integration are per-pixel/per-voxel independent, so results are bit-identical for any policy: `arcmesh_gpu_sweep`, `arcmesh_gpu_patchmatch` and `arcmesh_gpu_fusion` sweep several policies and require bit-equality, and their high-resolution cases assert that the longest dispatch stays under 400 ms (Release: 10.9 ms sweep, 13.3 ms PatchMatch; Debug: 22.3 ms).
+
+Known limits:
+
+- A drained launch still costs this driver about 5 ms of fixed device time whatever its size (0.005-0.01 ms while the queue stays busy), so the effective target never drops below twice that floor; asking for 1-4 ms slices was measured at 3200-4000 launches and a 4-16x slower pass.
+- Bounded is not free. One 2048x1536 96-plane sweep still produces an occasional 226 ms blit stall (one probe frame in 144k), the price of a pass that keeps the device busy; the desktop stays usable because no single dispatch exceeds about 22 ms.
+- `-O2` on the GPU layer means the host side of `arcmesh_gpu` is optimised in Debug too: a breakpoint there sees optimised host code.
 
 ## Memory traffic estimates
 

@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
+#include <cmath>
+#include <thread>
 #include <exception>
 #include <mutex>
 #include <sstream>
@@ -172,6 +175,8 @@ struct GpuState {
     Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
     std::uint64_t maxAllocationBytes;
     std::mutex mutex; // Serializes submission and allocation accounting.
+    mutable std::mutex pacingMutex;
+    LaunchPacingStats pacing;
     std::uint64_t ownedBytes = 0;
     std::uint64_t peakOwnedBytes = 0;
     bool submissionUncertain = false;
@@ -307,6 +312,147 @@ void DeviceContext::wait(sycl::event event) const
 void DeviceContext::checkpoint() const
 {
     state_->checkpoint();
+}
+
+void DeviceContext::recordLaunch(std::chrono::nanoseconds duration) const
+{
+    const std::lock_guard lock(state_->pacingMutex);
+    ++state_->pacing.launches;
+    state_->pacing.deviceTime += duration;
+    state_->pacing.longestLaunch = std::max(state_->pacing.longestLaunch, duration);
+    if (state_->pacing.launchFloor.count() == 0 || duration < state_->pacing.launchFloor) {
+        state_->pacing.launchFloor = duration;
+    }
+}
+
+LaunchPacingStats DeviceContext::pacingStats() const
+{
+    const std::lock_guard lock(state_->pacingMutex);
+    return state_->pacing;
+}
+
+void DeviceContext::resetPacingStats() const
+{
+    const std::lock_guard lock(state_->pacingMutex);
+    state_->pacing = LaunchPacingStats{};
+}
+
+LaunchPacer::LaunchPacer(std::size_t totalItems, LaunchPacing pacing)
+    : total_(totalItems), batch_(std::max<std::size_t>(1, pacing.maxInflight)),
+      yield_(pacing.yieldPerBatch), target_(pacing.target)
+{
+    const std::size_t wantedSlices = std::max<std::size_t>(1, pacing.maximumSlices);
+    const std::size_t sliceFloor = std::max<std::size_t>(1, pacing.minimumSlice);
+    floorSlice_ = std::min(total_, std::max(sliceFloor, total_ / wantedSlices));
+    floorSlice_ = std::max<std::size_t>(floorSlice_, 1);
+    // Start at the floor so the first launch cannot stall the display, then grow
+    // towards the target from the measured duration.
+    slice_ = total_ == 0 ? 0 : floorSlice_;
+    pending_.reserve(batch_);
+}
+
+std::optional<LaunchSlice> LaunchPacer::next() noexcept
+{
+    if (cursor_ >= total_) {
+        return std::nullopt;
+    }
+    // Retire the range here: the caller can only ever submit each item once, so
+    // the pass terminates no matter how the batch is drained.
+    const std::size_t count = std::min(total_ - cursor_, std::max<std::size_t>(slice_, 1));
+    const LaunchSlice slice{cursor_, count};
+    cursor_ += count;
+    lastItems_ = count;
+    ++slices_;
+    return slice;
+}
+
+std::chrono::nanoseconds LaunchPacer::measure(const sycl::event& event) const
+{
+    try {
+        const auto start = event.get_profiling_info<sycl::info::event_profiling::command_start>();
+        const auto finish = event.get_profiling_info<sycl::info::event_profiling::command_end>();
+        if (finish > start) {
+            return std::chrono::nanoseconds(finish - start);
+        }
+    } catch (const sycl::exception&) {
+        // Profiling is unavailable for this launch; keep the current slice size.
+    }
+    return std::chrono::nanoseconds{0};
+}
+
+void LaunchPacer::complete(const DeviceContext& context, sycl::event event)
+{
+    pending_.push_back(PendingSlice{std::move(event), lastItems_});
+    if (pending_.size() < batch_) {
+        return;
+    }
+    if (calibrated_) {
+        // Steady state: release the oldest slice, which has had `batch_` slices of
+        // work submitted behind it and has long finished, so this does not stall.
+        const PendingSlice oldest = std::move(pending_.front());
+        pending_.erase(pending_.begin());
+        const auto measured = measure(oldest.event);
+        context.wait(oldest.event);
+        context.recordLaunch(measured);
+        if (measured.count() > 0) {
+            advance(measured, oldest.items);
+        }
+        if (yield_.count() > 0) {
+            std::this_thread::sleep_for(yield_);
+        }
+        return;
+    }
+    drain(context);
+}
+
+void LaunchPacer::drain(const DeviceContext& context)
+{
+    if (pending_.empty()) {
+        return;
+    }
+    context.wait(pending_.back().event);
+    std::chrono::nanoseconds total{0};
+    std::size_t items = 0;
+    std::size_t measured = 0;
+    for (const auto& slice : pending_) {
+        const auto duration = measure(slice.event);
+        if (duration.count() > 0) {
+            total += duration;
+            items += slice.items;
+            ++measured;
+        }
+    }
+    const std::size_t count = pending_.size();
+    pending_.clear();
+    if (count > 0) {
+        const auto average = std::chrono::nanoseconds{total.count() / static_cast<std::int64_t>(count)};
+        context.recordLaunch(average);
+        if (measured == count && items > 0) {
+            advance(total, items);
+        }
+        calibrated_ = true;
+    }
+    if (yield_.count() > 0) {
+        std::this_thread::sleep_for(yield_);
+    }
+}
+
+void LaunchPacer::advance(std::chrono::nanoseconds duration, std::size_t items)
+{
+    if (items == 0) {
+        return;
+    }
+    // Sized from the measured device time of the slice itself: with a batch of
+    // launches in flight the profiling timestamps report kernel time, so there is
+    // no fixed round trip to subtract. Moving at most 4x per step keeps one noisy
+    // measurement from collapsing or exploding the slice.
+    const double measured = std::max(1.0, static_cast<double>(duration.count()));
+    const double targetNanoseconds =
+        static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(target_).count());
+    const double ratio = std::clamp(targetNanoseconds / measured, 0.25, 4.0);
+    const auto scaled = static_cast<double>(items) * ratio;
+    const auto next = static_cast<std::size_t>(std::llround(scaled));
+    slice_ = std::clamp<std::size_t>(next, floorSlice_, std::max<std::size_t>(floorSlice_, total_));
 }
 
 MemoryStats DeviceContext::memoryStats() const

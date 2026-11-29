@@ -39,11 +39,11 @@ struct GpuPatchMatchOptions {
     bool geometryCheck = true;
     double consistencyEpsilon = 0.02;
     std::uint32_t minConsistentViews = 1;
-    // Work-group tile in pixels. Tiles only partition the launches; every
-    // pixel's update depends on the ping-pong state buffers, never on tile
-    // boundaries, so results are bit-identical for any tile size.
-    std::uint32_t tileWidth = 16;
-    std::uint32_t tileHeight = 16;
+    // How each pass is split into device launches. A pass reads the ping-pong
+    // source buffer and writes the destination buffer, so row slices are
+    // bit-identical to a single launch while keeping the display responsive
+    // (see Docs/02_platform/kernel_design.md).
+    LaunchPacing pacing{};
 };
 
 // Invalid-reason codes in GpuPatchMatchPixel::reason reuse GpuSweepReason.

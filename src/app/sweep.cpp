@@ -423,8 +423,6 @@ int runSweep(int count, wchar_t* const args[])
             gpuOptions.flatVarianceEpsilon = sweepOptions.flatVarianceEpsilon;
             gpuOptions.occlusionCheck = sweepOptions.occlusionCheck;
             gpuOptions.occlusionMargin = sweepOptions.occlusionMargin;
-            gpuOptions.tileWidth = 16;
-            gpuOptions.tileHeight = 16;
             std::vector<arcmesh::GpuSweepSource> gpuSources;
             for (const auto& source : sources) {
                 gpuSources.push_back({source.camera,

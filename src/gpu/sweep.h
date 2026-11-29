@@ -35,10 +35,10 @@ struct GpuSweepOptions {
     double flatVarianceEpsilon = 1e-8;
     bool occlusionCheck = true;
     double occlusionMargin = 0.02;
-    // Work-group tile in pixels. Tiles only partition the launch; every pixel
-    // is computed independently, so results are identical for any tile size.
-    std::uint32_t tileWidth = 16;
-    std::uint32_t tileHeight = 16;
+    // How the pass is split into device launches. Pixels are independent, so
+    // any policy gives bit-identical results; short slices keep the display and
+    // other GPU clients responsive (see Docs/02_platform/kernel_design.md).
+    LaunchPacing pacing{};
 };
 
 // Invalid-reason codes stored in GpuSweepPixel::reason.

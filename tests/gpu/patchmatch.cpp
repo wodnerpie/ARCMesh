@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -25,11 +26,14 @@ using arcmesh::GpuPatchMatchPixel;
 using arcmesh::GpuPatchMatchResult;
 using arcmesh::GpuPatchMatchSource;
 using arcmesh::GpuSweepImage;
+using arcmesh::LaunchPacing;
 using arcmesh::PatchMatchOptions;
 using arcmesh::PatchMatchResult;
 using arcmesh::SweepResult;
 using arcmesh::SweepSourceView;
 using arcmesh::Vec3;
+
+
 using namespace arcmesh::testkit;
 
 void require(bool condition, std::string_view message)
@@ -37,6 +41,15 @@ void require(bool condition, std::string_view message)
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
+}
+
+[[nodiscard]] double longestDispatchBoundMs()
+{
+#ifdef NDEBUG
+    return 400.0;
+#else
+    return 2000.0;
+#endif
 }
 
 void requireNear(double actual, double expected, double tolerance, std::string_view message)
@@ -220,8 +233,8 @@ void testParityTwoViewPlane(DeviceContext& context)
               << " MiB, " << gpu.stats.seconds << " s\n";
 }
 
-// Tile shapes only partition the launches: results must be bit-identical.
-void testTileShapesBitExact(DeviceContext& context)
+// Launch splits only partition the passes: results must be bit-identical.
+void testSlicePolicies(DeviceContext& context)
 {
     const Camera cam0 = testCamera(0, 0.0);
     const Camera cam1 = testCamera(1, 0.4);
@@ -235,11 +248,14 @@ void testTileShapesBitExact(DeviceContext& context)
     const GpuPatchMatchResult reference = arcmesh::patchMatchGpu(
         context, cam0, {image0.data(), kWidth, kHeight},
         {{cam1, {image1.data(), kWidth, kHeight}, nullptr}}, options, &prior);
-    for (const auto& tile : {std::pair<std::uint32_t, std::uint32_t>{37, 53},
-                             {160, 120}, {1, 1}, {5, 240}}) {
+    const std::vector<std::pair<std::string, LaunchPacing>> policies{
+        {"default slices", LaunchPacing{}},
+        {"fine slices", LaunchPacing{std::chrono::microseconds(1000), 4096, 4096}},
+        {"coarse slices", LaunchPacing{std::chrono::milliseconds(40), 1, 4096}},
+        {"single launch", LaunchPacing{std::chrono::milliseconds(1000), 1, 1}}};
+    for (const auto& [label, pacing] : policies) {
         auto varied = options;
-        varied.tileWidth = tile.first;
-        varied.tileHeight = tile.second;
+        varied.pacing = pacing;
         const GpuPatchMatchResult other = arcmesh::patchMatchGpu(
             context, cam0, {image0.data(), kWidth, kHeight},
             {{cam1, {image1.data(), kWidth, kHeight}, nullptr}}, varied, &prior);
@@ -247,11 +263,10 @@ void testTileShapesBitExact(DeviceContext& context)
         for (std::size_t index = 0; index < reference.pixels.size(); ++index) {
             require(std::memcmp(&reference.pixels[index], &other.pixels[index],
                                 sizeof(GpuPatchMatchPixel)) == 0,
-                    "Tile shape " + std::to_string(tile.first) + "x" +
-                        std::to_string(tile.second) + " must be bit-identical.");
+                    label + " must be bit-identical.");
         }
     }
-    std::cout << "  tile shapes 37x53, 160x120, 1x1, 5x240 bit-identical\n";
+    std::cout << "  launch splits (4 policies) bit-identical\n";
 }
 
 // Input validation and no-leak.
@@ -309,11 +324,11 @@ void testInvalidInputs(DeviceContext& context)
     expectThrow<std::invalid_argument>(
         [&] {
             auto bad = options;
-            bad.tileWidth = 0;
+            bad.pacing.maximumSlices = 0;
             (void)arcmesh::patchMatchGpu(context, cam0, {image0.data(), kWidth, kHeight}, sources,
                                         bad);
         },
-        "zero tile must throw.");
+        "zero slice budget must throw.");
     expectThrow<std::invalid_argument>(
         [&] {
             auto bad = options;
@@ -531,11 +546,18 @@ void testHighResMemory(DeviceContext& context)
 
     auto options = gpuOptionsFrom(basePmOptions());
     options.iterations = 8;
-    options.tileWidth = 16;
-    options.tileHeight = 16;
+    // No single dispatch may monopolise the device: the desktop shares this GPU.
+    context.resetPacingStats();
     const GpuPatchMatchResult gpu = arcmesh::patchMatchGpu(
         context, cam0, {image0.data(), width, height},
         {{cam1, {image1.data(), width, height}, map1.data()}}, options, nullptr);
+    const auto pacing = context.pacingStats();
+    const double longestMs =
+        std::chrono::duration<double, std::milli>(pacing.longestLaunch).count();
+    require(longestMs < longestDispatchBoundMs(),
+            "Longest high-res dispatch must stay short, saw " + std::to_string(longestMs) + " ms");
+    std::cout << "  longest dispatch " << longestMs << " ms over " << pacing.launches
+              << " launches" << std::endl;
     const double peakMiB = gpu.stats.peakOwnedBytes / (1024.0 * 1024.0);
     std::cout << "  high-res 2048x1536, 8 iterations, 1 source+map: valid " << gpu.stats.validCount
               << '/' << gpu.stats.pixelCount << ", peak owned " << peakMiB << " MiB, "
@@ -565,7 +587,7 @@ int main()
         run("two-view plane pm parity + determinism", [&] { testParityTwoViewPlane(context); });
         run("slanted plane pm parity", [&] { testParitySlantedPlane(context); });
         run("occlusion + consistency pm parity", [&] { testParityOcclusionConsistency(context); });
-        run("tile shapes bit-exact", [&] { testTileShapesBitExact(context); });
+        run("launch split bit-exact", [&] { testSlicePolicies(context); });
         run("high-res memory bound", [&] { testHighResMemory(context); });
         run("invalid inputs and no leak", [&] { testInvalidInputs(context); });
         std::cout << "All GPU PatchMatch tests passed.\n";

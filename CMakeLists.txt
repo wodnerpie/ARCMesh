@@ -34,6 +34,19 @@ set(ARCMESH_SYCL_COMPILE_OPTIONS
     /clang:--system-header-prefix=CL/
 )
 target_compile_options(arcmesh_gpu PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+# Device code of the dense kernels is always built for speed. An unoptimised SYCL
+# kernel is ~33x slower (one 768x576 64-plane sweep: 3.1 s against 94 ms), and a
+# slow kernel is a long dispatch, which on this driver is what starves the display
+# and every other GPU client. -O2 also wins over the preset's /Od because it comes
+# later on the command line. Only these three translation units are built this
+# way: optimising the joint-matrix probe at -O2 crashes IGC 2026.1, and the rest
+# of the layer is cheap host code that is nicer to debug as-is.
+set_source_files_properties(
+    src/gpu/sweep.cpp
+    src/gpu/patchmatch.cpp
+    src/gpu/fusion.cpp
+    PROPERTIES COMPILE_OPTIONS "-O2"
+)
 target_link_options(arcmesh_gpu INTERFACE -fsycl)
 target_link_libraries(arcmesh_gpu PRIVATE dxgi arcmesh_geometry)
 
@@ -176,7 +189,7 @@ if(BUILD_TESTING)
     target_compile_options(arcmesh_gpu_sweep_tests PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
     target_link_libraries(arcmesh_gpu_sweep_tests PRIVATE arcmesh_gpu)
     add_test(NAME arcmesh_gpu_sweep COMMAND arcmesh_gpu_sweep_tests)
-    set_tests_properties(arcmesh_gpu_sweep PROPERTIES LABELS gpu TIMEOUT 300 RUN_SERIAL TRUE)
+    set_tests_properties(arcmesh_gpu_sweep PROPERTIES LABELS gpu TIMEOUT 1800 RUN_SERIAL TRUE)
 
     add_executable(arcmesh_gpu_patchmatch_tests tests/gpu/patchmatch.cpp)
     set_target_properties(arcmesh_gpu_patchmatch_tests PROPERTIES CXX_EXTENSIONS OFF)
@@ -185,7 +198,7 @@ if(BUILD_TESTING)
     target_compile_options(arcmesh_gpu_patchmatch_tests PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
     target_link_libraries(arcmesh_gpu_patchmatch_tests PRIVATE arcmesh_gpu)
     add_test(NAME arcmesh_gpu_patchmatch COMMAND arcmesh_gpu_patchmatch_tests)
-    set_tests_properties(arcmesh_gpu_patchmatch PROPERTIES LABELS gpu TIMEOUT 600 RUN_SERIAL TRUE)
+    set_tests_properties(arcmesh_gpu_patchmatch PROPERTIES LABELS gpu TIMEOUT 1800 RUN_SERIAL TRUE)
 
     add_executable(arcmesh_gpu_fusion_tests tests/gpu/fusion.cpp)
     set_target_properties(arcmesh_gpu_fusion_tests PROPERTIES CXX_EXTENSIONS OFF)
@@ -195,4 +208,13 @@ if(BUILD_TESTING)
     target_link_libraries(arcmesh_gpu_fusion_tests PRIVATE arcmesh_gpu)
     add_test(NAME arcmesh_gpu_fusion COMMAND arcmesh_gpu_fusion_tests)
     set_tests_properties(arcmesh_gpu_fusion PROPERTIES LABELS gpu TIMEOUT 300 RUN_SERIAL TRUE)
+
+    # Pure policy arithmetic: no device, so it runs with the CPU tests.
+    add_executable(arcmesh_pacing_tests tests/gpu/pacing_tests.cpp)
+    set_target_properties(arcmesh_pacing_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_pacing_tests PRIVATE cxx_std_20)
+    target_compile_options(arcmesh_pacing_tests PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+    target_link_libraries(arcmesh_pacing_tests PRIVATE arcmesh_gpu)
+    add_test(NAME arcmesh_pacing COMMAND arcmesh_pacing_tests)
+    set_tests_properties(arcmesh_pacing PROPERTIES LABELS geometry TIMEOUT 60)
 endif()

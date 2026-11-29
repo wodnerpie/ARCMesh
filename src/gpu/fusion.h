@@ -19,10 +19,12 @@ struct GpuFusionOptions {
     double surfaceBand = 0.5;
     std::uint32_t minFreeCount = 1;
     std::uint32_t pixelStride = 1;
-    // Work-group size in voxels for the 1D integration launch. Tiles only
-    // partition the launch; each voxel is one work item and writes its own
-    // state once, so results are bit-identical for any tile size.
-    std::uint32_t tileSize = 256;
+    // How the integration pass is split into device launches. Each voxel is one
+    // work item that writes its own state once, so any policy is bit-identical
+    // while short slices keep the display responsive.
+    LaunchPacing pacing{.target = std::chrono::microseconds(2500),
+                        .minimumSlice = 1024,
+                        .maximumSlices = 4096};
 };
 
 struct GpuFusionStats {
