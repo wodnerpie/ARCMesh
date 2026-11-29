@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "milestone": "T031",
+  "preset": "windows-relwithdebinfo",
+  "device": "Intel Arc A770 16 GB via Level Zero",
+  "implementation": "Device convolution, spatial pooling, normalization and encoder gradients; CPU contrastive loss and AdamW",
+  "training": {
+    "seed": 47,
+    "steps": 1000,
+    "positive_pairs_per_step": 16,
+    "patch_extent_px": 9,
+    "temperature": 0.15,
+    "learning_rate": 0.0003,
+    "wall_seconds": 15.5136752,
+    "whole_worker_seconds": 22.0854821,
+    "peak_tracked_device_bytes": 544000,
+    "first_100_step_mean_loss": 1.26137381127,
+    "last_100_step_mean_loss": 0.67834788652,
+    "weight_snapshot_sha256": "eff6c86888fd9d9e23fe9cf7f0bc5b1656c9453a5da46b5b5db5c92b31702d60",
+    "repeat_weight_snapshot_bit_identical": true
+  },
+  "reference_checks": {
+    "max_forward_abs_cpu_gpu": 7.15256e-7,
+    "max_gradient_abs_cpu_gpu_debug": 1.57356e-5,
+    "max_gradient_abs_cpu_gpu_relwithdebinfo": 2.28882e-5,
+    "gradient_asserted_abs_bound": 3e-5
+  },
+  "desktop_during_worker": {
+    "ui_samples": 221,
+    "ui_max_completed_ms": 2.397,
+    "ui_timeouts": 0,
+    "graphics_samples": 220,
+    "graphics_max_completed_ms": 16.6748,
+    "graphics_timeouts": 0
+  },
+  "evaluation": {
+    "seed": 173,
+    "batches": 384,
+    "queries_per_method": 12288,
+    "candidate_images": 48,
+    "candidate_image_pairs": 156,
+    "sift": {
+      "rank1_correct": 11813,
+      "verified_pairs": 156,
+      "inliers": 3525,
+      "registered_images": 40,
+      "points": 510
+    },
+    "untrained": {
+      "rank1_correct": 8100,
+      "mean_loss": 2.07816963,
+      "verified_pairs": 132,
+      "inliers": 2143,
+      "registered_images": 2,
+      "points": 13
+    },
+    "trained": {
+      "rank1_correct": 10415,
+      "mean_loss": 1.0087351,
+      "verified_pairs": 155,
+      "inliers": 2994,
+      "registered_images": 2,
+      "points": 13
+    }
+  },
+  "decision": "Keep CPU SIFT as the registration baseline. The learned encoder improved retrieval over random weights but did not improve registration. Do not scale or promote this encoder on this result.",
+  "limits": "Two distinct instances of one category. Candidate keypoints and view pairs come from a prior development-scene SIFT graph; the mapper gets only mutual matches from each tested descriptor. No pretrained weights or supplied geometry. Short local desktop proxy test, not a long-run or remote-display guarantee."
+}

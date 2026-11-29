@@ -39,4 +39,30 @@ The first data pilot uses the two different birdhouses below from [uCO3D](https:
 
 Decode 72 evenly spaced frames per clip using native FFmpeg with `fps=72/<clip duration>,scale=-2:1200`. From each set separately, run COLMAP 4.2.1 Windows no-CUDA: CPU SIFT (`SIMPLE_RADIAL`, one camera, `SiftExtraction.max_num_features=4096`), CPU sequential SIFT matching (overlap 8, quadratic overlap and loop detection off), CPU mapper (one model, minimum size 3), and a text model export. ARC Mesh's native importer verified the image dimensions and all reprojections. Count distinct images per track; some tracks contain multiple observations of one image. The earlier 24-frame attempt was too sparse to provide a training graph.
 
-This establishes the reference and a small scene-disjoint graph for development. It does not establish matching or registration gains. The A770 training path, held-out comparison against SIFT, and the 1,000-step smoke remain open.
+### Reproduce the bounded A770 pilot
+
+`DescriptorCorpus` checks each observation against the native camera model, keeps one observation per view, and extracts 9×9 linear-RGB patches in the integer pixel-center convention. It rejects windows crossing the image border. Each of the 16 pairs in a batch comes from a different track observed in the same two frames, with non-overlapping patches to avoid using duplicate local evidence as negatives. The two corpora have 421 and 187 frame pairs respectively that support a full batch.
+
+From the configured native Windows build shell:
+
+```bat
+cmake --build --preset windows-relwithdebinfo --target arcmesh_descriptor_pilot
+build\windows-relwithdebinfo\arcmesh_descriptor_pilot.exe TRAIN_TEXT TRAIN_IMAGES DEV_TEXT DEV_IMAGES NEW_RUN_DIR 1000 100
+python -I -B tools\evaluate_descriptor_pilot.py NEW_RUN_DIR\dev-descriptors.csv DEV_SIFT_DATABASE DEV_IMAGES COLMAP_EXE NEW_EVAL_DIR
+```
+
+`TRAIN_TEXT` and `DEV_TEXT` contain the COLMAP text exports; `DEV_SIFT_DATABASE` is the original, independently generated SIFT database for the development clip. Supply a fresh directory for each run. The pilot's FP32 convolutions, spatial pooling and parameter gradients run on the A770, while the small InfoNCE loss and AdamW update use T030 on the CPU. Its step and time limits cover the optimization loop; preprocessing and fixed evaluation run before and after it. The learned weights are written as a snapshot on success; optimizer resume is not implemented for this short pilot.
+
+The offline evaluator uses Python's standard library to match learned and SIFT descriptors at the same development keypoints and to pass their mutual matches to the pinned CPU-only COLMAP verifier and mapper. It works on fresh database copies, clearing the input matches before replacing them. Both methods use the same candidate galleries and mapper flags. Because the gallery keypoints and frame pairs came from an existing SIFT-derived graph, this is a restricted comparison rather than an end-to-end test on unregistered images.
+
+### Result: training verified; SIFT stays in use
+
+Both Windows presets passed forward and parameter-gradient comparisons on the A770 (worst errors `7.2e-7` and `2.29e-5` absolute). The 1,000-step run took **15.51 s** in the training loop and tracked a **544,000-byte** peak device allocation. Repeating the training with the same seed produced byte-identical weights. Sampled across the wider pilot's worker lifetime, taskbar and graphics probes recorded worst successful round trips of 2.40 ms and 16.67 ms with no timeouts.
+
+| Descriptor | Rank-1 (12,288 queries) | Verified inliers | Registered (48 candidate views) |
+|---|---:|---:|---:|
+| Untrained | 65.92% | 2,143 | 2 |
+| Trained, 1,000 steps | 84.76% | 2,994 | 2 |
+| CPU SIFT | 96.13% | 3,525 | 40 |
+
+Training improved retrieval but did not improve registration. The 16-D pooled model stays a small validated training experiment. **Retain SIFT and do not scale this matcher** on the current evidence; T032 can use classical geometry and independent stereo validation. G4 integrated XMX and G5 quality are still open. See [machine-readable evidence](../../benchmarks/learning/t031-descriptor-pilot-a770.json).

@@ -30,7 +30,7 @@
     "windows_driver": "32.0.101.9175",
     "sycl_backend": "level_zero",
     "sycl_driver": "1.17.39894+6",
-    "single_gpu_display_note": "the A770 is also the display adapter, so the length of one dispatch is a system-level property. Unpaced multi-second kernels stalled every other GPU client (an unrelated 1080p blit waited 274 ms at p50 and 2.1 s at worst while the compositor itself kept presenting). Every GPU pass now runs in LaunchPacer slices of about 20 ms, four in flight, and the dense kernels are compiled at -O2 even in Debug; the same probe then measures 0.15 ms p50 / 5.7 ms worst during the Debug PatchMatch test. GPU tests stay RUN_SERIAL because they still use the whole device."
+    "single_gpu_display_note": "The A770 also drives the desktop. Dense kernels are built at -O2 in both presets, device queues request low priority, and positive LaunchPacer yields drain the queue first. The default is two launches per batch with a 1.5 ms pause; see desktop_pacing_regression for measured scope and limits. GPU tests run serially."
   },
   "runtime": {
     "oneapi_bin": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
@@ -80,7 +80,12 @@
       "OPENCV"
     ],
     "pixel_convention": "COLMAP corner (0.5,0.5) converted to ARC Mesh integer centers",
-    "real_model": "COLMAP south-building, 128 images, 61514 points, 5 local JPEGs"
+    "real_model": "COLMAP south-building, 128 images, 61514 points, 5 local JPEGs",
+    "reference_tool": {
+      "version": "COLMAP 4.2.1 Windows x64 no-CUDA release (bd1fcf6)",
+      "zip_sha256": "c493d88cb4a43f21afba42cb55bf786e5434a0420e73db0ba1454c5d8b3686ae",
+      "usage": "Offline CPU SfM and evaluation for the T031 pilot; no linked runtime dependency."
+    }
   },
   "sweep_stack": {
     "implementation": "src/geometry/sweep.{h,cpp}, float64 CPU, CTest arcmesh_sweep",
@@ -207,6 +212,7 @@
     "display_share_under_full_suite": "Historical Debug suite caller-side DwmFlush intervals: worst 224.1 ms (idle 11.2 ms) before the pacing change and 21.0 ms afterward; this proxy did not measure presented frames or taskbar responsiveness. See desktop_pacing_regression for the controlled local measurements.",
     "launch_shape_pinned": "passed; fusion now launches a fixed nd_range with a 256 work-item group padded with early returns, because a ragged parallel_for range changes the arithmetic: 19 slices versus 1 gave 175 tsdf and 63 weight differences (max 2.1e-06) at indices inside a final slice that was not a multiple of 16, and twelve hand-chosen first-launch sizes measured 0 mismatches on multiples of 16 and 1768 off them before the fix, 0 for every one of them after",
     "native_tensor_and_autograd": "passed; 31 test groups in windows-debug and windows-relwithdebinfo: finite-difference gradients for every differentiable op, the used-twice fan-out case, matmul and conv2d against independent references, softmax/logSoftmax/layerNorm against formulas, broadcasting shapes, error paths, optimiser steps against a hand-computed double reference, extreme-value behaviour at plus and minus FLT_MAX, determinism, and two training regressions",
+    "local_descriptor_pilot": "T031 CPU/A770 parity and 1,000-step local training verified. On the fixed held-out capture the trained encoder registered 2/48 views and CPU SIFT registered 40/48; keep SIFT. Evidence: benchmarks/learning/t031-descriptor-pilot-a770.json.",
     "staged_reconstruction_and_resume": "passed; 15 pipeline scenarios covering dependency order, an undeclared dependency, a cycle, a dependency declared too late, a failure that stops the run and keeps earlier artifacts, an exception escaping a stage body, resume skipping, resume after deleting an artifact, resume after a fingerprint change, resume disabled, budget refusal recorded in the manifest, the memory budget in both its predicted and measured form, the manifest round trip including truncated and future schemas, and skipped records keeping their measured durations; plus the real five-view run above"
   },
   "launch_pacing": {

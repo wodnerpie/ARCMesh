@@ -32,6 +32,7 @@ add_library(arcmesh_gpu STATIC
     src/gpu/sweep.cpp
     src/gpu/patchmatch.cpp
     src/gpu/fusion.cpp
+    src/gpu/descriptor.cpp
 )
 target_compile_features(arcmesh_gpu PUBLIC cxx_std_20)
 target_include_directories(arcmesh_gpu PUBLIC src)
@@ -47,13 +48,14 @@ target_compile_options(arcmesh_gpu PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
 # kernel is ~33x slower (one 768x576 64-plane sweep: 3.1 s against 94 ms), and a
 # slow kernel is a long dispatch, which on this driver is what starves the display
 # and every other GPU client. -O2 also wins over the preset's /Od because it comes
-# later on the command line. Only these three translation units are built this
-# way: optimising the joint-matrix probe at -O2 crashes IGC 2026.1, and the rest
-# of the layer is cheap host code that is nicer to debug as-is.
+# later on the command line. Limit this to workload kernels: optimising the
+# joint-matrix probe at -O2 crashes IGC 2026.1, and host code is nicer to debug
+# as-is.
 set_source_files_properties(
     src/gpu/sweep.cpp
     src/gpu/patchmatch.cpp
     src/gpu/fusion.cpp
+    src/gpu/descriptor.cpp
     PROPERTIES COMPILE_OPTIONS "-O2"
 )
 target_link_options(arcmesh_gpu INTERFACE -fsycl)
@@ -110,6 +112,13 @@ target_compile_features(arcmesh_nn PUBLIC cxx_std_20)
 target_include_directories(arcmesh_nn PUBLIC src)
 set_target_properties(arcmesh_nn PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(arcmesh_nn PUBLIC arcmesh_geometry)
+target_link_libraries(arcmesh_gpu PRIVATE arcmesh_nn)
+add_executable(arcmesh_descriptor_pilot EXCLUDE_FROM_ALL
+    tools/train_descriptor.cpp src/nn/descriptor_data.cpp)
+set_target_properties(arcmesh_descriptor_pilot PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_features(arcmesh_descriptor_pilot PRIVATE cxx_std_20)
+target_compile_options(arcmesh_descriptor_pilot PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+target_link_libraries(arcmesh_descriptor_pilot PRIVATE arcmesh_gpu arcmesh_nn arcmesh_colmap arcmesh_image)
 include(CTest)
 option(ARCMESH_ONEDNN_PROBE "Build the standalone oneDNN GPU conformance probe" OFF)
 option(ARCMESH_TINY_NN_PROBE "Build the standalone tiny-dpcpp-nn audit" OFF)
@@ -271,6 +280,13 @@ if(BUILD_TESTING)
     target_link_libraries(arcmesh_gpu_fusion_tests PRIVATE arcmesh_gpu)
     add_test(NAME arcmesh_gpu_fusion COMMAND arcmesh_gpu_fusion_tests)
     set_tests_properties(arcmesh_gpu_fusion PROPERTIES LABELS gpu TIMEOUT 300 RUN_SERIAL TRUE)
+    add_executable(arcmesh_gpu_descriptor_tests tests/gpu/descriptor.cpp)
+    set_target_properties(arcmesh_gpu_descriptor_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_gpu_descriptor_tests PRIVATE cxx_std_20)
+    target_compile_options(arcmesh_gpu_descriptor_tests PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+    target_link_libraries(arcmesh_gpu_descriptor_tests PRIVATE arcmesh_gpu arcmesh_nn)
+    add_test(NAME arcmesh_gpu_descriptor COMMAND arcmesh_gpu_descriptor_tests)
+    set_tests_properties(arcmesh_gpu_descriptor PROPERTIES LABELS gpu TIMEOUT 300 RUN_SERIAL TRUE)
     # Pure policy arithmetic: no device, so it runs with the CPU tests.
     add_executable(arcmesh_pacing_tests tests/gpu/pacing_tests.cpp)
     set_target_properties(arcmesh_pacing_tests PROPERTIES CXX_EXTENSIONS OFF)
