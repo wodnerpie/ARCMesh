@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "verified_date": "2026-11-29",
-  "scope": "T001–T005 and T010–T016, T020 (plus bounded dispatch pacing): native build, Level Zero execution, GPU runtime, kernel benchmarks, library conformance, bounded soak/restart, CPU image ingestion, camera/SE(3) math with GPU parity, COLMAP text model import, CPU scalar plane sweep, the SYCL streamed plane sweep, the CPU + SYCL multi-view PatchMatch, CPU + SYCL sparse TSDF fusion with free-space evidence, and launch pacing that bounds every device dispatch so the display adapter stays usable",
+  "scope": "T001–T005 and T010–T016, T020, T021 (plus bounded dispatch pacing): native build, Level Zero execution, GPU runtime, kernel benchmarks, library conformance, bounded soak/restart, CPU image ingestion, camera/SE(3) math with GPU parity, COLMAP text model import, CPU scalar plane sweep, the SYCL streamed plane sweep, the CPU + SYCL multi-view PatchMatch, CPU + SYCL sparse TSDF fusion with free-space evidence, and launch pacing that bounds every device dispatch so the display adapter stays usable",
   "os": {
     "name": "Windows 11 Pro x64",
     "build": "26300.10075",
@@ -116,6 +116,24 @@
     "structure": "sparse blockSize^3 blocks (default 8^3) in key order, allocated along surface bands (point block + 26 neighbors); voxel coords range-checked to int32; GPU path flattens blocks to a voxel list, one work item per voxel, bit-deterministic and tile bit-exact",
     "weight": "w = confidence * clamp(incidence, minIncidence, 1), capped at maxWeight"
   },
+  "mesh_stack": {
+    "implementation": "src/geometry/marching_cubes.{h,cpp} (streamed Marching Cubes over the sparse T020 block grid), src/geometry/mesh_audit.{h,cpp} (edge/face incidence, boundary and non-manifold edges, Euler characteristic, components, signed volume), src/geometry/ply.{h,cpp} (binary little-endian PLY writer plus strict reader), src/geometry/analytic_field.{h,cpp} (analytic signed distance fields for the CLI and tests); CTest arcmesh_marching_cubes; CLI arcmesh extract",
+    "edge_key": "(x, y, z) int64 global voxel coordinate of the crossing edge's lower endpoint plus axis 0=x, 1=y, 2=z, total order lexicographic on (x, y, z, axis); vertices deduplicated through an ordered map and then emitted in key order with the triangle indices remapped, so the mesh does not depend on how the field is blocked",
+    "support_policy": "only weight > 0 (integrated) carries a distance sample, known free space may stand in as +1, and any cell touching a voxel without evidence is dropped: unknown is never zero-padded, so no surface is invented across unsupported regions",
+    "ambiguity": "asymptotic decider (Nielson-Hamann) on every alternating face; the pairing depends only on the four shared values so neighbouring cells cannot disagree, and a cell's arcs always close into loops which are fanned into triangles. No MC33 body decider, so a checkerboard cell can fold internally (documented limit).",
+    "measured": {
+      "sphere": "r=64, 512 blocks: 14,832 vertices, 29,660 triangles, watertight, chi 2, volume error 0.0761%, max error 0.0044 voxels, PLY 801,180 bytes",
+      "sphere_large": "r=128: 67,824 vertices, 135,644 triangles, max error 0.0020 voxels, 0.36 s",
+      "box": "r=128: 86,400 vertices, 172,796 triangles against 86,400 expected face quads, 0 voxels of inward error, chi 2",
+      "torus": "r=128: 41,720 vertices, 83,440 triangles, chi 0 (genus 1), max error 0.0072 voxels",
+      "seams": "the same sphere extracted with blockSize 48, 8 and 7 gives identical vertex and triangle arrays (max position difference 0)",
+      "huge_offsets": "1e6 voxels: max deviation 5.24e-10; 3e9 voxels: index 3,000,000,020 extracted without overflow",
+      "volume_convergence": "sphere 0.150% -> 0.017%, box 0.093% -> 0.010%, torus 0.641% -> 0.071% as resolution doubles",
+      "ambiguity": "a crossing saddle produces 94 ambiguous faces; a hand-built single cell resolves 4 triangles with the decider against 2 with a naive table on the same six crossings"
+    },
+    "baseline": "benchmarks/mesh/t021-analytic.json",
+    "known_limits": "no MC33 body decider (ambiguous interior can fold); no mesh cleanup/simplification yet (T022/T023); extraction is CPU only; confidence is the interpolated weight w/(1+w) of the fused field, not a calibrated uncertainty"
+  },
   "optional_probes": {
     "build_type": "RelWithDebInfo",
     "onednn": {
@@ -179,7 +197,10 @@
     "bounded_dispatch_length_and_display_share": "passed; unpaced Debug run measured 274 ms median / 2.1 s worst graphics-submission latency, paced run measures 0.14 ms mean / 15.9 ms worst; longest dispatch 10.9 ms (sweep) and 13.3 ms (patchmatch) at 2048x1536 in Release",
     "launch_split_bit_exactness": "passed; four sweep and four patchmatch policies give bit-identical pixels, fusion single-launch equals sliced integration, and every item is covered exactly once",
     "bounded_dispatch_pacing": "passed; Debug sweep suite 162.5 s -> 14.8 s, longest dispatch 113.5 -> 22.3 ms, desktop blit worst 2775.9 -> 226 ms (a single frame) and 5.7 ms during Debug PatchMatch; pacing is bit-identical across four policies in sweep, PatchMatch and fusion",
-    "pacer_termination_regression": "covered by arcmesh_pacing: the hand-out/retire loop covers every item exactly once and terminates with 1, 2, 4 and 8 launches in flight"
+    "pacer_termination_regression": "covered by arcmesh_pacing: the hand-out/retire loop covers every item exactly once and terminates with 1, 2, 4 and 8 launches in flight",
+    "streamed_marching_cubes_edge_ids_and_seams": "passed; 14 tests: analytic sphere (watertight, chi 2, min normal dot 1.0, radial error 0.0058 voxels, volume error 0.15%), box (sharp edges, 6908 of 6912 expected triangles), torus (chi 0), saddle and ambiguous-cell decider, thin plate, two components, open sheet with 156 real boundary edges and no invented cap, exact-zero determinism, brick seams bit-identical across blockSize 48/8/7, huge offsets (1e6 and 3e9 voxels), PLY round trip with index validation, free-space support policy",
+    "mesh_export_ply": "passed; binary little-endian PLY written and re-read with max position error 2.9e-08 and normal error 3.9e-08; invalid indices rejected",
+    "ctest_counts": "windows-relwithdebinfo 19/19 in 86 s; windows-debug 19/19 (marching cubes 8.5 s of it)"
   },
   "launch_pacing": {
     "implementation": "src/gpu/runtime.{h,cpp}: LaunchPacing + LaunchPacer (next/complete/drain/advance); exposed as GpuSweepOptions::pacing, GpuPatchMatchOptions::pacing and GpuFusionOptions::pacing; CTest arcmesh_pacing",
