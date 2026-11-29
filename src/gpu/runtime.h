@@ -75,14 +75,19 @@ struct LaunchPacing {
     std::size_t maximumSlices = 8192;
     // Slices submitted before the queue is drained. Waiting after every launch
     // costs the driver round trip (measured 5 ms) per slice, which both wastes
-    // time and hides the real work time; a small batch amortises it while the
-    // queue stays short enough that other GPU clients are served promptly.
-    std::size_t maxInflight = 4;
+    // time and hides the real work time; a small batch amortises it. Two, not
+    // four: what the desktop waits for is not one dispatch but the whole queue
+    // in front of its next packet, and a full suite in a Debug build still showed
+    // 77 to 120 ms frame gaps with four slices queued. Two slices bound that
+    // queue to roughly 40 ms at the 20 ms target.
+    std::size_t maxInflight = 2;
     // Idle time inserted after each drained batch. WDDM on this machine does not
     // give the desktop and other applications enough of the device while a
     // background process keeps submitting, so the pass deliberately leaves the
-    // GPU idle for a moment instead of running it flat out.
-    std::chrono::microseconds yieldPerBatch{0};
+    // GPU idle for a moment instead of running it flat out. 1.5 ms against a
+    // 40 ms batch costs under 4% of throughput and buys the compositor a
+    // scheduling slot it reliably gets.
+    std::chrono::microseconds yieldPerBatch{1500};
 };
 
 struct LaunchPacingStats {

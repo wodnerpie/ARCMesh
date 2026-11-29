@@ -648,6 +648,7 @@ void writeText(const Run& run)
                                      : "given by --texels-per-unit")
               << ", asked " << run.wantedTexelsPerUnit << "), wasted atlas fraction "
               << run.wastedFraction << "\n"
+              << "  Charting: " << arcmesh::describeCharting(run.layout) << "\n"
               << "  Source views: " << run.viewIds.size() << " loaded";
     for (const auto id : run.viewIds) {
         std::cout << ' ' << id;
@@ -713,6 +714,21 @@ void writeText(const Run& run)
               << run.glb.textureWidth << 'x' << run.glb.textureHeight << ", PNG "
               << run.glb.pngBytes << " bytes, "
               << (run.glb.indicesUint16 ? "uint16" : "uint32") << " indices)";
+    const std::string atlasGrowth = arcmesh::describeAtlasGrowth(run.layout);
+    if (!atlasGrowth.empty()) {
+        std::cout << "\n    warning: " << atlasGrowth;
+    }
+    // A triangle under one texel is not resolved by the atlas: the bake averages it into a
+    // neighbour, and its distortion cannot be measured. Half the surface at that resolution
+    // means the atlas size, not the charting, is what limits the result.
+    const std::uint32_t subTexel = run.layout.charting.subTexelTriangles;
+    if (subTexel > 0 && 2u * subTexel > run.layout.triangles.size()) {
+        std::cout << "\n    warning: " << subTexel << " of " << run.layout.triangles.size()
+                  << " triangles are under one texel at " << run.layout.width << 'x'
+                  << run.layout.height << " (" << run.layout.texelsPerUnit
+                  << " texels per unit); the atlas cannot resolve this surface, so a larger "
+                     "--atlas is what this reconstruction needs";
+    }
     for (const auto& warning : run.glb.warnings) {
         std::cout << "\n    warning: " << warning;
     }
@@ -778,7 +794,29 @@ void writeJson(const Run& run)
               << ",\"wasted_fraction\":" << run.wastedFraction
               << ",\"max_distortion\":" << run.layout.maxDistortion
               << ",\"mean_distortion\":" << run.layout.meanDistortion
-              << ",\"flipped_triangles\":" << run.layout.flippedTriangles << '}'
+              << ",\"flipped_triangles\":" << run.layout.flippedTriangles
+              << ",\"requested_width\":" << run.layout.requestedAtlasSize
+              << ",\"grew\":" << (run.layout.width > run.layout.requestedAtlasSize ? "true" : "false")
+              << ",\"charting\":{\"grown\":" << run.layout.charting.grown
+              << ",\"merged\":" << run.layout.charting.merged
+              << ",\"cone_degrees\":" << run.layout.charting.coneDegrees
+              << ",\"cone_refusals\":" << run.layout.charting.coneRefusals
+              << ",\"taken_refusals\":" << run.layout.charting.takenRefusals
+              << ",\"nonmanifold_edges\":" << run.layout.charting.nonManifoldEdges
+              << ",\"cone_splits\":" << run.layout.charting.coneSplits
+              << ",\"distortion_splits\":" << run.layout.charting.distortionSplits
+              << ",\"inversion_splits\":" << run.layout.charting.inversionSplits
+              << ",\"topology_splits\":" << run.layout.charting.topologySplits
+              << ",\"max_chart_triangles\":" << run.layout.charting.maxChartTriangles
+              << ",\"mean_chart_triangles\":" << run.layout.charting.meanChartTriangles
+              << ",\"seam_edges\":" << run.layout.charting.seamEdges
+              << ",\"seam_vertices\":" << run.layout.charting.seamVertices
+              << ",\"sub_texel_triangles\":" << run.layout.charting.subTexelTriangles
+              << ",\"text\":\"";
+    const std::string chartingText = arcmesh::describeCharting(run.layout);
+    writeJsonString(std::cout, chartingText);
+    std::cout << "\"}"
+              << "}"
               << ",\"views\":{\"loaded\":" << run.viewIds.size() << ",\"ids\":[";
     for (std::size_t index = 0; index < run.viewIds.size(); ++index) {
         if (index != 0) {
@@ -1000,6 +1038,12 @@ Run execute(const Options& options)
             atlasOptions.targetAtlasSize = fits;
             run.layout = arcmesh::buildAtlas(run.mesh, atlasOptions);
         }
+    }
+    // The bake and the exporter both trust the layout, so it is checked where it is made:
+    // an invalid layout must stop the pipeline here, not become wrong texels.
+    std::string atlasError;
+    if (!arcmesh::validateAtlas(run.layout, &atlasError)) {
+        throw std::runtime_error("atlas: " + atlasError);
     }
     run.texelsPerUnit = run.layout.texelsPerUnit;
     run.times.atlas = secondsSince(atlasStart);

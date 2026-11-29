@@ -197,7 +197,8 @@ void printLayout(std::string_view label, const AtlasLayout& layout)
               << layout.duplicateVertices << " duplicated, density " << layout.texelsPerUnit
               << " texels/unit, coverage " << layout.coverage << ", distortion max "
               << layout.maxDistortion << " mean " << layout.meanDistortion << ", flips "
-              << layout.flippedTriangles << '\n';
+              << layout.flippedTriangles << ", sub-texel "
+              << layout.charting.subTexelTriangles << '\n';
 }
 
 bool sameLayout(const AtlasLayout& a, const AtlasLayout& b)
@@ -208,7 +209,10 @@ bool sameLayout(const AtlasLayout& a, const AtlasLayout& b)
         a.flippedTriangles != b.flippedTriangles || a.duplicateVertices != b.duplicateVertices ||
         a.vertices.size() != b.vertices.size() || a.triangles.size() != b.triangles.size() ||
         a.charts.size() != b.charts.size() || a.chartTriangles != b.chartTriangles ||
-        a.sourceChart != b.sourceChart || a.triangleArea != b.triangleArea) {
+        a.sourceChart != b.sourceChart || a.triangleArea != b.triangleArea ||
+        a.requestedAtlasSize != b.requestedAtlasSize ||
+        arcmesh::describeCharting(a) != arcmesh::describeCharting(b) ||
+        arcmesh::describeAtlasGrowth(a) != arcmesh::describeAtlasGrowth(b)) {
         return false;
     }
     for (std::size_t index = 0; index < a.vertices.size(); ++index) {
@@ -298,7 +302,8 @@ Mesh marchingCubesSphere()
 void testUnitCube()
 {
     const Mesh mesh = unitCube();
-    const AtlasOptions options;
+    AtlasOptions options;
+    options.minChartTriangles = 1; // the cube tests the cone, not the grouping
     const AtlasLayout layout = arcmesh::buildAtlas(mesh, options);
     printLayout("cube", layout);
     requireUsable(layout, mesh, "cube");
@@ -320,8 +325,10 @@ void testUnitCube()
         // rounding of the UV coordinates themselves.
         requireLessEqual(chart.distortion, 1e-6, "cube: a flat face has no distortion");
     }
-    require(layout.coverage > 0.4 && layout.coverage < 0.6,
-            "cube: coverage " + std::to_string(layout.coverage) + " is not the expected half");
+    // Six unit faces at one density: the derived density climbs while the rectangles still
+    // pack, so the atlas is used rather than half empty.
+    require(layout.coverage > 0.55 && layout.coverage < 0.95,
+            "cube: coverage " + std::to_string(layout.coverage) + " does not use the atlas");
     requireLessEqual(layout.maxDistortion, 1e-6, "cube: no chart is distorted beyond UV rounding");
 }
 
@@ -442,24 +449,32 @@ void testDegenerateAndTiny()
     requireUsable(layout, mesh, "degenerate and tiny");
     require(layout.triangles.size() == mesh.triangles.size(),
             "degenerate: every triangle is kept, dropping one would open a hole");
-    require(layout.charts.size() >= 2, "degenerate: the sheet and the sliver are separate charts");
+    require(!layout.charts.empty(), "degenerate: the surface still has a chart");
     require(layout.coverage > 0.0 && layout.coverage < 1.0, "degenerate: coverage is a fraction");
-    // The sliver must still be given its share of the density, not merged into nothing.
-    bool sawSliver = false;
-    for (const auto& chart : layout.charts) {
-        if (std::fabs(chart.worldArea - 0.5e-6) < 1e-9) {
-            sawSliver = true;
-            requireNear(chartTexelArea(layout, chart),
-                        chart.worldArea * layout.texelsPerUnit * layout.texelsPerUnit,
-                        1e-2 * chart.worldArea * layout.texelsPerUnit * layout.texelsPerUnit + 1.0,
-                        "sliver: texel area follows the shared density");
+    // The sliver is a fragment, so it shares a rectangle with the other fragments, but its
+    // own triangles still get the density they are owed.
+    double sliverTexels = 0.0;
+    for (std::uint32_t slot = 0; slot < layout.triangles.size(); ++slot) {
+        if (!(layout.triangleArea[slot] > 0.0f) || layout.triangleArea[slot] > 1e-5f) {
+            continue;
         }
+        const auto& corners = layout.triangles[slot];
+        const Uv& a = layout.vertices[corners[0]].uv;
+        const Uv& b = layout.vertices[corners[1]].uv;
+        const Uv& c = layout.vertices[corners[2]].uv;
+        const double u1 = (static_cast<double>(b.u) - a.u) * layout.width;
+        const double v1 = (static_cast<double>(b.v) - a.v) * layout.height;
+        const double u2 = (static_cast<double>(c.u) - a.u) * layout.width;
+        const double v2 = (static_cast<double>(c.v) - a.v) * layout.height;
+        sliverTexels += 0.5 * (u1 * v2 - v1 * u2);
     }
-    require(sawSliver, "degenerate: the sliver is a chart of its own");
-    // The degenerate triangles have no area, so their charts hold a single texel.
+    requireNear(sliverTexels, 0.5e-6 * layout.texelsPerUnit * layout.texelsPerUnit,
+                0.02 * 0.5e-6 * layout.texelsPerUnit * layout.texelsPerUnit + 1.0,
+                "sliver: its triangles cover the texels the shared density gives them");
+    // A chart whose triangles have no area at all still holds a rectangle of its own size.
     for (const auto& chart : layout.charts) {
         if (chart.worldArea == 0.0) {
-            require(chart.texelArea == 1.0, "degenerate: a chart without area takes one texel");
+            requireLessEqual(chart.texelArea, 8.0, "degenerate: a chart without area takes a few texels");
         }
     }
 
@@ -479,8 +494,9 @@ void testDegenerateAndTiny()
     require(flatLayout.texelsPerUnit == 1.0,
             "zero area only: the reported density falls back to one texel per unit");
     for (const auto& chart : flatLayout.charts) {
-        require(chart.texelArea == 1.0, "zero area only: every chart takes one texel");
+        requireLessEqual(chart.texelArea, 8.0, "zero area only: a chart takes a few texels");
     }
+    requireLessEqual(flatLayout.coverage, 1e-5, "zero area only: the atlas stays empty");
 }
 
 void testDuplicatePositions()
@@ -498,7 +514,11 @@ void testDuplicatePositions()
     builder.triangle(a1, b1, c1);
     const Mesh mesh = builder.mesh;
 
-    const AtlasLayout layout = arcmesh::buildAtlas(mesh);
+    // Grouping is what the default does with fragments; this test is about the index graph,
+    // so it keeps every chart separate.
+    AtlasOptions options;
+    options.minChartTriangles = 1;
+    const AtlasLayout layout = arcmesh::buildAtlas(mesh, options);
     printLayout("duplicate positions", layout);
     requireUsable(layout, mesh, "duplicate positions");
     require(layout.charts.size() == 2,
@@ -552,10 +572,29 @@ void testUnreferencedVertices()
     require(arcmesh::validateAtlas(allEmpty, &error), "empty mesh: no vertices, no triangles");
 }
 
+// Two 2x1 sheets meeting at `degrees` along a shared edge, wound so both normals point
+// away from the fold: a shallow crease is a chart the distortion limit allows, a right
+// angle is not.
+Mesh twoSheetsAtAngle(double degrees)
+{
+    const double radians = degrees * 3.14159265358979323846 / 180.0;
+    MeshBuilder builder;
+    const std::uint32_t v0 = builder.add({-1.0, -1.0, 0.0});
+    const std::uint32_t v1 = builder.add({1.0, -1.0, 0.0});
+    const std::uint32_t v2 = builder.add({1.0, 0.0, 0.0}); // shared edge
+    const std::uint32_t v3 = builder.add({-1.0, 0.0, 0.0}); // shared edge
+    const std::uint32_t v4 = builder.add({1.0, std::cos(radians), std::sin(radians)});
+    const std::uint32_t v5 = builder.add({-1.0, std::cos(radians), std::sin(radians)});
+    builder.quad(v0, v1, v2, v3);
+    builder.quad(v3, v2, v4, v5);
+    return builder.mesh;
+}
+
 void testSharpCrease()
 {
-    const Mesh mesh = twoSheetsAtRightAngle();
+    const Mesh mesh = twoSheetsAtAngle(90.0);
     AtlasOptions strict;
+    strict.minChartTriangles = 1; // the crease tests the cone, not the grouping
     const AtlasLayout split = arcmesh::buildAtlas(mesh, strict);
     printLayout("crease 66 deg cone", split);
     requireUsable(split, mesh, "crease");
@@ -567,35 +606,39 @@ void testSharpCrease()
         requireLessEqual(chart.distortion, 1e-6, "crease: each sheet is flat");
     }
 
-    // A cone wide enough to swallow the crease keeps one chart, and then the distortion
-    // limit decides: widened as well, the two sheets stay together.
-    AtlasOptions wide;
-    wide.maxChartAngleDegrees = 100.0;
-    wide.maxDistortion = 1.0;
-    const AtlasLayout united = arcmesh::buildAtlas(mesh, wide);
-    printLayout("crease 100 deg cone", united);
-    requireUsable(united, mesh, "crease wide cone");
-    require(united.charts.size() == 1,
-            "crease: a 100 degree cone accepts the fold, got " +
+    // A cone wide enough for the fold still cannot hold it: the distortion limit admits
+    // only acos(1 / (1 + maxDistortion)) of tilt, so the two limits now agree and the fold
+    // is two charts at every setting instead of one chart over the budget.
+    AtlasOptions loose;
+    loose.minChartTriangles = 1;
+    loose.maxChartAngleDegrees = 150.0;
+    loose.maxDistortion = 1.0;
+    const AtlasLayout united = arcmesh::buildAtlas(mesh, loose);
+    printLayout("crease 150 deg cone, distortion 1.0", united);
+    requireUsable(united, mesh, "crease loose");
+    require(united.charts.size() == 2,
+            "crease: even a 150 degree cone cannot make a right angle one chart, got " +
                 std::to_string(united.charts.size()));
-    require(united.maxDistortion > 0.3 && united.maxDistortion < 0.5,
-            "crease: a 45 degree tilt must measure about 0.41, got " +
-                std::to_string(united.maxDistortion));
-    require(united.duplicateVertices == 0,
-            "crease: one chart over the 6 shared vertices duplicates nothing, got " +
-                std::to_string(united.duplicateVertices));
+    requireLessEqual(united.maxDistortion, loose.maxDistortion,
+                     "crease: the distortion stays inside the widened limit");
+    require(united.charting.coneDegrees < loose.maxChartAngleDegrees,
+            "crease: the effective cone is clamped to what the distortion limit allows, got " +
+                std::to_string(united.charting.coneDegrees));
 
-    // Same wide cone but the default distortion limit: the surface must be split again
-    // by the distortion test rather than emitted inverted or squashed.
-    AtlasOptions wideCone;
-    wideCone.maxChartAngleDegrees = 100.0;
-    const AtlasLayout refined = arcmesh::buildAtlas(mesh, wideCone);
-    printLayout("crease 100 deg cone, 0.25 distortion", refined);
-    requireUsable(refined, mesh, "crease refined");
-    require(refined.charts.size() >= 2,
-            "crease: the distortion limit must split a 45 degree fold");
-    requireLessEqual(refined.maxDistortion, wideCone.maxDistortion,
-                     "crease: the split brings the distortion under the limit");
+    // A shallow fold is inside both limits and stays one chart, which is what makes the
+    // pair of limits consistent rather than merely restrictive.
+    const Mesh shallow = twoSheetsAtAngle(25.0);
+    AtlasOptions options;
+    options.minChartTriangles = 1;
+    const AtlasLayout folded = arcmesh::buildAtlas(shallow, options);
+    printLayout("crease 25 deg", folded);
+    requireUsable(folded, shallow, "shallow crease");
+    require(folded.charts.size() == 1,
+            "shallow crease: 25 degrees of fold is inside the cone and the limit, got " +
+                std::to_string(folded.charts.size()));
+    require(folded.maxDistortion > 0.0 && folded.maxDistortion < options.maxDistortion,
+            "shallow crease: some distortion is measured and it is inside the limit, got " +
+                std::to_string(folded.maxDistortion));
 }
 
 void testPackingFallback()
@@ -604,6 +647,7 @@ void testPackingFallback()
     AtlasOptions options;
     options.targetAtlasSize = 16;
     options.gutter = 4;
+    options.minChartTriangles = 1; // six faces, so the atlas has to grow
     const AtlasLayout layout = arcmesh::buildAtlas(mesh, options);
     printLayout("cube target 16", layout);
     requireUsable(layout, mesh, "target 16");
@@ -650,7 +694,11 @@ void testUniformDensity()
     addSquare(builder, 0.5, 4.0); // area 0.25
     const Mesh mesh = builder.mesh;
 
-    const AtlasLayout layout = arcmesh::buildAtlas(mesh);
+    // Two charts, one per square: the density comparison needs them separate, and two
+    // squares three units apart would be one island each either way.
+    AtlasOptions options;
+    options.minChartTriangles = 1;
+    const AtlasLayout layout = arcmesh::buildAtlas(mesh, options);
     printLayout("two squares 4x", layout);
     requireUsable(layout, mesh, "two squares");
     require(layout.charts.size() == 2, "two squares: two components, two charts");
@@ -679,6 +727,218 @@ void testUniformDensity()
     requireNear(chartTexelArea(layout, *small),
                 small->worldArea * layout.texelsPerUnit * layout.texelsPerUnit, 1.0,
                 "two squares: the small chart follows the shared density");
+}
+
+// A noisy surface: the marching-cubes sphere with each vertex pushed along its radius by a
+// deterministic pseudo-random amount, which jitters the triangle normals by a few degrees.
+// This is the shape a fused reconstruction has, and the one the charting has to survive:
+// a chart set that follows every normal jump gives thousands of charts and thousands of
+// seams. The bound is eight times what the current charting needs, and the fragmented
+// version that charted around a single seed triangle normal blows through it by an order
+// of magnitude.
+Mesh noisySphere(double amplitude)
+{
+    Mesh mesh = marchingCubesSphere();
+    std::uint32_t state = 0x2545F491u; // fixed LCG state, no rand()
+    const auto next = [&state]() {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<double>(state >> 8) / static_cast<double>(1u << 24);
+    };
+    for (auto& vertex : mesh.vertices) {
+        const Vec3 direction = arcmesh::normalized(vertex.position);
+        vertex.position = vertex.position + direction * (amplitude * (2.0 * next() - 1.0));
+    }
+    return mesh;
+}
+
+void testNoisySphere()
+{
+    const double voxel = 0.0625;
+    Mesh mesh = noisySphere(0.12 * voxel);
+    printLayout("noisy sphere", arcmesh::buildAtlas(mesh));
+    const AtlasLayout layout = arcmesh::buildAtlas(mesh);
+    requireUsable(layout, mesh, "noisy sphere");
+    require(mesh.triangles.size() > 2000,
+            "noisy sphere: expected a few thousand triangles, got " +
+                std::to_string(mesh.triangles.size()));
+    requireLessEqual(static_cast<double>(layout.charts.size()), 256.0,
+                     "noisy sphere: chart count stays bounded, a chart per normal jump gives "
+                     "thousands");
+    requireLessEqual(layout.maxDistortion, AtlasOptions{}.maxDistortion,
+                     "noisy sphere: the distortion limit still holds");
+    require(layout.duplicateVertices < layout.vertices.size(),
+            "noisy sphere: not every vertex can be a seam vertex");
+    // The report is what a regression is read from: the histogram has to add up, and the
+    // split reasons have to be there.
+    std::uint32_t histogram = 0;
+    for (const auto count : layout.charting.histogram) {
+        histogram += count;
+    }
+    require(histogram == layout.charts.size(), "noisy sphere: the chart size histogram adds up");
+    require(layout.charting.grown >= layout.charts.size(),
+            "noisy sphere: growth seeds at least the charts that survive");
+    require(layout.charting.charts == layout.charts.size(), "noisy sphere: the report counts charts");
+    require(!arcmesh::describeCharting(layout).empty(), "noisy sphere: the report prints");
+    const double mean = static_cast<double>(layout.triangles.size()) /
+                        static_cast<double>(layout.charts.size());
+    requireNear(layout.charting.meanChartTriangles, mean, 1e-9,
+                "noisy sphere: the reported mean is the layout's mean");
+    // The guard has to be able to fail. Charted the way the fragmented version charted, with
+    // the raw 66 degree cone as the only limit and no merging or grouping, the same surface
+    // splits far past the bound: that is the regime this test exists to catch.
+    AtlasOptions fragmented;
+    fragmented.minChartTriangles = 1;
+    fragmented.maxDistortion = 4.0;         // 78.5 degrees, so the cone is the only limit
+    fragmented.maxChartAngleDegrees = 66.0; // the cone the pipeline used before the clamp
+    const AtlasLayout spread = arcmesh::buildAtlas(mesh, fragmented);
+    printLayout("noisy sphere, raw 66 degree cone", spread);
+    require(spread.charts.size() > 256,
+            "noisy sphere: the raw 66 degree cone fragments, so the bound discriminates, got " +
+                std::to_string(spread.charts.size()) + " charts");
+    require(spread.charts.size() > 4 * layout.charts.size(),
+            "noisy sphere: the fixed charting is at least four times coarser than the "
+            "fragmenting one, got " + std::to_string(layout.charts.size()) + " against " +
+                std::to_string(spread.charts.size()));
+}
+
+// Grouping and the growth report: loose fragments share one rectangle instead of one
+// rectangle each, and a packer that has to grow the atlas says so.
+void testGroupingAndGrowthReport()
+{
+    MeshBuilder builder;
+    for (int index = 0; index < 40; ++index) {
+        const double x = static_cast<double>(index) * 0.01;
+        const std::uint32_t a = builder.add({x, 0.0, 0.0});
+        const std::uint32_t b = builder.add({x + 0.01, 0.0, 0.0});
+        const std::uint32_t c = builder.add({x, 0.01, 0.0});
+        builder.triangle(a, b, c);
+    }
+    const Mesh mesh = builder.mesh;
+
+    AtlasOptions separate;
+    separate.minChartTriangles = 1;
+    const AtlasLayout many = arcmesh::buildAtlas(mesh, separate);
+    printLayout("forty loose triangles, no grouping", many);
+    requireUsable(many, mesh, "loose triangles");
+    require(many.charts.size() == 40, "loose triangles: one chart per fragment without grouping");
+
+    AtlasOptions grouped;
+    grouped.targetAtlasSize = 256;
+    const AtlasLayout few = arcmesh::buildAtlas(mesh, grouped);
+    printLayout("forty loose triangles, grouped", few);
+    requireUsable(few, mesh, "grouped fragments");
+    require(few.charts.size() < many.charts.size(),
+            "grouping: fragments share rectangles instead of each taking one, got " +
+                std::to_string(few.charts.size()) + " against " + std::to_string(many.charts.size()));
+    // Either route counts: fragments below the threshold are merged into a neighbour, and
+    // what is left is grouped so one rectangle carries several islands.
+    require(few.charting.merged + few.charting.grouped > 0,
+            "grouping: the report counts merged or grouped fragments, got merged " +
+                std::to_string(few.charting.merged) + " grouped " +
+                std::to_string(few.charting.grouped));
+    require(few.coverage < many.coverage,
+            "grouping: one rectangle per group wastes less atlas than one per fragment");
+
+    require(many.requestedAtlasSize == 2048, "growth: the requested size is recorded");
+    require(few.requestedAtlasSize == 256, "growth: the requested size is recorded");
+    require(arcmesh::describeAtlasGrowth(many).empty(),
+            "growth: an atlas that did not grow reports nothing, said: " +
+                arcmesh::describeAtlasGrowth(many));
+    AtlasOptions tight;
+    tight.targetAtlasSize = 16;
+    tight.gutter = 4;
+    tight.minChartTriangles = 1;
+    const AtlasLayout grown = arcmesh::buildAtlas(mesh, tight);
+    printLayout("forty charts in 16 texels", grown);
+    require(grown.width > grown.requestedAtlasSize, "growth: the atlas had to grow");
+    const std::string growth = arcmesh::describeAtlasGrowth(grown);
+    require(!growth.empty(), "growth: the growth is reported, not silent");
+    require(growth.find("grew from 16") != std::string::npos,
+            "growth: the report names the requested size, said: " + growth);
+    require(growth.find(std::to_string(grown.width)) != std::string::npos,
+            "growth: the report names the achieved size, said: " + growth);
+    std::string error;
+    require(arcmesh::validateAtlas(grown, &error), "growth: the grown atlas validates: " + error);
+}
+
+// The distortion limit is a property of the mapping, not of the atlas size: a chart is
+// projected once and scaled isotropically, so the same charts must measure the same
+// distortion at 128 texels and at 2048. A limit that only holds at the largest atlas is a
+// limit the pipeline silently violates when the caller asks for a small texture.
+void testDistortionAtEveryAtlasSize()
+{
+    const Mesh sphere = marchingCubesSphere();
+    const Mesh noisy = noisySphere(0.12 * 0.0625);
+    const std::uint32_t sizes[] = {128, 256, 512, 1024, 2048};
+    double largest = 0.0;
+    for (const Mesh* mesh : {&sphere, &noisy}) {
+        std::size_t previousCharts = 0;
+        for (const std::uint32_t size : sizes) {
+            AtlasOptions options;
+            options.targetAtlasSize = size;
+            const AtlasLayout layout = arcmesh::buildAtlas(*mesh, options);
+            const std::string label =
+                std::string(mesh == &sphere ? "sphere" : "noisy sphere") + " " +
+                std::to_string(size);
+            printLayout(label, layout);
+            requireUsable(layout, *mesh, label);
+            requireLessEqual(layout.maxDistortion, 0.25,
+                             label + ": the distortion limit holds at this atlas size");
+            requireNear(layout.charting.meanChartTriangles,
+                        static_cast<double>(layout.triangles.size()) /
+                            static_cast<double>(layout.charts.size()),
+                        1e-9, label + ": the mean is the layout's mean");
+            if (previousCharts != 0) {
+                // Charting does not see the atlas size; only the density does.
+                require(layout.charts.size() == previousCharts,
+                        label + ": the chart set does not depend on the atlas size");
+            }
+            previousCharts = layout.charts.size();
+            largest = std::max(largest, layout.maxDistortion);
+        }
+    }
+    require(largest > 0.01, "distortion: the surface is tilted enough to measure something");
+}
+
+// A surface finer than the atlas: one triangle the texel grid resolves and one a hundred
+// times smaller. The small triangle's UVs are a fraction of a texel apart, so no Jacobian
+// can be read off them. Counting it is the honest answer; measuring it would put
+// quantisation noise into maxDistortion and make the layout look like it breaks a limit it
+// keeps wherever the mapping is representable.
+void testSubTexelResolution()
+{
+    MeshBuilder builder;
+    const std::uint32_t a = builder.add({0.0, 0.0, 0.0});
+    const std::uint32_t b = builder.add({1.0, 0.0, 0.0});
+    const std::uint32_t c = builder.add({0.0, 1.0, 0.0});
+    builder.triangle(a, b, c);
+    const std::uint32_t d = builder.add({10.0, 0.0, 0.0});
+    const std::uint32_t e = builder.add({10.001, 0.0, 0.0});
+    const std::uint32_t f = builder.add({10.0, 0.001, 0.0});
+    builder.triangle(d, e, f);
+    const Mesh mesh = builder.mesh;
+
+    AtlasOptions small;
+    small.targetAtlasSize = 128;
+    const AtlasLayout coarse = arcmesh::buildAtlas(mesh, small);
+    printLayout("fine detail at 128", coarse);
+    requireUsable(coarse, mesh, "fine detail at 128");
+    require(coarse.charting.subTexelTriangles >= 1,
+            "sub-texel: a triangle a hundred times smaller than its neighbour is under a texel "
+            "at 128, got " + std::to_string(coarse.charting.subTexelTriangles));
+    requireLessEqual(coarse.maxDistortion, AtlasOptions{}.maxDistortion,
+                     "sub-texel: a mapping the grid cannot hold does not break the limit");
+
+    AtlasOptions fine;
+    fine.targetAtlasSize = 4096;
+    const AtlasLayout detailed = arcmesh::buildAtlas(mesh, fine);
+    printLayout("fine detail at 4096", detailed);
+    requireUsable(detailed, mesh, "fine detail at 4096");
+    require(detailed.charting.subTexelTriangles == 0,
+            "sub-texel: the same surface is representable at 4096, got " +
+                std::to_string(detailed.charting.subTexelTriangles));
+    requireLessEqual(detailed.maxDistortion, AtlasOptions{}.maxDistortion,
+                     "sub-texel: the limit holds where the mapping is representable");
 }
 
 void testDeterminism()
@@ -728,7 +988,9 @@ void requireRejected(AtlasLayout layout, std::string_view label, Corrupt corrupt
 void testValidatorRejectsBrokenLayouts()
 {
     const Mesh mesh = unitCube();
-    const AtlasLayout clean = arcmesh::buildAtlas(mesh);
+    AtlasOptions options;
+    options.minChartTriangles = 1; // several charts to corrupt
+    const AtlasLayout clean = arcmesh::buildAtlas(mesh, options);
     require(clean.charts.size() >= 3, "validator: the cube gives several charts to corrupt");
     requireValid(clean, "validator");
 
@@ -824,6 +1086,7 @@ void testUnfittableAtlas()
     AtlasOptions options;
     options.targetAtlasSize = 16;
     options.gutter = 4;
+    options.minChartTriangles = 1; // forty separate rectangles
     const AtlasLayout layout = arcmesh::buildAtlas(mesh, options);
     printLayout("forty charts in 16 texels", layout);
     require(layout.width > 16,
@@ -863,6 +1126,10 @@ int main()
         run("determinism", testDeterminism);
         run("validator rejects broken layouts", testValidatorRejectsBrokenLayouts);
         run("invalid input", testInvalidInput);
+        run("noisy sphere", testNoisySphere);
+        run("distortion at every atlas size", testDistortionAtEveryAtlasSize);
+        run("sub-texel resolution", testSubTexelResolution);
+        run("grouping and growth report", testGroupingAndGrowthReport);
         run("atlas that cannot hold the charts", testUnfittableAtlas);
         std::cout << "All atlas tests passed.\n";
         return 0;

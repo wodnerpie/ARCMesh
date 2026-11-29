@@ -37,8 +37,15 @@ struct Uv {
 
 struct AtlasOptions {
     // A triangle joins a chart while its normal stays inside this cone around
-    // the chart's seed normal. Larger cones give fewer, more distorted charts.
+    // the chart's seed normal. Larger cones give fewer, more distorted charts. The cone
+    // is also clamped to the angle maxDistortion allows, because a wider cone can only
+    // grow charts the refinement has to cut again; a smaller explicit value is honoured.
     double maxChartAngleDegrees = 66.0;
+    // Charts smaller than this are absorbed into a chart whose plane they fit. A fused
+    // reconstruction is often hundreds of loose fragments, and a two-triangle chart
+    // surrounded by the gutter of a 2048 atlas wastes more texels than a chart with two
+    // islands. Zero disables merging.
+    std::uint32_t minChartTriangles = 32;
     // Charts are packed into a square atlas of this size. When the requested
     // texel density does not fit, density is lowered until it does.
     std::uint32_t targetAtlasSize = 2048;
@@ -71,9 +78,49 @@ struct AtlasVertex {
     Uv uv;
 };
 
+// Where the charts came from: the counters that make a charting regression diagnosable
+// from a log line instead of a debugger. The reasons are not exclusive - a chart can be
+// regrown with a narrower cone and then bisected - but every refusal and every cut is
+// counted, so a chart set that is far too fine always shows its cause here.
+struct AtlasChartingStats {
+    // Growth. A refusal is a triangle that was reachable from a chart and did not join it.
+    std::uint32_t charts = 0;            // charts in the layout
+    std::uint32_t grown = 0;             // charts the cone growth seeded
+    std::uint32_t coneRefusals = 0;      // the neighbour's normal was outside the cone
+    std::uint32_t takenRefusals = 0;     // the neighbour already belonged to another chart
+    std::uint32_t nonManifoldEdges = 0;  // mesh edges shared by more than two triangles
+    // Refinement.
+    std::uint32_t coneSplits = 0;        // charts regrown inside themselves with a narrower cone
+    std::uint32_t distortionSplits = 0;  // charts cut because the distortion was over the limit
+    std::uint32_t inversionSplits = 0;   // charts cut because a triangle projected inverted
+    std::uint32_t topologySplits = 0;    // charts bisected because no cone could separate them
+    std::uint32_t merged = 0;            // small charts merged into a neighbour
+    std::uint32_t mergeRefusals = 0;     // merges refused because the merged plane did not fit
+    std::uint32_t grouped = 0;           // fragments that share a rectangle as separate islands
+    double coneDegrees = 0.0;            // angle of the cone the charts were grown with
+    // Sizes, as chart count by triangle count.
+    std::uint32_t maxChartTriangles = 0;
+    double meanChartTriangles = 0.0;
+    std::array<std::uint32_t, 8> histogram{}; // 1, 2-3, 4-7, 8-15, 16-31, 32-63, 64-127, 128+
+    // Seams: edges whose two triangles sit in different charts, and source vertices that
+    // appear more than once because they lie on a chart boundary.
+    std::uint32_t seamEdges = 0;
+    std::uint32_t seamVertices = 0;
+    // Triangles whose emitted UV triangle is under one texel on every edge. The texel grid
+    // cannot hold them, so their measured distortion is quantisation noise: they are
+    // counted here and left out of maxDistortion and meanDistortion. A non-zero count means
+    // the atlas is too small to resolve that much of the surface, which is an atlas size
+    // problem and not a charting one, so it is reported instead of measured.
+    std::uint32_t subTexelTriangles = 0;
+};
+
 struct AtlasLayout {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
+    // The side the caller asked for, before the packer grew the atlas. Equal to width
+    // unless the chart set only fits in a larger atlas, which describeAtlasGrowth
+    // reports.
+    std::uint32_t requestedAtlasSize = 0;
     std::vector<AtlasVertex> vertices;
     std::vector<std::array<std::uint32_t, 3>> triangles; // indices into vertices
     // World area of the source triangle of each slot of `triangles` (same order and
@@ -88,13 +135,27 @@ struct AtlasLayout {
     std::uint32_t gutter = 0;
     double texelsPerUnit = 0.0;
     double coverage = 0.0; // sum of chart rectangle area / atlas area
+    // Worst and area-weighted mean of |s1 / s2 - 1| over the emitted UV triangles that are
+    // at least one texel across; see AtlasChartingStats::subTexelTriangles for the ones
+    // that are not.
     double maxDistortion = 0.0;
     double meanDistortion = 0.0; // area-weighted over the measured triangles
     std::uint32_t flippedTriangles = 0; // UV triangles with non-positive area, counted
                                         // where the world triangle carries an orientation
                                         // (see triangleArea) and float32 can express one
     std::size_t duplicateVertices = 0;
+    AtlasChartingStats charting;
 };
+
+// One log line for a charting run: chart count, growth refusals, split reasons, the cone
+// the charts were grown with and the chart size histogram. An empty layout gives a line
+// of zeros.
+[[nodiscard]] std::string describeCharting(const AtlasLayout& layout);
+
+// One log line when the packer had to grow the atlas beyond the requested size, empty
+// otherwise. Growing is not a failure - some chart sets only fit in a larger atlas - but
+// it changes the texel size the caller asked for, so it must not happen silently.
+[[nodiscard]] std::string describeAtlasGrowth(const AtlasLayout& layout);
 
 // Charts, parametrises and packs the mesh. Deterministic: the same input and
 // options give the same layout byte for byte, whatever the traversal order of
