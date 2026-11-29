@@ -56,6 +56,10 @@ struct AtlasChart {
     std::uint32_t firstTriangle = 0; // slot in AtlasLayout::chartTriangles
     std::uint32_t triangleCount = 0;
     std::array<std::uint32_t, 4> rect{}; // x, y, width, height in texels, gutter excluded
+    // Axis of the normal cone the chart grew in; a chart that was split to lower its
+    // distortion inherits the cone of the chart it came from. Every triangle whose
+    // normal is defined lies inside the cone around this normal, which is what bounds
+    // how far the chart can bend before its planar projection folds over.
     Vec3 seedNormal{0.0, 0.0, 1.0};
     double worldArea = 0.0;  // summed triangle area, world units squared
     double texelArea = 0.0;  // rectangle area in texels
@@ -72,6 +76,12 @@ struct AtlasLayout {
     std::uint32_t height = 0;
     std::vector<AtlasVertex> vertices;
     std::vector<std::array<std::uint32_t, 3>> triangles; // indices into vertices
+    // World area of the source triangle of each slot of `triangles` (same order and
+    // length). Without it a layout cannot be checked on its own: an inverted UV
+    // triangle has a positive world area, whereas a triangle that is degenerate in
+    // space has no area to orient and no orientation can be preserved for it. It is
+    // also the weight a bake pass needs to spread samples over the surface.
+    std::vector<float> triangleArea;
     std::vector<AtlasChart> charts;
     std::vector<std::uint32_t> chartTriangles; // source triangle index per slot
     std::vector<std::uint32_t> sourceChart;    // chart index per source triangle
@@ -79,8 +89,10 @@ struct AtlasLayout {
     double texelsPerUnit = 0.0;
     double coverage = 0.0; // sum of chart rectangle area / atlas area
     double maxDistortion = 0.0;
-    double meanDistortion = 0.0;
-    std::uint32_t flippedTriangles = 0; // UV triangles with non-positive area
+    double meanDistortion = 0.0; // area-weighted over the measured triangles
+    std::uint32_t flippedTriangles = 0; // UV triangles with non-positive area, counted
+                                        // where the world triangle carries an orientation
+                                        // (see triangleArea) and float32 can express one
     std::size_t duplicateVertices = 0;
 };
 
