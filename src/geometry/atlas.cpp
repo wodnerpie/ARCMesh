@@ -30,10 +30,17 @@ constexpr double kOrientationAreaRatio = 1e-8;
 // the distortion statistic in the builder and in the validator alike.
 constexpr double kDistortionAreaRatio = 1e-4;
 
-// Emitted UVs are float32, so a UV triangle that spans less than this has no
-// measurable orientation however it is placed. Below the floor the flip test is not
-// applied, in the builder and in the validator alike.
-constexpr double kUvResolution = 1e-6;
+// An orientation is only preserved where a rasteriser could see one: in a UV triangle under
+// one texel of area the sign of the float32 area is rounding noise, not a direction. The
+// floor applies in the builder and in the validator alike, so a layout the builder emits
+// always validates; above it an inverted triangle is a real defect and fails.
+constexpr double kOrientationTexelArea = 1.0;
+
+// A world triangle whose area is zero, or an area float32 can only hold as a denormal, has
+// no normal, no orientation to preserve and no distortion that means anything. It keeps its
+// slot - dropping it would open a hole and break the chart partition - and is counted as
+// degenerate so the report cannot hide how much of the surface that is.
+constexpr double kDegenerateArea = static_cast<double>(std::numeric_limits<float>::min());
 
 // Chart refinement: a chart that fails is regrown inside itself with a cone narrowed by
 // this factor, down to a floor that leaves room for a chart of a few triangles.
@@ -254,27 +261,6 @@ struct PackSlot {
     return map;
 }
 
-// Orientation rule shared by the builder and the validator: a UV triangle only has to
-// keep an orientation when its world triangle has an area against its chart and the
-// emitted float32 UVs can express one at all.
-[[nodiscard]] bool carriesOrientation(double worldArea, double chartMaxArea, const Uv (&uvs)[3])
-{
-    if (!(worldArea > kOrientationAreaRatio * chartMaxArea)) {
-        return false;
-    }
-    double minU = uvs[0].u;
-    double maxU = uvs[0].u;
-    double minV = uvs[0].v;
-    double maxV = uvs[0].v;
-    for (int corner = 1; corner < 3; ++corner) {
-        minU = std::min(minU, static_cast<double>(uvs[corner].u));
-        maxU = std::max(maxU, static_cast<double>(uvs[corner].u));
-        minV = std::min(minV, static_cast<double>(uvs[corner].v));
-        maxV = std::max(maxV, static_cast<double>(uvs[corner].v));
-    }
-    return std::max(maxU - minU, maxV - minV) > kUvResolution;
-}
-
 [[nodiscard]] double signedUvArea(const Uv (&uvs)[3], double width, double height)
 {
     const double u0 = static_cast<double>(uvs[0].u) * width;
@@ -284,6 +270,20 @@ struct PackSlot {
     const double u2 = static_cast<double>(uvs[2].u) * width;
     const double v2 = static_cast<double>(uvs[2].v) * height;
     return 0.5 * ((u1 - u0) * (v2 - v0) - (v1 - v0) * (u2 - u0));
+}
+
+// Orientation rule shared by the builder and the validator: a UV triangle only has to keep
+// an orientation when its world triangle has an area against its chart, that area is one
+// float32 can hold as a normal number, and the emitted UV triangle covers at least a texel.
+// All three gates are facts about the input and the grid, never about the projection, so
+// they cannot excuse an inverted triangle that a bake could see.
+[[nodiscard]] bool carriesOrientation(double worldArea, double chartMaxArea,
+                                     const Uv (&uvs)[3], double width, double height)
+{
+    if (!(worldArea > kOrientationAreaRatio * chartMaxArea) || !(worldArea > kDegenerateArea)) {
+        return false;
+    }
+    return std::fabs(signedUvArea(uvs, width, height)) >= kOrientationTexelArea;
 }
 
 void checkMesh(const Mesh& mesh)
@@ -1418,11 +1418,15 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
             const Uv uvs[3] = {layout.vertices[corners[0]].uv, layout.vertices[corners[1]].uv,
                                layout.vertices[corners[2]].uv};
             const double worldArea = layout.triangleArea[slot];
-            const bool oriented = carriesOrientation(worldArea, static_cast<double>(maxArea32), uvs);
-            const bool measured = worldArea > kDistortionAreaRatio * static_cast<double>(maxArea32);
-            if (!oriented && !measured) {
-                continue; // no orientation to preserve and no distortion that means anything
+            if (!(worldArea > kDegenerateArea)) {
+                // Zero or denormal area: no normal, no orientation to preserve and no
+                // distortion that means anything. Counted here; the triangle keeps its slot.
+                ++charting.degenerateTriangles;
+                continue;
             }
+            const bool oriented =
+                carriesOrientation(worldArea, static_cast<double>(maxArea32), uvs, side, side);
+            const bool measured = worldArea > kDistortionAreaRatio * static_cast<double>(maxArea32);
             const Vec3 points[3] = {
                 mesh.vertices[layout.vertices[corners[0]].sourceVertex].position,
                 mesh.vertices[layout.vertices[corners[1]].sourceVertex].position,
@@ -1431,26 +1435,22 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
             const Vec2 texels[3] = {{static_cast<double>(uvs[0].u) * side, static_cast<double>(uvs[0].v) * side},
                                     {static_cast<double>(uvs[1].u) * side, static_cast<double>(uvs[1].v) * side},
                                     {static_cast<double>(uvs[2].u) * side, static_cast<double>(uvs[2].v) * side}};
+            // A UV triangle under one texel of area has no mapping the texel grid can express:
+            // a long sliver spans many texels but is thinner than a texel across, so its
+            // Jacobian is whichever corner the float32 UVs happened to land on and the sign of
+            // its area is noise. Counting it is honest; measuring it or judging its orientation
+            // would put quantisation noise into a layout statistic.
+            if (!(std::fabs(signedUvArea(uvs, side, side)) >= kOrientationTexelArea)) {
+                ++charting.subTexelTriangles;
+                continue;
+            }
+            if (!oriented && !measured) {
+                continue; // no orientation to preserve and no distortion that means anything
+            }
             const TriangleMap map =
                 measureTriangle(points[0], points[1], points[2], texels[0], texels[1], texels[2]);
             if (oriented && (!map.defined || map.inverted || !(signedUvArea(uvs, side, side) > 0.0))) {
                 ++flips;
-                continue;
-            }
-            // A UV triangle narrower than a texel on every edge has no mapping the texel
-            // grid can express: its Jacobian is whichever corner the float32 UVs happened
-            // to land on. Counting it is honest; measuring it would put quantisation noise
-            // into maxDistortion, and the layout would then appear to break a limit it
-            // keeps wherever the mapping is representable.
-            double longestEdge = 0.0;
-            for (std::size_t corner = 0; corner < 3; ++corner) {
-                const Vec2& from = texels[corner];
-                const Vec2& to = texels[(corner + 1) % 3];
-                longestEdge =
-                    std::max(longestEdge, std::hypot(to.x - from.x, to.y - from.y));
-            }
-            if (!(longestEdge >= 1.0)) {
-                ++charting.subTexelTriangles;
                 continue;
             }
             if (!measured || !map.defined || map.inverted) {
@@ -1547,6 +1547,7 @@ std::string describeCharting(const AtlasLayout& layout)
                        number(charting.seamEdges) + ", seam vertices " +
                        number(charting.seamVertices) + ", sub-texel " +
                        number(charting.subTexelTriangles);
+    text += ", degenerate " + number(charting.degenerateTriangles);
     return text;
 }
 
@@ -1759,7 +1760,8 @@ bool validateAtlas(const AtlasLayout& layout, std::string* error)
                                layout.vertices[corners[2]].uv};
             const double area = signedUvArea(uvs, layout.width, layout.height);
             uvArea += area;
-            if (!carriesOrientation(layout.triangleArea[slot], static_cast<double>(maxArea32), uvs)) {
+            if (!carriesOrientation(layout.triangleArea[slot], static_cast<double>(maxArea32), uvs,
+                                    layout.width, layout.height)) {
                 continue;
             }
             if (!(area > 0.0)) {

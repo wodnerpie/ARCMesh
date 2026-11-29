@@ -106,12 +106,18 @@ struct AtlasChartingStats {
     // appear more than once because they lie on a chart boundary.
     std::uint32_t seamEdges = 0;
     std::uint32_t seamVertices = 0;
-    // Triangles whose emitted UV triangle is under one texel on every edge. The texel grid
+    // Triangles whose emitted UV triangle is under one texel of area. The texel grid
     // cannot hold them, so their measured distortion is quantisation noise: they are
     // counted here and left out of maxDistortion and meanDistortion. A non-zero count means
     // the atlas is too small to resolve that much of the surface, which is an atlas size
     // problem and not a charting one, so it is reported instead of measured.
     std::uint32_t subTexelTriangles = 0;
+    // Triangles whose world area is zero or a float32 denormal. They keep their slots, so
+    // the chart partition stays total, but they have no normal: they are left out of the
+    // flip test and of maxDistortion/meanDistortion and counted here instead. A chart made
+    // only of them gets a one texel island with every UV on its centre, so the UVs stay
+    // finite and inside the atlas.
+    std::uint32_t degenerateTriangles = 0;
 };
 
 struct AtlasLayout {
@@ -148,13 +154,18 @@ struct AtlasLayout {
 };
 
 // One log line for a charting run: chart count, growth refusals, split reasons, the cone
-// the charts were grown with and the chart size histogram. An empty layout gives a line
-// of zeros.
+// the charts were grown with, the chart size histogram and the triangles that were left out
+// of the statistics. An empty layout gives a line of zeros.
+//
+// Plain text: no surrounding quotes and no character a bare JSON string could not carry, so
+// the caller owns the quoting. A caller that wraps the result in quotes gets exactly one
+// pair, and a caller that escapes it gets a valid string either way.
 [[nodiscard]] std::string describeCharting(const AtlasLayout& layout);
 
 // One log line when the packer had to grow the atlas beyond the requested size, empty
 // otherwise. Growing is not a failure - some chart sets only fit in a larger atlas - but
-// it changes the texel size the caller asked for, so it must not happen silently.
+// it changes the texel size the caller asked for, so it must not happen silently. Plain
+// text on the same terms as describeCharting: the caller owns the quoting.
 [[nodiscard]] std::string describeAtlasGrowth(const AtlasLayout& layout);
 
 // Charts, parametrises and packs the mesh. Deterministic: the same input and
