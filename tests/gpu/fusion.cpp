@@ -4,6 +4,8 @@
 #include "testkit/fusion_scene.h"
 
 #include <algorithm>
+#include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -264,6 +266,152 @@ void testDeterminismAndTiles(DeviceContext& context)
     std::cout << "  deterministic + launch-split bit-exact over " << a.stats.totalVoxels << " voxels\n";
 }
 
+// Bit-level difference between two fused results, over exactly the fields the
+// determinism guarantee covers, compared as bits rather than with ==: a value
+// that is identical in both runs has to compare equal even when it is a NaN,
+// and a differing zero sign is still a difference.
+struct SplitDiff {
+    std::size_t sizeMismatch = 0;
+    std::size_t coordMismatch = 0;
+    std::size_t tsdfMismatch = 0;
+    std::size_t weightMismatch = 0;
+    std::size_t freeMismatch = 0;
+    double maxTsdfDiff = 0.0;
+    double maxWeightDiff = 0.0;
+};
+
+[[nodiscard]] std::uint32_t bitsOf(float value)
+{
+    return std::bit_cast<std::uint32_t>(value);
+}
+
+[[nodiscard]] SplitDiff diffSplits(const GpuFusionResult& left, const GpuFusionResult& right)
+{
+    SplitDiff diff;
+    if (left.coords.size() != right.coords.size() || left.tsdf.size() != right.tsdf.size() ||
+        left.weight.size() != right.weight.size() ||
+        left.freeCount.size() != right.freeCount.size()) {
+        diff.sizeMismatch = 1;
+        return diff;
+    }
+    for (std::size_t i = 0; i < left.coords.size(); ++i) {
+        if (left.coords[i] != right.coords[i]) {
+            ++diff.coordMismatch;
+        }
+    }
+    for (std::size_t i = 0; i < left.tsdf.size(); ++i) {
+        if (bitsOf(left.tsdf[i]) != bitsOf(right.tsdf[i])) {
+            ++diff.tsdfMismatch;
+            diff.maxTsdfDiff = std::max(diff.maxTsdfDiff,
+                                        std::fabs(static_cast<double>(left.tsdf[i]) -
+                                                  static_cast<double>(right.tsdf[i])));
+        }
+        if (bitsOf(left.weight[i]) != bitsOf(right.weight[i])) {
+            ++diff.weightMismatch;
+            diff.maxWeightDiff = std::max(diff.maxWeightDiff,
+                                          std::fabs(static_cast<double>(left.weight[i]) -
+                                                    static_cast<double>(right.weight[i])));
+        }
+        if (left.freeCount[i] != right.freeCount[i]) {
+            ++diff.freeMismatch;
+        }
+    }
+    return diff;
+}
+
+void printSplitDiff(std::string_view leftName, std::string_view rightName, const SplitDiff& diff)
+{
+    std::cout << "  " << leftName << " vs " << rightName << ':';
+    if (diff.sizeMismatch != 0) {
+        std::cout << " result sizes differ";
+    } else {
+        std::cout << " tsdf mismatch " << diff.tsdfMismatch << " (max " << diff.maxTsdfDiff
+                  << "), weight mismatch " << diff.weightMismatch << " (max " << diff.maxWeightDiff
+                  << "), freeCount mismatch " << diff.freeMismatch << ", coord mismatch "
+                  << diff.coordMismatch;
+    }
+    std::cout << '\n' << std::flush;
+}
+
+// The bit-determinism guarantee must not depend on where the launch split
+// falls. Three splits of the same input that differ in launch count and in
+// boundary alignment: a 1 ms target with minimumSlice 1 and maximumSlices
+// 1000000 (slices grow from a single voxel), a 1000 ms target with a slice
+// budget of one (a single dispatch for the whole job), and the default pacing.
+// A pass that accumulated across launches, reused a buffer between launches
+// without clearing it, or summed on the host in launch order would disagree
+// here. Comparing two calls under the same pacing cannot catch that: the pacer
+// reproduces the same split twice, which is why the guarantee held in isolation
+// and broke inside the GPU label.
+void testLaunchSplitDeterminism(DeviceContext& context)
+{
+    const Camera cam0 = testCamera(0, 0.0);
+    const Camera cam1 = testCamera(1, 0.4);
+    const std::vector<Surface> surfaces{{{0.0, 0.0, 1.0}, 2.0}};
+    const auto map0 = analyticDepthMap(cam0, surfaces);
+    const auto map1 = analyticDepthMap(cam1, surfaces);
+    const std::vector<FusionView> views{fusionView(cam0, map0), fusionView(cam1, map1)};
+    const GpuFusionOptions defaults;
+
+    struct Split {
+        std::string_view name;
+        LaunchPacing pacing;
+    };
+    // A slice budget of one is what makes the 1000 ms entry a single dispatch:
+    // the slice floor is the larger of minimumSlice and total / maximumSlices.
+    const Split splits[] = {
+        {"1 ms target, floor 1 voxel", LaunchPacing{std::chrono::milliseconds(1), 1, 1000000}},
+        {"1000 ms target, one slice", LaunchPacing{std::chrono::milliseconds(1000), 1, 1}},
+        {"default pacing", defaults.pacing},
+    };
+    constexpr std::size_t splitCount = sizeof(splits) / sizeof(splits[0]);
+
+    std::vector<GpuFusionResult> results;
+    results.reserve(splitCount);
+    std::vector<std::size_t> recorded;
+    recorded.reserve(splitCount);
+    for (const auto& split : splits) {
+        auto options = gpuOptionsFrom(baseOptions());
+        options.pacing = split.pacing;
+        // Pacing counters are cumulative per context and count drained batches,
+        // so clear them: the printed number then belongs to this call alone.
+        context.resetPacingStats();
+        results.push_back(arcmesh::fuseViewsGpu(context, views, options));
+        const auto stats = context.pacingStats();
+        recorded.push_back(stats.launches);
+        std::cout << "  " << split.name << ": " << stats.launches << " recorded launches, "
+                  << results.back().stats.totalVoxels << " voxels, "
+                  << results.back().stats.seconds << " s\n"
+                  << std::flush;
+    }
+
+    const std::size_t voxels = results.front().stats.totalVoxels;
+    require(voxels > 0, "Split comparison needs a non-empty voxel set.");
+    // Guard the guard: the three pacings have to produce different splits, or a
+    // green run would prove nothing about split independence.
+    require(recorded[1] == 1, "The 1000 ms pacing must come out as one launch.");
+    require(recorded[0] > recorded[1],
+            "The 1 ms pacing must produce a larger launch count than one launch.");
+
+    bool identical = true;
+    for (std::size_t a = 0; a < splitCount; ++a) {
+        for (std::size_t b = a + 1; b < splitCount; ++b) {
+            require(results[a].stats.totalVoxels == results[b].stats.totalVoxels,
+                    "The launch split must not change the allocated voxel set.");
+            const SplitDiff diff = diffSplits(results[a], results[b]);
+            printSplitDiff(splits[a].name, splits[b].name, diff);
+            identical = identical && diff.sizeMismatch == 0 && diff.coordMismatch == 0 &&
+                        diff.tsdfMismatch == 0 && diff.weightMismatch == 0 &&
+                        diff.freeMismatch == 0;
+        }
+    }
+    // coords are compared too: equal coords mean the split did not change the
+    // block set or the key-sorted order the flat list is built in.
+    require(identical,
+            "tsdf, weight, freeCount and coords must be bit-identical across launch splits.");
+    std::cout << "  bit-identical over " << voxels << " voxels across " << splitCount << " splits\n";
+}
+
 // Higher-resolution memory bound: 640x480 views, voxelSize 0.01.
 void testHighResMemory(DeviceContext& context)
 {
@@ -342,6 +490,7 @@ int main()
         run("plane fusion parity", [&] { testParityPlane(context); });
         run("rod fusion parity", [&] { testParityRod(context); });
         run("determinism and tiles", [&] { testDeterminismAndTiles(context); });
+        run("launch split determinism", [&] { testLaunchSplitDeterminism(context); });
         run("high-res memory", [&] { testHighResMemory(context); });
         run("invalid inputs and no leak", [&] { testInvalidInputs(context); });
         std::cout << "All GPU fusion tests passed.\n";

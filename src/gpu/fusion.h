@@ -20,8 +20,11 @@ struct GpuFusionOptions {
     std::uint32_t minFreeCount = 1;
     std::uint32_t pixelStride = 1;
     // How the integration pass is split into device launches. Each voxel is one
-    // work item that writes its own state once, so any policy is bit-identical
-    // while short slices keep the display responsive.
+    // work item that writes its own state once, and every launch has the same
+    // fixed shape (see fusionWorkGroupSize), so any policy is bit-identical
+    // while short slices keep the display responsive. tests/gpu/fusion.cpp pins
+    // that over three pacings: 1 ms with a one-voxel floor, a single launch, and
+    // this default.
     LaunchPacing pacing{.target = std::chrono::microseconds(2500),
                         .minimumSlice = 1024,
                         .maximumSlices = 4096};
