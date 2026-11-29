@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -604,10 +605,19 @@ void testMetricsOnPerfectBake()
         arcmesh::evaluateTexture(scene.mesh, scene.layout, scene.texture, &scene.view, 1, &heldOut,
                                  1);
 
-    // Chart rectangles: {0, 0, 30, 64} and {34, 0, 30, 64} of a 64 by 64 atlas.
+    // Chart rectangles: {0, 0, 30, 64} and {34, 0, 30, 64} of a 64 by 64 atlas. Both
+    // fractions are 1 here because this fixture paints whole rectangles and every texel
+    // centre inside a rectangle is also inside one of its chart's triangles.
     const double expectedCoverage = (30.0 * 64.0 + 30.0 * 64.0) / (64.0 * 64.0);
     requireNear(metrics.coverage, expectedCoverage, 1e-12, "Coverage must be the chart area");
-    requireNear(metrics.validFraction, 1.0, 1e-12, "Every texel inside a chart is observed");
+    requireNear(metrics.coverageFractionOfTexelsInsideTriangles, 1.0, 1e-12,
+                "Every texel inside a UV triangle is observed");
+    requireNear(metrics.rectFillFraction, 1.0, 1e-12, "Every texel inside a chart is observed");
+    require(metrics.triangleTexels > 0 && metrics.triangleTexels < metrics.rectangleTexels,
+            "A chart rectangle is the bounding box of its chart, so it holds texels no "
+            "triangle covers");
+    require(metrics.observedTexels == metrics.rectangleTexels,
+            "This fixture paints every rectangle texel");
     requireNear(metrics.meanSampleCount, 1.0, 1e-12, "One view contributed");
     // One texel spans mean(2 / 26, 4 / 60) world units and is seen at depth 5 through a
     // focal length of 64, which is 0.919 source pixels.
@@ -655,8 +665,11 @@ void testMetricsOnPerfectBake()
             "Seam emphasis must not change coverage");
     require(tinted.rgb != render.rgb,
             "Seam emphasis must colour the two charts of the split atlas differently");
-    std::cout << "  perfect bake: coverage " << metrics.coverage << ", valid fraction "
-              << metrics.validFraction << ", footprint " << metrics.meanTexelFootprint
+    std::cout << "  perfect bake: coverage " << metrics.coverage << ", triangle coverage "
+              << metrics.coverageFractionOfTexelsInsideTriangles << " ("
+              << metrics.observedTexels << " of " << metrics.triangleTexels
+              << "), rect fill " << metrics.rectFillFraction << ", footprint "
+              << metrics.meanTexelFootprint
               << " px/texel, seam pairs " << metrics.seamSamples << " (error "
               << metrics.seamErrorMean << "), leakage " << metrics.leakedTexels
               << ", sharpness " << metrics.sharpnessRatio << ", held-out PSNR "
@@ -937,13 +950,13 @@ void testSyntheticRigCameras()
                  "area)\n";
 }
 
-// The milestone evidence the analytic rig exists for: with one texel density and eight
-// synthetic views of a sphere, no texel inside a chart rectangle may be left unobserved.
-// The assertion needs buildAtlas and bakeTexture, which belong to the other T022
-// workstreams. While those are stubs it reports SKIPPED with the reason instead of
-// passing vacuously; the moment they exist the same code asserts for real.
-bool testSyntheticBakeLeavesNoHole()
+// The milestone evidence the analytic rig exists for, now against the real atlas and bake:
+// eight synthetic views of a sphere at one texel density, a bake, and the three numbers
+// that say whether the texture is usable. The sharpness comparison runs at two atlas
+// sizes because a measure that falls as the atlas gets finer is measuring aliasing.
+void testRealPipelineCoverageAndSharpness()
 {
+    const auto start = std::chrono::steady_clock::now();
     // The command's analytic sphere at resolution 24: voxel 2 / (24 - 8).
     const Mesh mesh = analyticalSphere(2.0 / (24.0 - 2.0 * 4.0), 24);
     require(!mesh.triangles.empty(), "The analytic sphere must extract.");
@@ -952,50 +965,143 @@ bool testSyntheticBakeLeavesNoHole()
     const std::vector<Camera> cameras = arcmesh::syntheticCameras(mesh, rig);
     const std::vector<arcmesh::testkit::PreparedView> prepared =
         arcmesh::testkit::prepareSyntheticViews(mesh, cameras, axes, rig);
-    std::vector<arcmesh::BakeSourceView> sources =
+    const std::vector<arcmesh::BakeSourceView> sources =
         arcmesh::testkit::bakeSourceViews(prepared);
 
-    arcmesh::AtlasOptions atlasOptions;
-    atlasOptions.targetAtlasSize = 256;
-    atlasOptions.gutter = 4;
-    arcmesh::AtlasLayout layout;
-    arcmesh::Texture texture;
-    try {
-        layout = arcmesh::buildAtlas(mesh, atlasOptions);
-        texture = arcmesh::bakeTexture(mesh, layout, sources.data(), sources.size(), {});
-    } catch (const std::runtime_error& error) {
-        const std::string message = error.what();
-        if (message.find("not implemented yet") == std::string::npos) {
-            throw;
+    struct Result {
+        arcmesh::AtlasLayout layout;
+        arcmesh::Texture texture;
+        arcmesh::TextureMetrics metrics;
+        std::size_t magenta = 0;
+        std::size_t covered = 0;
+    };
+    const auto runAtlas = [&](std::uint32_t size) {
+        Result result;
+        arcmesh::AtlasOptions atlasOptions;
+        atlasOptions.targetAtlasSize = size;
+        atlasOptions.gutter = 4;
+        result.layout = arcmesh::buildAtlas(mesh, atlasOptions);
+        arcmesh::BakeOptions bakeOptions;
+        bakeOptions.gutterDilation = 4;
+        result.texture =
+            arcmesh::bakeTexture(mesh, result.layout, sources.data(), sources.size(), bakeOptions);
+        result.metrics = arcmesh::evaluateTexture(mesh, result.layout, result.texture,
+                                                  sources.data(), sources.size(), nullptr, 0);
+        // A render from one rig camera: no hole may read as magenta anywhere.
+        const arcmesh::RenderedView render =
+            arcmesh::renderTextured(mesh, result.layout, result.texture, cameras.front());
+        for (std::size_t index = 0; index < render.coverage.size(); ++index) {
+            if (render.coverage[index] == 0) {
+                continue;
+            }
+            ++result.covered;
+            const bool isMagenta = render.rgb[index * 3 + 0] == 1.0f &&
+                                   render.rgb[index * 3 + 1] == 0.0f &&
+                                   render.rgb[index * 3 + 2] == 1.0f;
+            result.magenta += isMagenta ? 1 : 0;
         }
-        std::cout << "  deferred: " << message << '\n';
-        return false;
-    }
-    require(!layout.charts.empty(), "The atlas must produce charts.");
-    std::size_t rectangleTexels = 0;
-    std::size_t unobserved = 0;
-    for (const auto& chart : layout.charts) {
-        for (std::uint32_t y = chart.rect[1];
-             y < std::min(layout.height, chart.rect[1] + chart.rect[3]); ++y) {
-            for (std::uint32_t x = chart.rect[0];
-                 x < std::min(layout.width, chart.rect[0] + chart.rect[2]); ++x) {
-                ++rectangleTexels;
-                unobserved += texture.valid[texture.index(x, y)] == 0 ? 1 : 0;
+        return result;
+    };
+
+    const Result small = runAtlas(256);
+    const Result large = runAtlas(512);
+    // A deliberately blurred copy of the same bake: if the slope did not fall, it would
+    // not be measuring sharpness at all.
+    arcmesh::Texture blurred = small.texture;
+    for (std::uint32_t y = 0; y + 2 < blurred.height; ++y) {
+        for (std::uint32_t x = 0; x + 2 < blurred.width; ++x) {
+            if (blurred.valid[static_cast<std::size_t>(y) * blurred.width + x] == 0) {
+                continue;
+            }
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                double sum = 0.0;
+                for (std::uint32_t dy = 0; dy < 3; ++dy) {
+                    for (std::uint32_t dx = 0; dx < 3; ++dx) {
+                        const std::size_t sourceIndex =
+                            (static_cast<std::size_t>(y) + dy) * small.texture.width + x + dx;
+                        sum += small.texture.rgb[sourceIndex * 3 + channel];
+                    }
+                }
+                const std::size_t targetIndex = static_cast<std::size_t>(y) * blurred.width + x;
+                blurred.rgb[targetIndex * 3 + channel] = static_cast<float>(sum / 9.0);
             }
         }
     }
-    require(rectangleTexels > 1000, "The atlas must have a real chart area to check.");
-    const double fraction = static_cast<double>(unobserved) / static_cast<double>(rectangleTexels);
-    require(fraction <= 0.02,
-            "Eight synthetic views must leave almost no chart-rectangle texel unobserved.");
-    std::cout << "  synthetic bake: " << layout.charts.size() << " charts, " << rectangleTexels
-              << " chart-rectangle texels, " << unobserved << " unobserved ("
-              << 100.0 * fraction << "%), valid " << texture.valid.size() << " texels\n";
-    return true;
+    const arcmesh::TextureMetrics blurredMetrics =
+        arcmesh::evaluateTexture(mesh, small.layout, blurred, sources.data(), sources.size(),
+                                 nullptr, 0);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    // Print before asserting: a failed threshold is only diagnosable with the numbers.
+    std::cout << "  real pipeline: atlas " << small.layout.width << ": triangle coverage "
+              << small.metrics.coverageFractionOfTexelsInsideTriangles << ", rect fill "
+              << small.metrics.rectFillFraction << ", sharpness " << small.metrics.sharpnessRatio
+              << ", magenta " << small.magenta << " of " << small.covered;
+    std::cout << "; atlas " << large.layout.width << ": triangle coverage "
+              << large.metrics.coverageFractionOfTexelsInsideTriangles << ", rect fill "
+              << large.metrics.rectFillFraction << ", sharpness " << large.metrics.sharpnessRatio
+              << ", magenta " << large.magenta << " of " << large.covered << ", footprint "
+              << large.metrics.meanTexelFootprint << " px/texel, " << seconds << " s\n";
+    std::cout << "  sharpness on " << small.metrics.sharpnessPairs << " texel pairs, "
+              << blurredMetrics.sharpnessPairs << " for the blurred copy: "
+              << small.metrics.sharpnessRatio << " sharp against "
+              << blurredMetrics.sharpnessRatio << " blurred\n";
+    require(small.metrics.coverageFractionOfTexelsInsideTriangles > 0.99,
+            "Eight synthetic views must fill the triangle-covered texels at atlas 256.");
+    require(large.metrics.coverageFractionOfTexelsInsideTriangles > 0.99,
+            "Eight synthetic views must fill the triangle-covered texels at atlas 512.");
+    require(small.metrics.rectFillFraction < small.metrics.coverageFractionOfTexelsInsideTriangles,
+            "A chart rectangle is a bounding box, so its fill fraction must be the smaller one.");
+    require(small.covered > 10000 && large.covered > 10000,
+            "The render must cover the sphere.");
+    require(small.magenta == 0, "A fully baked atlas must render no magenta at atlas 256.");
+    require(large.magenta == 0, "A fully baked atlas must render no magenta at atlas 512.");
+    require(large.metrics.sharpnessRatio >= 0.9 * small.metrics.sharpnessRatio,
+            "Sharpness must not fall as the atlas gets finer.");
+    require(small.metrics.sharpnessRatio > 0.85 && large.metrics.sharpnessRatio > 0.85,
+            "A bake that resolves its footprint must reproduce most of the source detail.");
+    require(blurredMetrics.sharpnessRatio < 0.8 * small.metrics.sharpnessRatio,
+            "A blurred atlas must score a lower sharpness than the bake it came from.");
+    require(seconds < 10.0, "The real pipeline test must stay under ten seconds.");
+}
+
+// A gutter texel carries a colour the bake copied from an observed texel, so it renders
+// that colour; only a texel that is neither observed nor gutter is a hole.
+void testGutterRendersItsColour()
+{
+    const Mesh mesh = arcmesh::testkit::quadMesh({0.0, 0.0, 1.0}, {16.0, 0.0, 1.0},
+                                                 {16.0, 16.0, 1.0}, {0.0, 16.0, 1.0},
+                                                 {0.0, 0.0, -1.0});
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(mesh, 4);
+    const float colours[4][3] = {{1.0f, 0.0f, 0.0f},
+                                 {0.0f, 1.0f, 0.0f},
+                                 {0.0f, 0.0f, 1.0f},
+                                 {1.0f, 1.0f, 1.0f}};
+    const Camera camera = unitScaleCamera(16, 16);
+
+    // Texel (0, 0) holds a copy of the red neighbour: invalid, gutter, red.
+    Texture gutter = arcmesh::testkit::quadrantTexture(4, colours);
+    gutter.valid[0] = 0;
+    gutter.gutter[0] = 1;
+    const RenderedView withGutter = arcmesh::renderTextured(mesh, layout, gutter, camera);
+    const float red[3] = {1.0f, 0.0f, 0.0f};
+    requireColour(withGutter, 3, 3, red, 1e-6,
+                  "A gutter texel must render the colour the bake copied into it");
+
+    // Clear the gutter flag and the same texel is a hole again.
+    Texture hole = gutter;
+    hole.gutter[0] = 0;
+    const RenderedView withoutGutter = arcmesh::renderTextured(mesh, layout, hole, camera);
+    const float magenta[3] = {1.0f, 0.0f, 1.0f};
+    requireColour(withoutGutter, 3, 3, magenta, 0.0,
+                  "Neither valid nor gutter is a hole, and a hole is magenta");
+    std::cout << "  gutter: invalid gutter texel renders (" << withGutter.rgb[(3 * 16 + 3) * 3]
+              << ", " << withGutter.rgb[(3 * 16 + 3) * 3 + 1] << ", "
+              << withGutter.rgb[(3 * 16 + 3) * 3 + 2] << "), the same texel without its gutter "
+                 "flag renders magenta\n";
 }
 
 std::size_t passed = 0;
-std::size_t skipped = 0;
 
 template <class Action>
 void run(std::string_view name, Action action)
@@ -1003,20 +1109,6 @@ void run(std::string_view name, Action action)
     action();
     ++passed;
     std::cout << "PASS " << name << '\n';
-}
-
-// A test that cannot run until another workstream's module exists says so instead of
-// counting as a pass.
-template <class Action>
-void runDeferred(std::string_view name, Action action)
-{
-    if (action()) {
-        ++passed;
-        std::cout << "PASS " << name << '\n';
-    } else {
-        ++skipped;
-        std::cout << "SKIP " << name << " (pipeline still a stub)\n";
-    }
 }
 
 void testSyntheticAlbedoIsWorldSpace()
@@ -1081,9 +1173,9 @@ int main()
         run("per-view visibility accounting", testViewVisibilityAccounting);
         run("synthetic rig cameras", testSyntheticRigCameras);
         run("synthetic albedo is world space", testSyntheticAlbedoIsWorldSpace);
-        runDeferred("synthetic bake leaves no hole", testSyntheticBakeLeavesNoHole);
-        std::cout << "All raster tests passed: " << passed << " executed, " << skipped
-                  << " skipped.\n";
+        run("gutter renders its colour", testGutterRendersItsColour);
+        run("real pipeline coverage and sharpness", testRealPipelineCoverageAndSharpness);
+        std::cout << "All raster tests passed: " << passed << " tests." << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Raster test failed: " << error.what() << '\n';

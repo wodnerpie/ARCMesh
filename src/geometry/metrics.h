@@ -24,9 +24,20 @@ inline constexpr double maximumPsnr = 100.0;
 // notes. Every scalar says what it is measured over and in which colour space;
 // a metric without a stated convention is a metric that cannot be compared.
 struct TextureMetrics {
-    // Atlas level.
+    // Atlas level. Two coverage numbers with two different denominators, because they
+    // answer two different questions and only one of them is about the bake:
+    //  - coverageFractionOfTexelsInsideTriangles is observed texels over texel centres
+    //    that lie inside some UV triangle, i.e. over the texels a bake could fill at
+    //    all. A low value here is a bake hole.
+    //  - rectFillFraction is observed texels over chart rectangle area. A rectangle is
+    //    the bounding box of a projected chart, so part of it can never be covered by
+    //    that chart's triangles; a low value is a packing inefficiency, not a defect.
     double coverage = 0.0;             // chart rectangle area / atlas area
-    double validFraction = 0.0;        // observed texels / texels inside chart rectangles
+    double coverageFractionOfTexelsInsideTriangles = 0.0;
+    double rectFillFraction = 0.0;
+    std::size_t observedTexels = 0;    // valid texels anywhere in the atlas
+    std::size_t triangleTexels = 0;    // texel centres inside some UV triangle
+    std::size_t rectangleTexels = 0;   // texel centres inside some chart rectangle
     double meanSampleCount = 0.0;      // over observed texels
     double meanTexelFootprint = 0.0;   // source pixels per texel, over observed texels
     double chartDistortionMax = 0.0;   // worst |s1 / s2 - 1| over all charts
@@ -48,10 +59,13 @@ struct TextureMetrics {
     std::size_t leakedTexelsFromOcclusion = 0;
     double leakageFraction = 0.0;
 
-    // Blur, as the sharpness ratio of the atlas against the source images it was
-    // baked from: 1 means the atlas holds as much high-frequency energy as the
-    // projection of the sources, below 1 means the bake averaged detail away.
+    // Blur, as the slope that best maps the sources' first differences onto the
+    // atlas': 1 means the atlas reproduces the detail its texel footprint can
+    // carry, below 1 means the bake averaged detail away, above 1 means it
+    // invented detail. Pairs is how many texel pairs the slope was fitted on, so a
+    // slope fitted on nothing is recognisable.
     double sharpnessRatio = 0.0;
+    std::size_t sharpnessPairs = 0;
 
     // Held-out reconstruction quality over the covered pixels of a view that was
     // not used for baking. Luminance PSNR in sRGB-encoded values with the atlas
@@ -81,8 +95,15 @@ struct HeldOutView {
 //    skipped rather than counted as agreement;
 //  - the texel footprint is the world size of a texel times the source focal
 //    length divided by the camera-z depth of the sample in the view the bake chose;
-//  - the sharpness ratio is the mean |luminance minus the 4-neighbour mean| of the
-//    atlas against the same measure of the sources resampled into atlas space;
+//  - the sharpness ratio is the least-squares slope between the atlas' and the
+//    sources' first differences along the atlas grid, so it is the fraction of the
+//    source detail amplitude the atlas reproduces. The source reference is read at
+//    the pyramid level whose scale factor matches the texel footprint, which is the
+//    level the bake reads, so both fields carry the same band limit and the number
+//    does not drift with atlas size. A high-pass of both fields would drift: its
+//    energy at a hard albedo edge depends on how finely the atlas samples that edge,
+//    not on how sharp the bake is, so it would fall as the atlas improved. Uncorrelated
+//    bake noise contributes to neither term of the slope, so speckle cannot fake it;
 //  - held-out error is measured on sRGB-encoded luminance in [0, 1], masked to
 //    pixels the render covers and the truth image has alpha > 0.5 for, and SSIM is
 //    a single global window over exactly those pixels.

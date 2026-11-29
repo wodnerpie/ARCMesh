@@ -144,6 +144,11 @@ struct Fragment {
 // nearest texel is invalid: a hole must never read as black paint, and it must not
 // be averaged away by its neighbours either. Valid taps are renormalised so an
 // observed texel does not darken towards a hole.
+// Bilinear atlas sample, v downwards, clamped at the edges. Returns false only for a
+// texel that is neither observed nor gutter padding: a gutter texel holds a colour the
+// bake copied from an observed texel, so it must render that colour, and only a true
+// hole becomes magenta. Valid taps are renormalised so an observed texel does not
+// darken towards a hole.
 [[nodiscard]] bool sampleAtlas(const Texture& texture, double u, double v, float out[3])
 {
     const std::uint32_t width = texture.width;
@@ -152,6 +157,10 @@ struct Fragment {
         texture.valid.size() != texture.texelCount()) {
         return false;
     }
+    const bool hasGutter = texture.gutter.size() == texture.texelCount();
+    const auto usable = [&](std::size_t texel) {
+        return texture.valid[texel] != 0 || (hasGutter && texture.gutter[texel] != 0);
+    };
     const double x = u * static_cast<double>(width) - 0.5;
     const double y = v * static_cast<double>(height) - 0.5;
     const auto clampIndex = [](double value, std::uint32_t extent) {
@@ -160,8 +169,8 @@ struct Fragment {
             std::min<std::int64_t>(std::max<std::int64_t>(index, 0),
                                    static_cast<std::int64_t>(extent) - 1));
     };
-    if (texture.valid[static_cast<std::size_t>(clampIndex(y, height)) * width +
-                      clampIndex(x, width)] == 0) {
+    if (!usable(static_cast<std::size_t>(clampIndex(y, height)) * width +
+                clampIndex(x, width))) {
         return false;
     }
     const double floorX = std::floor(x);
@@ -192,7 +201,7 @@ struct Fragment {
         std::uint32_t tapY = 0;
         tap(floorX + offsets[tapIndex][0], floorY + offsets[tapIndex][1], tapX, tapY);
         const std::size_t index = static_cast<std::size_t>(tapY) * width + tapX;
-        if (texture.valid[index] == 0) {
+        if (!usable(index)) {
             continue;
         }
         const float* colour = texture.rgb.data() + index * 3;

@@ -283,35 +283,75 @@ struct SurfaceSample {
     return Visibility::visible;
 }
 
-[[nodiscard]] const LinearImage* baseLevel(const BakeSourceView& view)
+// Bilinear read of a linear image, with the half-pixel convention the bake uses to
+// step from the base grid to a pyramid level, so a texel and its reference land on
+// the same surface point.
+[[nodiscard]] bool sampleImageBilinear(const LinearImage& image, double u, double v, float rgb[3])
 {
-    if (view.pyramid == nullptr || view.pyramid->levels.empty()) {
-        return nullptr;
-    }
-    const LinearImage& image = view.pyramid->levels.front().image;
-    if (image.width == 0 || image.height == 0 ||
-        image.rgba.size() != image.pixelCount() * 4) {
-        return nullptr;
-    }
-    return &image;
-}
-
-// Nearest source sample, which is what the sharpness comparison needs: a bilinear
-// read would smooth the reference and flatter a blurry bake.
-[[nodiscard]] bool sampleSourceNearest(const LinearImage& image, double u, double v, float rgb[3])
-{
-    const auto column = static_cast<std::int64_t>(std::floor(u + 0.5));
-    const auto row = static_cast<std::int64_t>(std::floor(v + 0.5));
-    if (column < 0 || row < 0 || column >= static_cast<std::int64_t>(image.width) ||
-        row >= static_cast<std::int64_t>(image.height)) {
+    if (image.width == 0 || image.height == 0 || !std::isfinite(u) || !std::isfinite(v)) {
         return false;
     }
-    const float* pixel = image.pixel(static_cast<std::uint32_t>(column),
-                                     static_cast<std::uint32_t>(row));
-    rgb[0] = pixel[0];
-    rgb[1] = pixel[1];
-    rgb[2] = pixel[2];
+    const double maxX = static_cast<double>(image.width) - 1.0;
+    const double maxY = static_cast<double>(image.height) - 1.0;
+    constexpr double kEdge = 1e-6;
+    if (u < -kEdge || v < -kEdge || u > maxX + kEdge || v > maxY + kEdge) {
+        return false;
+    }
+    u = std::clamp(u, 0.0, maxX);
+    v = std::clamp(v, 0.0, maxY);
+    const auto x0 = static_cast<std::uint32_t>(std::floor(u));
+    const auto y0 = static_cast<std::uint32_t>(std::floor(v));
+    const auto x1 = std::min(x0 + 1, image.width - 1);
+    const auto y1 = std::min(y0 + 1, image.height - 1);
+    const double fx = u - static_cast<double>(x0);
+    const double fy = v - static_cast<double>(y0);
+    const float* p00 = image.pixel(x0, y0);
+    const float* p01 = image.pixel(x1, y0);
+    const float* p10 = image.pixel(x0, y1);
+    const float* p11 = image.pixel(x1, y1);
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+        const double top = p00[channel] * (1.0 - fx) + p01[channel] * fx;
+        const double bottom = p10[channel] * (1.0 - fx) + p11[channel] * fx;
+        rgb[channel] = static_cast<float>(top * (1.0 - fy) + bottom * fy);
+    }
     return true;
+}
+
+// The colour a texel's surface point shows in a source view, read at the band limit
+// the texel implies: the pyramid level whose scale factor is closest to the texel
+// footprint, which is the level the bake reads. Comparing against the raw image
+// instead would reward aliasing, because a hard albedo edge point-sampled at a fine
+// atlas density carries more high-frequency energy than any resampling can hold, and
+// the ratio would then fall as the atlas improved. With both fields at the same band
+// limit the ratio measures what it is for: how much of the detail the texel footprint
+// can carry survives the bake.
+[[nodiscard]] bool sampleSourceBandLimited(const Pyramid& pyramid, double u, double v,
+                                           double footprint, float rgb[3])
+{
+    if (pyramid.levels.empty()) {
+        return false;
+    }
+    const double target = std::max(footprint, 1e-6);
+    std::size_t best = 0;
+    double bestDistance = std::numeric_limits<double>::infinity();
+    for (std::size_t index = 0; index < pyramid.levels.size(); ++index) {
+        const double scale = pyramid.levels[index].scaleX;
+        const LinearImage& image = pyramid.levels[index].image;
+        if (!(scale > 0.0) || image.width == 0 || image.height == 0) {
+            continue;
+        }
+        const double distance = std::fabs(std::log(scale / target));
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = index;
+        }
+    }
+    const PyramidLevel& level = pyramid.levels[best];
+    if (!(level.scaleX > 0.0) || !(level.scaleY > 0.0)) {
+        return false;
+    }
+    return sampleImageBilinear(level.image, (u + 0.5) / level.scaleX - 0.5,
+                               (v + 0.5) / level.scaleY - 0.5, rgb);
 }
 
 struct MaskedErrors {
@@ -525,11 +565,15 @@ TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout, cons
     // Pass one over the texels: the surface each one observes, the view the bake took
     // it from, and the source luminance that view shows at that point. The projection
     // is cached per texel because pass two only needs the cached high-frequency field.
+    // The triangle test runs for every texel inside a chart rectangle, not only for the
+    // observed ones, because it is the denominator of the coverage that diagnoses a
+    // bake hole.
     std::vector<float> projectedLuminance(texels,
                                           std::numeric_limits<float>::quiet_NaN());
     std::size_t insideRectTexels = 0;
+    std::size_t insideTriangleTexels = 0;
+    std::size_t observedTriangleTexels = 0;
     std::size_t observed = 0;
-    std::size_t observedInsideRect = 0;
     double sampleCountSum = 0.0;
     double footprintSum = 0.0;
     std::size_t footprintCount = 0;
@@ -538,16 +582,19 @@ TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout, cons
             const std::size_t index = static_cast<std::size_t>(y) * width + x;
             const bool inRect = insideRect[index] != 0;
             insideRectTexels += inRect ? 1 : 0;
+            SurfaceSample sample;
+            const bool insideTriangle =
+                inRect && locateSurface(mesh, layout, grid, x, y, sample);
+            insideTriangleTexels += insideTriangle ? 1 : 0;
             if (texture.valid[index] == 0) {
                 continue;
             }
             ++observed;
-            observedInsideRect += inRect ? 1 : 0;
+            observedTriangleTexels += insideTriangle ? 1 : 0;
             sampleCountSum += texture.sampleCount.size() == texels
                                   ? static_cast<double>(texture.sampleCount[index])
                                   : 1.0;
-            SurfaceSample sample;
-            if (!locateSurface(mesh, layout, grid, x, y, sample)) {
+            if (!insideTriangle) {
                 continue;
             }
             const std::int32_t chosen =
@@ -561,14 +608,19 @@ TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout, cons
             const ProjectedPoint projected = project(view.camera, sample.world);
             if (projected.valid) {
                 const double focal = 0.5 * (view.camera.intrinsics.fx + view.camera.intrinsics.fy);
+                // A sample with no measurable footprint is compared at level zero.
+                const double footprint =
+                    projected.depth > 0.0 && sample.texelSize > 0.0
+                        ? sample.texelSize * focal / projected.depth
+                        : 1.0;
                 if (projected.depth > 0.0 && sample.texelSize > 0.0) {
-                    footprintSum += sample.texelSize * focal / projected.depth;
+                    footprintSum += footprint;
                     ++footprintCount;
                 }
-                const LinearImage* image = baseLevel(view);
-                if (image != nullptr) {
+                if (view.pyramid != nullptr) {
                     float rgb[3];
-                    if (sampleSourceNearest(*image, projected.u, projected.v, rgb)) {
+                    if (sampleSourceBandLimited(*view.pyramid, projected.u, projected.v, footprint,
+                                                rgb)) {
                         projectedLuminance[index] = static_cast<float>(linearLuminance(rgb));
                     }
                 }
@@ -584,9 +636,17 @@ TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout, cons
         }
     }
     metrics.coverage = static_cast<double>(insideRectTexels) / static_cast<double>(texels);
-    metrics.validFraction =
+    metrics.observedTexels = observed;
+    metrics.rectangleTexels = insideRectTexels;
+    metrics.triangleTexels = insideTriangleTexels;
+    metrics.coverageFractionOfTexelsInsideTriangles =
+        insideTriangleTexels == 0
+            ? 0.0
+            : static_cast<double>(observedTriangleTexels) /
+                  static_cast<double>(insideTriangleTexels);
+    metrics.rectFillFraction =
         insideRectTexels == 0 ? 0.0
-                              : static_cast<double>(observedInsideRect) /
+                              : static_cast<double>(observed) /
                                     static_cast<double>(insideRectTexels);
     metrics.meanSampleCount =
         observed == 0 ? 0.0 : sampleCountSum / static_cast<double>(observed);
@@ -596,80 +656,82 @@ TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout, cons
     metrics.meanTexelFootprint =
         footprintCount == 0 ? 0.0 : footprintSum / static_cast<double>(footprintCount);
 
-    // Pass two: high-frequency energy of the atlas against the sources resampled into
-    // atlas space. Both use |luminance - mean of the observed 4-neighbours|, so a blur
-    // in the bake lowers the numerator and leaves the denominator alone.
-    double atlasEnergy = 0.0;
-    std::size_t atlasSamples = 0;
-    double projectedEnergy = 0.0;
-    std::size_t projectedSamples = 0;
-    const auto neighbourMean = [&](const std::vector<float>& field, bool useTexture,
-                                   std::uint32_t x, std::uint32_t y, double& mean,
-                                   bool& valid) {
-        double sum = 0.0;
-        std::size_t count = 0;
-        const std::int32_t offsets[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-        for (const auto& offset : offsets) {
-            const auto nx = static_cast<std::int64_t>(x) + offset[0];
-            const auto ny = static_cast<std::int64_t>(y) + offset[1];
-            if (nx < 0 || ny < 0 || nx >= static_cast<std::int64_t>(width) ||
-                ny >= static_cast<std::int64_t>(height)) {
-                continue;
-            }
-            const std::size_t neighbour = static_cast<std::size_t>(ny) * width +
-                                          static_cast<std::size_t>(nx);
-            if (useTexture) {
-                if (texture.valid[neighbour] == 0) {
-                    continue;
-                }
-                sum += linearLuminance(texture.rgb.data() + neighbour * 3);
-            } else {
-                const float value = field[neighbour];
-                if (!(value == value)) {
-                    continue;
-                }
-                sum += value;
-            }
-            ++count;
+    // Pass two: how much of the source detail the atlas actually holds. The measure is
+    // the least-squares slope that maps the sources' first differences onto the atlas',
+    // which is the fraction of source detail amplitude the bake reproduces: 1 is
+    // faithful, below 1 is detail averaged away, above 1 is detail invented.
+    //
+    // A high-pass of both fields would be the wrong statistic here. Its energy at a hard
+    // albedo edge depends on how finely the atlas samples that edge, not on how sharp
+    // the bake is, so the ratio would fall as the atlas improved. A first difference is
+    // a gradient, and the slope removes the dependence on texel size because both fields
+    // carry the same band limit: the reference is read at the pyramid level whose scale
+    // factor matches the texel footprint, the level the bake itself reads. Uncorrelated
+    // bake noise adds to neither the cross term nor the reference term, so speckle
+    // cannot fake sharpness, and no texel has to be excluded by a heuristic.
+    std::vector<float> atlasLuminance(texels, std::numeric_limits<float>::quiet_NaN());
+    const auto usableAtlas = [&](std::size_t index) {
+        if (texture.valid.size() == texels && texture.valid[index] != 0) {
+            return true;
         }
-        valid = count > 0;
-        mean = count > 0 ? sum / static_cast<double>(count) : 0.0;
+        return texture.gutter.size() == texels && texture.gutter[index] != 0;
     };
+    for (std::size_t index = 0; index < texels; ++index) {
+        if (usableAtlas(index)) {
+            atlasLuminance[index] =
+                static_cast<float>(linearLuminance(texture.rgb.data() + index * 3));
+        }
+    }
+    double crossSum = 0.0;
+    double referenceSum = 0.0;
+    double atlasSum = 0.0;
+    std::size_t pairs = 0;
     for (std::uint32_t y = 0; y < height; ++y) {
         for (std::uint32_t x = 0; x < width; ++x) {
             const std::size_t index = static_cast<std::size_t>(y) * width + x;
-            if (texture.valid[index] != 0) {
-                double mean = 0.0;
-                bool valid = false;
-                neighbourMean(projectedLuminance, true, x, y, mean, valid);
-                if (valid) {
-                    atlasEnergy +=
-                        std::fabs(linearLuminance(texture.rgb.data() + index * 3) - mean);
-                    ++atlasSamples;
-                }
+            const float reference = projectedLuminance[index];
+            if (!(reference == reference)) {
+                continue;
             }
-            const float projected = projectedLuminance[index];
-            if (projected == projected) {
-                double mean = 0.0;
-                bool valid = false;
-                neighbourMean(projectedLuminance, false, x, y, mean, valid);
-                if (valid) {
-                    projectedEnergy += std::fabs(static_cast<double>(projected) - mean);
-                    ++projectedSamples;
+            const float atlas = atlasLuminance[index];
+            if (!(atlas == atlas)) {
+                continue;
+            }
+            // Forward differences only: a pair is counted once and no texel is read twice.
+            const std::int32_t offsets[2][2] = {{1, 0}, {0, 1}};
+            for (const auto& offset : offsets) {
+                const auto neighbourX = static_cast<std::int64_t>(x) + offset[0];
+                const auto neighbourY = static_cast<std::int64_t>(y) + offset[1];
+                if (neighbourX >= static_cast<std::int64_t>(width) ||
+                    neighbourY >= static_cast<std::int64_t>(height)) {
+                    continue;
                 }
+                const std::size_t neighbour = static_cast<std::size_t>(neighbourY) * width +
+                                              static_cast<std::size_t>(neighbourX);
+                const float neighbourReference = projectedLuminance[neighbour];
+                const float neighbourAtlas = atlasLuminance[neighbour];
+                if (!(neighbourReference == neighbourReference) ||
+                    !(neighbourAtlas == neighbourAtlas)) {
+                    continue;
+                }
+                const double referenceStep =
+                    static_cast<double>(reference) - static_cast<double>(neighbourReference);
+                const double atlasStep =
+                    static_cast<double>(atlas) - static_cast<double>(neighbourAtlas);
+                crossSum += atlasStep * referenceStep;
+                referenceSum += referenceStep * referenceStep;
+                atlasSum += atlasStep * atlasStep;
+                ++pairs;
             }
         }
     }
-    const double meanAtlasEnergy =
-        atlasSamples == 0 ? 0.0 : atlasEnergy / static_cast<double>(atlasSamples);
-    const double meanProjectedEnergy =
-        projectedSamples == 0 ? 0.0 : projectedEnergy / static_cast<double>(projectedSamples);
-    if (meanProjectedEnergy > 1e-12) {
-        metrics.sharpnessRatio = meanAtlasEnergy / meanProjectedEnergy;
+    if (referenceSum > 1e-12) {
+        metrics.sharpnessRatio = crossSum / referenceSum;
     } else {
-        // No detail anywhere is not blur; detail only in the sources is total loss.
-        metrics.sharpnessRatio = meanAtlasEnergy <= 1e-12 ? 1.0 : 0.0;
+        // No detail anywhere is not blur; detail only in the atlas is an invention.
+        metrics.sharpnessRatio = atlasSum <= 1e-12 ? 1.0 : 0.0;
     }
+    metrics.sharpnessPairs = pairs;
 
     // Seams: one source vertex that two charts place at different UVs is the same
     // surface point read twice, so the difference between the two atlas samples is the
