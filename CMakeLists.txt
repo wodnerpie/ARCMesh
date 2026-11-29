@@ -102,6 +102,9 @@ target_link_libraries(arcmesh PRIVATE arcmesh_gpu arcmesh_image arcmesh_colmap)
 add_library(arcmesh_nn STATIC
     # BEGIN T030 NN SOURCES
     src/nn/tensor.cpp
+    src/nn/ops.cpp
+    src/nn/conv.cpp
+    src/nn/optim.cpp
     # END T030 NN SOURCES
 )
 target_compile_features(arcmesh_nn PUBLIC cxx_std_20)
@@ -215,7 +218,11 @@ if(BUILD_TESTING)
     endforeach()
 
     # BEGIN T030 NN TESTS
-    add_executable(arcmesh_nn_tests tests/nn/tensor_tests.cpp)
+    add_executable(arcmesh_nn_tests
+        tests/nn/tensor_tests.cpp
+        tests/nn/gradcheck_tests.cpp
+        tests/nn/optim_tests.cpp
+        tests/nn/train_tests.cpp)
     set_target_properties(arcmesh_nn_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_features(arcmesh_nn_tests PRIVATE cxx_std_20)
     target_include_directories(arcmesh_nn_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

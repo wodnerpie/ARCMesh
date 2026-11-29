@@ -29,7 +29,7 @@ The following tasks are intended to be implemented sequentially with verifiable 
 
 ## Sprint 3 — trainable modules and surface
 
-- T030: tensor and explicit reverse graph, basic ops/AdamW, finite-difference tests and tiny training regression.
+- T030 (verified): float32 tensor with an explicit reverse-mode graph in `src/nn`, the op set Sprint 3 needs (elementwise with broadcasting, 2-D/batched matmul, softmax/logSoftmax, last-axis layer norm, conv2d and differentiable im2col), AdamW and SGD, central-difference checks for every differentiable op, the used-twice fan-out case, determinism and a tiny training regression. CPU only; GPU kernels are T035. See the [T030 section](../04_learning/native_training.md#t030-native-tensor-and-autograd).
 - T031: native CNN encoder, descriptor loss on local SfM tracks; run 1k step smoke, held-out registration comparison. Scale only if better.
 - T032: differentiable calibrated warp/correlation and compact stereo recurrent network; classical pseudo-label builder and RGB-only losses. Gradient and coverage checks before pilot.
 - T033: global hash SDF, tiny MLP, hash interpolation, SDF initialization and numerical spatial gradients. Tiny synthetic exact surface test (eval only).
