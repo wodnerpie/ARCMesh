@@ -149,19 +149,23 @@ void requireUsable(const AtlasLayout& layout, const Mesh& mesh, std::string_view
                     vertex.uv.v <= 1.0f,
                 std::string(label) + ": a UV is outside [0, 1]");
     }
-    // Every UV triangle of a mesh without degenerate triangles is positively oriented.
+    // Where the texel grid can hold a triangle, its UV area must be positive. Under one
+    // texel of area the sign is float32 noise, which is the same floor validateAtlas uses,
+    // so the helper cannot demand more than the validator promises.
     for (std::uint32_t slot = 0; slot < layout.triangles.size(); ++slot) {
-        if (!(layout.triangleArea[slot] > 0.0f)) {
-            continue;
-        }
         const auto& corners = layout.triangles[slot];
         const Uv& a = layout.vertices[corners[0]].uv;
         const Uv& b = layout.vertices[corners[1]].uv;
         const Uv& c = layout.vertices[corners[2]].uv;
-        const double area = 0.5 * ((static_cast<double>(b.u) - a.u) * (static_cast<double>(c.v) - a.v) -
-                                   (static_cast<double>(b.v) - a.v) * (static_cast<double>(c.u) - a.u));
+        const double area =
+            0.5 * ((static_cast<double>(b.u) - a.u) * (static_cast<double>(c.v) - a.v) -
+                   (static_cast<double>(b.v) - a.v) * (static_cast<double>(c.u) - a.u)) *
+            static_cast<double>(layout.width) * static_cast<double>(layout.height);
+        if (!(std::fabs(area) >= 1.0)) {
+            continue; // under a texel of area: no sign to check
+        }
         require(area > 0.0, std::string(label) + ": slot " + std::to_string(slot) +
-                                " is inverted, UV area " + std::to_string(area));
+                                " is inverted, UV area " + std::to_string(area) + " texels");
     }
     // Every UV a chart uses stays inside that chart's rectangle; the rectangle is convex,
     // so the whole triangle is inside it and the gutter is an actual margin.
@@ -941,6 +945,127 @@ void testSubTexelResolution()
                      "sub-texel: the limit holds where the mapping is representable");
 }
 
+// A mesh made of the ways a triangle can have no area: three coincident positions at
+// distinct indices, three collinear ones, one vertex named three times, and a sliver whose
+// world area is 1e-14. None of them can be oriented, and a layout must not be rejected for
+// the sign of a UV area that is float32 noise. They still keep their slots - sourceChart
+// stays total and chartTriangles stays a partition - and the count is reported.
+void testDegenerateTrianglesValidator()
+{
+    MeshBuilder builder;
+    addSquare(builder, 1.0, 0.0);
+    const std::uint32_t p0 = builder.add({2.25, 0.25, 0.0});
+    const std::uint32_t p1 = builder.add({2.25, 0.25, 0.0});
+    const std::uint32_t p2 = builder.add({2.25, 0.25, 0.0});
+    builder.triangle(p0, p1, p2);
+    const std::uint32_t q0 = builder.add({2.0, 0.0, 0.0});
+    const std::uint32_t q1 = builder.add({2.5, 0.5, 0.0});
+    const std::uint32_t q2 = builder.add({2.75, 0.75, 0.0});
+    builder.triangle(q0, q1, q2);
+    const std::uint32_t r0 = builder.add({2.75, 0.25, 0.0});
+    builder.triangle(r0, r0, r0);
+    // World area 0.5 * 1 * 2e-14 = 1e-14: a normal float, no area a texel could show.
+    const std::uint32_t t0 = builder.add({2.0, 2.0, 0.0});
+    const std::uint32_t t1 = builder.add({3.0, 2.0, 0.0});
+    const std::uint32_t t2 = builder.add({2.5, 2.0 + 2e-14, 0.0});
+    builder.triangle(t0, t1, t2);
+    const Mesh mesh = builder.mesh;
+
+    const AtlasLayout layout = arcmesh::buildAtlas(mesh);
+    printLayout("degenerate triangles", layout);
+    require(layout.triangles.size() == mesh.triangles.size(),
+            "degenerate: every triangle keeps its slot");
+    requireUsable(layout, mesh, "degenerate triangles");
+    require(layout.charting.degenerateTriangles == 3,
+            "degenerate: the zero-area triangles are counted, got " +
+                std::to_string(layout.charting.degenerateTriangles) + " of 4 degenerate ones");
+    require(layout.charting.subTexelTriangles >= 1,
+            "degenerate: the 1e-14 sliver is a normal float, so it is sub-texel, not degenerate");
+    require(layout.flippedTriangles == 0, "degenerate: no triangle is reported as flipped");
+
+    // Parts of the layout contract that a degenerate triangle must not break.
+    std::vector<std::uint32_t> slots = layout.chartTriangles;
+    std::sort(slots.begin(), slots.end());
+    for (std::size_t index = 0; index < slots.size(); ++index) {
+        require(slots[index] == index, "degenerate: chartTriangles is a partition of the triangles");
+    }
+    for (std::size_t triangle = 0; triangle < layout.sourceChart.size(); ++triangle) {
+        require(layout.sourceChart[triangle] < layout.charts.size(),
+                "degenerate: every source triangle has a chart, triangle " +
+                    std::to_string(triangle));
+    }
+    for (const auto& vertex : layout.vertices) {
+        require(std::isfinite(vertex.uv.u) && std::isfinite(vertex.uv.v),
+                "degenerate: every UV is finite");
+        require(vertex.uv.u >= 0.0f && vertex.uv.u <= 1.0f && vertex.uv.v >= 0.0f &&
+                    vertex.uv.v <= 1.0f,
+                "degenerate: every UV is inside the atlas");
+    }
+    // The rest of the mesh still gets texels: the square's charts carry area and its
+    // triangles a positive UV area.
+    double squareTexels = 0.0;
+    for (const auto& chart : layout.charts) {
+        if (chart.worldArea > 1e-3) {
+            squareTexels += chart.texelArea;
+            require(chart.texelArea >= 1.0, "degenerate: a chart with area gets at least a texel");
+        }
+    }
+    require(squareTexels > 0.0, "degenerate: the rest of the mesh still occupies the atlas");
+
+    // A real inversion must still be caught: swapping two corners of the square's largest
+    // triangle inverts a UV triangle many texels across.
+    AtlasLayout inverted = layout;
+    std::size_t worst = 0;
+    for (std::size_t slot = 0; slot < inverted.triangles.size(); ++slot) {
+        if (inverted.triangleArea[slot] > inverted.triangleArea[worst]) {
+            worst = slot;
+        }
+    }
+    std::swap(inverted.triangles[worst][1], inverted.triangles[worst][2]);
+    std::string error;
+    require(!arcmesh::validateAtlas(inverted, &error),
+            "degenerate: an inverted triangle a texel or more across is still rejected");
+    require(error.find("flipped") != std::string::npos,
+            "degenerate: the rejection names the flipped triangle, said: " + error);
+    const std::string report = arcmesh::describeCharting(layout);
+    require(report.find("degenerate 3") != std::string::npos,
+            "degenerate: the report carries the count, said: " + report);
+}
+
+// The two strings a layout exposes for a log line go into a JSON string, so they must not
+// carry a double quote or a backslash: those are the two characters a writer that does not
+// escape turns into an unparseable report, and the empty string on both sides of a stray
+// quote is what made every --json run unreadable.
+void testDescriptionsAreJsonSafe()
+{
+    const char quote = '"';
+    const char backslash = 92; // written as a code so no escape can be lost on the way in
+    const auto check = [quote, backslash](const AtlasLayout& layout, const std::string& label) {
+        const std::string charting = arcmesh::describeCharting(layout);
+        require(!charting.empty(), label + ": the charting line is not empty");
+        require(charting.find(quote) == std::string::npos,
+                label + ": the charting line carries no double quote, said: " + charting);
+        require(charting.find(backslash) == std::string::npos,
+                label + ": the charting line carries no backslash, said: " + charting);
+        require(charting.rfind("charts ", 0) == 0,
+                label + ": the charting line starts with its own text, not a quote, said: " +
+                    charting);
+        require(charting.back() != quote, label + ": the charting line does not end in a quote");
+        const std::string growth = arcmesh::describeAtlasGrowth(layout);
+        require(growth.find(quote) == std::string::npos,
+                label + ": the growth line carries no double quote, said: " + growth);
+        require(growth.find(backslash) == std::string::npos,
+                label + ": the growth line carries no backslash, said: " + growth);
+    };
+    AtlasOptions options;
+    options.targetAtlasSize = 256;
+    const AtlasLayout cube = arcmesh::buildAtlas(unitCube(), options);
+    check(cube, "cube descriptions");
+    const AtlasLayout sphere = arcmesh::buildAtlas(marchingCubesSphere(), options);
+    check(sphere, "sphere descriptions");
+    require(sphere.charts.size() > 1, "sphere descriptions: the sphere has many charts");
+}
+
 void testDeterminism()
 {
     const Mesh mesh = unitCube();
@@ -1129,6 +1254,8 @@ int main()
         run("noisy sphere", testNoisySphere);
         run("distortion at every atlas size", testDistortionAtEveryAtlasSize);
         run("sub-texel resolution", testSubTexelResolution);
+        run("degenerate triangles in the validator", testDegenerateTrianglesValidator);
+        run("descriptions are json safe", testDescriptionsAreJsonSafe);
         run("grouping and growth report", testGroupingAndGrowthReport);
         run("atlas that cannot hold the charts", testUnfittableAtlas);
         std::cout << "All atlas tests passed.\n";
