@@ -42,6 +42,12 @@ public:
     // triangle, which sits at t = 0 within rounding.
     [[nodiscard]] bool anyHit(const Vec3& origin, const Vec3& direction, double tMin,
                               double tMax) const;
+    // Same as anyHit but never reports skipTriangle - the bake passes the
+    // triangle the sample sits on. The open interval already excludes a hit at
+    // t = 0; excluding the index as well keeps the answer independent of how
+    // much rounding placed the sample off its own plane.
+    [[nodiscard]] bool anyHitExcept(const Vec3& origin, const Vec3& direction, double tMin,
+                                    double tMax, std::uint32_t skipTriangle) const;
     [[nodiscard]] RayHit firstHit(const Vec3& origin, const Vec3& direction, double tMin,
                                   double tMax) const;
 
@@ -64,6 +70,10 @@ private:
 
     std::vector<Vec3> positions_;
     std::vector<std::array<std::uint32_t, 3>> triangles_;
+    // Build order: slot -> index in triangles_. Leaves address a contiguous run
+    // of slots, so a leaf walk touches neighbouring triangles; RayHit::triangle
+    // is always the triangle_ index, never a slot.
+    std::vector<std::uint32_t> order_;
     std::vector<Node> nodes_;
 };
 

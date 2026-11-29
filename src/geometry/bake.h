@@ -61,9 +61,12 @@ struct BakeStats {
     std::size_t validTexels = 0;      // observed by at least one view
     std::size_t gutterTexels = 0;     // synthesized padding
     std::size_t noViewTexels = 0;     // projected but no view accepted
-    std::size_t rejectedFrustum = 0;
+    // Rejection counters are per (texel, view) evaluation, so with one view they
+    // equal texel counts and with several they count every refused view.
+    std::size_t rejectedFrustum = 0;      // outside the image rectangle
+    std::size_t rejectedBehindCamera = 0;  // at or behind the camera plane
     std::size_t rejectedBackface = 0;
-    std::size_t rejectedOccluded = 0;
+    std::size_t rejectedOccluded = 0;      // by the depth map or by the mesh
     std::size_t rejectedDisagreement = 0; // dropped by the consistency filter
     double meanSampleCount = 0.0;         // over valid texels
     double meanTexelFootprint = 0.0;      // source pixels per texel, over valid texels
@@ -103,6 +106,9 @@ struct VisibilityContext {
 // Visibility uses the depth maps of the source views themselves, so the views
 // passed here must carry depth in the same sense that produced the mesh. Texels
 // with no acceptable view stay invalid; nothing is filled in by assumption.
+// Gutter padding is only ever written outside chart coverage: a texel inside a
+// chart triangle that no view accepted stays invalid, because filling it would
+// be inpainting, not padding.
 [[nodiscard]] Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout,
                                   const BakeSourceView* views, std::size_t viewCount,
                                   const BakeOptions& options = {}, BakeStats* stats = nullptr);
