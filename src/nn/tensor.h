@@ -45,10 +45,23 @@
 // std::domain_error naming the op on NaN/Inf, so a NaN is caught where it entered
 // the graph rather than at the optimizer step. That is one extra FP32 scan per
 // operand per op: cheap next to the arithmetic here, and the place where a
-// skipped update must be visible (see optim.h). Non-finite *results* from finite
-// inputs are legal and propagate (log of a negative value, exp overflow); the
-// optimizer refuses to step on a non-finite gradient instead of clamping it.
+// skipped update must be visible (see optim.h).
+//
+// A finite input must not become inf or NaN inside an op, because one inf poisons
+// every reduction behind it and a fast-math build may reassociate the failure into
+// something unreproducible. So the ops that can leave the representable range
+// saturate or refuse instead of propagating (see ops.h for each one): exp saturates
+// at the largest finite float and its derivative with it, softmax/logSoftmax/
+// layerNorm/sigmoid/tanh are finite by construction over the whole float range, log
+// refuses a non-positive argument, and division refuses an exact zero divisor. A
+// *product* of two large finite values can still overflow, and that is caught by the
+// optimizer, which refuses to step on a non-finite gradient instead of clamping it.
 // Shape errors are std::invalid_argument; index errors are std::out_of_range.
+//
+// Subnormals are not part of any contract: this project builds the same source in
+// Debug and in RelWithDebInfo, and the optimised build flushes denormals (measured:
+// sigmoid(-100) is 0x0000001b in Debug and 0x00000000 in RelWithDebInfo). No op's
+// correctness, and no test threshold, may depend on which of the two happened.
 //
 // Deliberately left out of T030: strided views, in-place arithmetic, gather or
 // index_select, pooling/resize, bilinear sampling, correlation, transposed

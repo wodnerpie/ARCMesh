@@ -159,11 +159,23 @@ enum class Binary { Add, Sub, Mul, Div };
     std::vector<float> values(count);
     const float* left = a.data();
     const float* right = b.data();
+    const bool divide = kind == Binary::Div;
     {
         StrideCursor aCursor(outShape, aStrides);
         StrideCursor bCursor(outShape, bStrides);
         for (std::size_t index = 0; index < count; ++index) {
-            values[index] = applyBinary(kind, left[aCursor.offset()], right[bCursor.offset()]);
+            const float numerator = left[aCursor.offset()];
+            const float denominator = right[bCursor.offset()];
+            // An exact zero divisor has no finite value, and the inf it would produce
+            // is what a fast-math build is allowed to reassociate into anything, so it
+            // is refused here instead. A tiny non-zero divisor may still overflow to
+            // inf, which is a product overflow and is caught by the optimizer.
+            if (divide && denominator == 0.0f) {
+                throw std::domain_error(std::string(name) + ": zero divisor at element " +
+                                        std::to_string(index) + " of shape " +
+                                        detail::shapeTextFor(outShape));
+            }
+            values[index] = applyBinary(kind, numerator, denominator);
             aCursor.advance();
             bCursor.advance();
         }
@@ -233,7 +245,46 @@ template <class Forward, class LocalDerivative>
         }));
 }
 
-// Never overflows: sigmoid(-100) is 0, not inf / inf.
+// The largest finite float32, and log of it: exp(x) for x at or above this point is
+// not representable.
+constexpr float kLargest = std::numeric_limits<float>::max();
+constexpr float kExpSaturation = 88.72283905206835f;
+
+// exp saturated at the largest finite float32 instead of overflowing to inf. A
+// finite input can therefore never produce inf here, which matters because an inf
+// anywhere in a loss poisons every reduction behind it (0 * inf and inf - inf are
+// NaN), and because a fast-math build is allowed to reassociate the arithmetic that
+// produced it. exp(-x) for large x underflows to zero, which is the exact limit.
+[[nodiscard]] float saturatingExp(float x)
+{
+    if (x >= kExpSaturation) {
+        return kLargest;
+    }
+    return std::exp(x);
+}
+
+// log refuses a non-positive argument: no finite answer exists there, and inf/NaN
+// would propagate preset-dependently (a fast-math build may reassociate the 0 * -inf
+// that follows into anything). The derivative is 1/x, clamped at the largest finite
+// float so that a subnormal positive argument cannot produce an inf gradient.
+[[nodiscard]] float guardedLog(float x)
+{
+    if (!(x > 0.0f)) {
+        throw std::domain_error("log: argument " + std::to_string(x) + " is not positive");
+    }
+    return std::log(x);
+}
+
+[[nodiscard]] float guardedLogDerivative(float x)
+{
+    return std::min(1.0f / x, kLargest);
+}
+
+// sigmoid without an overflowing exponential: the argument of exp is always
+// non-positive, so the result is in [0, 1] for every finite input, and its
+// derivative s * (1 - s) is in [0, 1/4]. At -100 the exponential is 3.8e-44 in a
+// precise build and 0 in one that flushes denormals; both are finite and both are
+// the correct limit, and nothing downstream depends on which.
 [[nodiscard]] float stableSigmoid(float x)
 {
     if (x >= 0.0f) {
@@ -409,11 +460,25 @@ struct AxisSplit {
                 values[index] = std::exp(input[index] - maximum);
                 total += values[index];
             }
-            const float logTotal = std::log(total);
+            const double logTotal = std::log(static_cast<double>(total));
             for (std::int64_t k = 0; k < split.extent; ++k) {
                 const auto index = base + static_cast<std::size_t>(k) * step;
-                values[index] = takeLog ? (input[index] - maximum - logTotal)
-                                        : (values[index] / total);
+                if (!takeLog) {
+                    // total >= 1 because the maximum contributes exp(0) = 1 and every
+                    // term is in [0, 1], so the quotient is in [0, 1] for any finite
+                    // logits: no overflow and no division by zero.
+                    values[index] = values[index] / total;
+                    continue;
+                }
+                // log-softmax needs x - max - log(total). The shift alone is not
+                // representable in float when the logits span more than the float range
+                // (-FLT_MAX - FLT_MAX is -6.8e38), so it is formed in double and clamped
+                // at the largest finite float: finite for any finite logit and still
+                // monotone, because every clamped value lies below every unclamped one.
+                const double shifted = static_cast<double>(input[index]) -
+                                       static_cast<double>(maximum) - logTotal;
+                values[index] =
+                    static_cast<float>(std::max(shifted, -static_cast<double>(kLargest)));
             }
         }
     }
@@ -553,14 +618,14 @@ Tensor tanh(const Tensor& x)
 
 Tensor exp(const Tensor& x)
 {
-    return unaryTensor("exp", x, [](float value) { return std::exp(value); },
-                       [](float value) { return std::exp(value); });
+    // Value and derivative are the same function, so a saturated forward has the
+    // matching saturated backward instead of an inf derivative.
+    return unaryTensor("exp", x, saturatingExp, saturatingExp);
 }
 
 Tensor log(const Tensor& x)
 {
-    return unaryTensor("log", x, [](float value) { return std::log(value); },
-                       [](float value) { return 1.0f / value; });
+    return unaryTensor("log", x, guardedLog, guardedLogDerivative);
 }
 
 Tensor matmul(const Tensor& a, const Tensor& b)
@@ -744,27 +809,36 @@ Tensor layerNorm(const Tensor& x, const Tensor& gamma, const Tensor& beta, float
     const float* betaValues = beta.data();
     std::vector<float> values(static_cast<std::size_t>(x.numel()));
     std::vector<float> normalized(static_cast<std::size_t>(x.numel()));
+    // Row statistics in double. A row holding -FLT_MAX and FLT_MAX overflows the sum
+    // and the sum of squares in float, and the inf that appears then makes
+    // y = (x - mean) * inverse an inf * 0 = NaN. Double covers the whole float range
+    // with room to square it, so mean, variance and 1/sqrt(var + epsilon) are finite
+    // for every finite row; epsilon > 0 keeps the root strictly positive. |xhat| is
+    // bounded by sqrt(N) and the inverse by 1/sqrt(epsilon), so the output and the
+    // backward stay finite as well.
     for (std::int64_t row = 0; row < rows; ++row) {
-        const float* source = input + static_cast<std::size_t>(row * columns);
-        float* destination = values.data() + static_cast<std::size_t>(row * columns);
-        float* centre = normalized.data() + static_cast<std::size_t>(row * columns);
-        float total = 0.0f;
+        const auto offset = static_cast<std::size_t>(row * columns);
+        const float* source = input + offset;
+        float* destination = values.data() + offset;
+        float* unitValues = normalized.data() + offset;
+        double total = 0.0;
         for (std::size_t column = 0; column < width; ++column) {
-            total += source[column];
+            total += static_cast<double>(source[column]);
         }
-        const float meanValue = total / static_cast<float>(columns);
-        float varianceTotal = 0.0f;
+        const double mean = total / static_cast<double>(columns);
+        double squared = 0.0;
         for (std::size_t column = 0; column < width; ++column) {
-            const float delta = source[column] - meanValue;
-            centre[column] = delta;
-            varianceTotal += delta * delta;
+            const double delta = static_cast<double>(source[column]) - mean;
+            squared += delta * delta;
         }
-        const float variance = varianceTotal / static_cast<float>(columns);
-        const float inverse = 1.0f / std::sqrt(variance + epsilon);
+        const double variance = squared / static_cast<double>(columns);
+        const double inverse = 1.0 / std::sqrt(variance + static_cast<double>(epsilon));
         for (std::size_t column = 0; column < width; ++column) {
-            const float unit = centre[column] * inverse;
-            centre[column] = unit;
-            destination[column] = gammaValues[column] * unit + betaValues[column];
+            const double scaled = (static_cast<double>(source[column]) - mean) * inverse;
+            unitValues[column] = static_cast<float>(scaled);
+            destination[column] = static_cast<float>(
+                static_cast<double>(gammaValues[column]) * scaled +
+                static_cast<double>(betaValues[column]));
         }
     }
     return Tensor(detail::makeNode(
@@ -789,32 +863,31 @@ Tensor layerNorm(const Tensor& x, const Tensor& gamma, const Tensor& beta, float
                 const auto offset = static_cast<std::size_t>(row * columns);
                 const float* unit = normalized.data() + offset;
                 const float* gradRow = gradOut.data() + offset;
-                // dhat = dy * gamma is what the row statistics gather; using dy
-                // there is the classic layer-norm backward mistake.
-                float gradMean = 0.0f;
-                float gradUnitDot = 0.0f;
+                // dhat = dy * gamma is what the row statistics gather; using dy there
+                // is the classic layer-norm backward mistake.
+                double gradMean = 0.0;
+                double gradUnitDot = 0.0;
                 for (std::size_t column = 0; column < width; ++column) {
-                    const float gradUnit = gradRow[column] * gammaValues[column];
+                    const double gradUnit = static_cast<double>(gradRow[column]) *
+                                            static_cast<double>(gammaValues[column]);
                     gradMean += gradUnit;
-                    gradUnitDot += gradUnit * unit[column];
+                    gradUnitDot += gradUnit * static_cast<double>(unit[column]);
                 }
-                const float gradUnitMean = gradMean / static_cast<float>(columns);
-                const float gradUnitDotMean = gradUnitDot / static_cast<float>(columns);
-                // Recompute the row statistics from the saved input: the closure
-                // owns no reference to its own node, so the mean must come from the
-                // values it can reach.
-                float total = 0.0f;
+                const double gradUnitMean = gradMean / static_cast<double>(columns);
+                const double gradUnitDotMean = gradUnitDot / static_cast<double>(columns);
+                // The same statistics as the forward, in the same precision.
+                double total = 0.0;
                 for (std::size_t column = 0; column < width; ++column) {
-                    total += source[offset + column];
+                    total += static_cast<double>(source[offset + column]);
                 }
-                const float meanValue = total / static_cast<float>(columns);
-                float varianceTotal = 0.0f;
+                const double mean = total / static_cast<double>(columns);
+                double squared = 0.0;
                 for (std::size_t column = 0; column < width; ++column) {
-                    const float delta = source[offset + column] - meanValue;
-                    varianceTotal += delta * delta;
+                    const double delta = static_cast<double>(source[offset + column]) - mean;
+                    squared += delta * delta;
                 }
-                const float variance = varianceTotal / static_cast<float>(columns);
-                const float inverse = 1.0f / std::sqrt(variance + epsilon);
+                const double variance = squared / static_cast<double>(columns);
+                const double inverse = 1.0 / std::sqrt(variance + static_cast<double>(epsilon));
                 for (std::size_t column = 0; column < width; ++column) {
                     if (needGamma) {
                         gammaGrad[column] += gradRow[column] * unit[column];
@@ -823,9 +896,12 @@ Tensor layerNorm(const Tensor& x, const Tensor& gamma, const Tensor& beta, float
                         betaGrad[column] += gradRow[column];
                     }
                     if (inputGrad != nullptr) {
-                        const float gradUnit = gradRow[column] * gammaValues[column];
-                        (*inputGrad)[offset + column] +=
-                            inverse * (gradUnit - gradUnitMean - unit[column] * gradUnitDotMean);
+                        // dx = inverse * (dhat - mean(dhat) - xhat * mean(dhat * xhat)).
+                        const double gradUnit = static_cast<double>(gradRow[column]) *
+                                                static_cast<double>(gammaValues[column]);
+                        (*inputGrad)[offset + column] += static_cast<float>(
+                            inverse * (gradUnit - gradUnitMean -
+                                       static_cast<double>(unit[column]) * gradUnitDotMean));
                     }
                 }
             }

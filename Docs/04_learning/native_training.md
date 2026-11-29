@@ -71,7 +71,9 @@ a PyTorch clone. One CTest target, `arcmesh_nn_tests` (label `nn`, 1.9 s), cover
 | Access | `at`/`atLinear` read on any node; `atMutable`/`atMutableLinear`/`data` require a leaf | an op result's values are what its backward closure saved, so writing them would silently corrupt the gradient; a separate name keeps a read independent of whether the handle is const |
 | Graph | one node per op, recording its input nodes and a backward closure that *adds* into their gradients | fan-out accumulates, and `backward()` walks a reverse post-order so a tensor used twice is complete before its closure runs |
 | Gradient memory | allocated on first accumulation | an inference graph costs nothing; a training graph pays only for nodes that need a gradient |
-| Errors | `std::invalid_argument` shape, `std::out_of_range` axis/index, `std::domain_error` non-finite input, `std::logic_error` graph misuse | a NaN is reported at the op that received it, not at the optimizer step |
+| Errors | `std::invalid_argument` shape, `std::out_of_range` axis/index, `std::domain_error` non-finite input or an undefined result, `std::logic_error` graph misuse | a NaN is reported at the op that received it, not at the optimizer step |
+| Extremes | a finite input never becomes inf or NaN inside an op: bounded ops are finite by construction, `exp` saturates at FLT_MAX, `log` refuses a non-positive argument, `div` refuses an exact zero divisor | one inf poisons every reduction behind it, and an optimised build may reassociate the failure into something that cannot be reproduced |
+| Subnormals | nothing in the ops or the tests depends on them | measured: the two presets disagree in the subnormal range (see below) |
 
 Broadcasting is the usual right-aligned rule and the backward reduces over the stretched axes. `matmul` takes 2-D
 operands or a batched stack whose leading axes are *equal* - no batch broadcasting, because T031/T032 hold one weight
@@ -80,11 +82,15 @@ Axes accept a negative index; reductions take an axis list (empty means all), du
 
 ### Operations and their gradients
 
-Elementwise `add`, `sub`, `mul`, `div` (tensor-tensor with broadcasting, and scalar forms), `neg`, `relu`, `sigmoid`
-(stable on both branches), `tanh`, `exp`, `log`; `matmul` 2-D and batched; `sum`, `mean` over any axis set with
-`keepDim`; `softmax` and `logSoftmax` over one axis (maximum subtracted, and `logSoftmax` recomputes its probability
-in the backward so a -1000 logit keeps a usable gradient); `layerNorm` over the last axis with
-`y = gamma * (x - mean) / sqrt(var + epsilon) + beta`, biased variance, epsilon inside the root; `reshape`,
+Elementwise `add`, `sub`, `mul`, `div` (tensor-tensor with broadcasting, and scalar forms, with an exact zero divisor
+refused), `neg`, `relu`, `sigmoid` (stable on both branches: in [0, 1] with a derivative in [0, 1/4]), `tanh`,
+`exp` (saturated at the largest finite float at or above log(FLT_MAX) = 88.7228, with a saturated derivative), `log`
+(refuses a non-positive argument and clamps 1/x at the largest finite float); `matmul` 2-D and batched; `sum`, `mean`
+over any axis set with `keepDim`; `softmax` and `logSoftmax` over one axis (maximum subtracted, so every value is in
+[0, 1] and each row sums to 1 for any finite logits; `logSoftmax` forms its shift in double and clamps it, and
+recomputes its probability in the backward so a -1000 logit keeps a usable gradient); `layerNorm` over the last axis
+with `y = gamma * (x - mean) / sqrt(var + epsilon) + beta`, biased variance, epsilon inside the root, row statistics
+in double so a row holding -FLT_MAX and FLT_MAX stays finite; `reshape`,
 `flatten`, `transpose`, `slice`; `conv2d` as cross-correlation with `stride`, `padding`, `dilation` and optional bias,
 backward-data, backward-weight and bias reduction; and differentiable `im2col` (`(N, C, H, W)` to
 `(N, C*KH*KW, OH*OW)`), which is the primitive a T032 correlation volume is built from. The kernel is not flipped:
@@ -100,14 +106,13 @@ gradient throws before any weight is touched and does not advance the step count
 
 ### Measured evidence
 
-`arcmesh_nn_tests` on this machine (Debug build, icx-cl 2026.1, 1.9 s under CTest, 2.4 s standalone):
+`arcmesh_nn_tests` on this machine, icx-cl 2026.1, run in **both** presets (CTest: 2.16 s Debug, 0.27 s
+RelWithDebInfo, 31 test groups each, 0 failures):
 
 - Finite differences for every differentiable op above, central differences with step h = 5e-3 and the symmetric
-  relative metric `|a - n| / max(|a| + |n|, 1e-6)`. Worst observed relative error over all ops and components:
-  2.53e-3 (`matmul`, 2-D), then 8.87e-4 (`conv2d`, stride 1 pad 1), 7.24e-4 (`softmax` on a cube), 4.8e-4
-  (`layerNorm` with gamma only); the elementwise, activation, reduction and view ops stay between 4.7e-7 and 1.5e-4.
-  The bound enforced by the test is 1e-2, chosen because differencing two float32 losses of magnitude about 1
-  leaves an absolute error of order 6e-8 / h in the estimate - 1.2e-5 at h = 5e-3.
+  relative metric `|a - n| / max(|a| + |n|, 1e-6)`, bound 1e-2. Worst component per preset: matmul 2-D 2.53e-3 in
+  both, conv2d 8.87e-4 (Debug) / 8.11e-4 (RelWithDebInfo), softmax on a cube 7.24e-4 in both, layerNorm 9.95e-5 in
+  both; tanh moves 8.5e-6 -> 2.7e-5 and conv2d without padding 3.0e-4 -> 1.08e-3. Nothing approaches the bound.
 - `matmul` (2-D and batched) against a hand-written triple loop; `softmax`, `layerNorm`, `sum`, `mean` and `conv2d`
   against independent double-precision reference formulas; broadcasting shapes `(2,1,3)+(1,4,1)`, `(2,1)*(1,3)`,
   rank-0 operands and a trailing vector, with the gradient reduction over a broadcast operand checked separately.
@@ -115,15 +120,50 @@ gradient throws before any weight is touched and does not advance the step count
   two matmuls exactly twice one matmul's gradient, and a tensor used through `transpose` accumulates twice.
 - Determinism: the same chain (matmul, conv2d, softmax, layerNorm, transpose, tanh) evaluated twice is bit-identical in
   value and in every leaf gradient (`memcmp`), and two training runs with the same seed end with bit-identical losses.
-- AdamW: three steps against a hand-computed double reference, worst deviation 7.3e-8 (asserted bound 5e-6); the
-  decoupled decay reproduces `w * (1 - lr * wd)^3` with a zero gradient; SGD with momentum 0.9 and coupled weight
-  decay matches its reference to 7.3e-8 (bound 1e-6).
+- AdamW: three steps against a hand-computed double reference, worst deviation 7.3e-8 (Debug) and 1.49e-7
+  (RelWithDebInfo), asserted bound 5e-6; the decoupled decay reproduces `w * (1 - lr * wd)^3` with a zero gradient;
+  SGD with momentum 0.9 and coupled weight decay matches its reference to 7.3e-8 in both (bound 1e-6).
 - Training regression: a 1-16-16-1 tanh MLP fitted to `0.5 sin(3x)` on 48 points reaches mean squared error
-  1.12e-5 in 1500 AdamW steps (lr 5e-3, no weight decay); the printed curve falls 1.39e-1, 2.99e-2, 2.00e-3,
-  5.07e-4, 1.12e-5 at steps 0, 100, 200, 600, 1499. A 2-16-16-2 MLP on 64 points of an analytic two-class circle
-  reaches cross-entropy 7.81e-3 in 400 steps and classifies 64/64 training points correctly.
+  1.12e-5 (Debug) and 3.01e-6 (RelWithDebInfo) in 1500 AdamW steps (lr 5e-3, no weight decay); the Debug curve falls
+  1.39e-1, 2.99e-2, 2.00e-3, 5.07e-4, 1.12e-5 at steps 0, 100, 200, 600, 1499. A 2-16-16-2 MLP on 64 points of an
+  analytic two-class circle reaches cross-entropy 7.81e-3 and classifies all 64 points in both presets. The two
+  presets take different but equally deterministic paths: each run is reproducible bit for bit within its own build,
+  and that is what the suite asserts - not equality across builds.
+- Extremes: `testExtremeValues()` pins sigmoid, tanh, softmax, logSoftmax and layerNorm at -FLT_MAX, -100, 0, 100 and
+  FLT_MAX with their gradients, plus exp saturation, log refusal at 0 and at a negative argument, division by an exact
+  zero, and layerNorm over a constant extreme row (see below for the numbers and for the bug this replaced).
 - Error paths: shape mismatch, non-broadcastable shapes, bad axis, slice past the end, writing an op result, reading a
   missing gradient, NaN and infinity at every op, gradient of a non-scalar output, optimizer refusal on a NaN gradient.
+
+### Where the two presets differ, and the assertion that only failed in one
+
+The first version of this suite passed in Debug and failed in RelWithDebInfo, on an assertion that `sigmoid(-100)` is
+finite and below 1e-40. Measured with each value's raw bits, because a denormal prints as `0.000000000e+00` in both
+presets:
+
+| Expression | Debug | RelWithDebInfo |
+|---|---|---|
+| `sigmoid(-100.0f)` | 3.7835e-44 (`0x0000001b`) | 0.0 (`0x00000000`) |
+| `std::exp(-100.0f)` | 3.7835e-44 (`0x0000001b`) | 0.0 (`0x00000000`) |
+| the `1e-40f` threshold literal | `0x000116c2`, compares below 1 | `0x000116c2`, compares as 0 |
+| `std::isfinite(NaN)`, `std::isfinite(inf)` | 0, 0 | 0, 0 |
+| `std::exp(100.0f)` | inf | inf |
+
+So the optimised build runs with denormals flushed (FTZ/DAZ). The op was right in both cases - 0 and 3.8e-44 are both
+the limit of the sigmoid, and both finite - and the assertion failed only because its threshold was a denormal
+*literal*, which the same flush makes equal to zero. The lesson is not that the test was unlucky: an op whose
+behaviour differs between two builds of the same source cannot be reasoned about, so
+
+- no test threshold sits in the subnormal range any more; every edge assertion is "finite and inside the
+  mathematically valid interval" with a normal-range threshold, and the exact bit pattern of `sigmoid(-100)` is not
+  asserted;
+- `std::isfinite` was measured to still work in both presets (it could have been folded away under a no-NaN
+  assumption), so the op-level guard and the optimizer check keep using it;
+- the ops that can leave the representable range now saturate or refuse instead of returning inf or NaN: `exp`
+  saturates at the largest finite float with a saturated derivative, `log` refuses a non-positive argument, `div`
+  refuses an exact zero divisor, `softmax` divides by a denominator of at least 1, `logSoftmax` forms its shift in
+  double and clamps it (-FLT_MAX - FLT_MAX is not representable in float), and `layerNorm` takes its row statistics
+  in double so a row holding +-FLT_MAX does not overflow into `inf * 0`.
 
 ### Deliberately not implemented in T030
 

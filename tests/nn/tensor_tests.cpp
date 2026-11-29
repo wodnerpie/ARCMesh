@@ -369,19 +369,9 @@ void testUnaryForward()
     }
     requireNear(neg(input).atLinear(0), 2.0, 0.0, "neg flips the sign");
 
-    // Stability boundaries: a saturating input must not produce inf or NaN.
-    Tensor extreme = Tensor::fromData({2}, {-100.0f, 100.0f});
-    Tensor extremeSigmoid = sigmoid(extreme);
-    // sigmoid(-100) is a subnormal (~3.7e-44), never NaN and never inf: the negative
-    // branch of the stable form is what keeps it from being inf / inf.
-    require(std::isfinite(extremeSigmoid.atLinear(0)) &&
-                extremeSigmoid.atLinear(0) >= 0.0f && extremeSigmoid.atLinear(0) < 1e-40f,
-            "sigmoid(-100) is finite and negligible, not NaN");
-    requireNear(extremeSigmoid.atLinear(1), 1.0, 1e-7, "sigmoid(100) is 1");
-    require(std::isfinite(tanh(extreme).atLinear(0)), "tanh(-100) is finite");
-    // A non-positive log input is a documented propagating case, not an error.
-    require(std::isinf(log(Tensor::fromData({1}, {0.0f})).atLinear(0)),
-            "log(0) is -inf and propagates");
+    // The edges of the float range live in testExtremeValues(), which states the
+    // policy per op; a threshold inside the subnormal range cannot be asserted here
+    // because an optimised build may flush denormals (testExtremeValues says why).
 }
 
 void testSoftmaxForward()
@@ -662,6 +652,228 @@ void testConvForward()
     }
 }
 
+// ---- the edges of the float range ----
+//
+// Measured on this machine, the two presets do not agree in the subnormal range:
+// sigmoid(-100) is the subnormal 0x0000001b in Debug and exactly 0x00000000 in
+// RelWithDebInfo, because the optimised build flushes denormals (FTZ/DAZ). Every
+// assertion below is therefore "finite and inside the mathematically valid range",
+// with thresholds in the normal range, and never a comparison against a denormal
+// literal - the previous version of this suite used 1e-40f as a threshold and was
+// the only thing that failed in the release build.
+void testExtremeValues()
+{
+    const float largest = std::numeric_limits<float>::max();
+    const float smallestNormal = std::numeric_limits<float>::min();
+
+    // sigmoid and tanh: a result in [0, 1] and [-1, 1] for any finite input, and a
+    // derivative that is a product of two bounded factors.
+    Tensor inputs = Tensor::fromData({5}, {-largest, -100.0f, 0.0f, 100.0f, largest}, true);
+    {
+        Tensor values = sigmoid(inputs);
+        for (std::int64_t index = 0; index < 5; ++index) {
+            const float value = values.atLinear(index);
+            require(std::isfinite(value) && value >= 0.0f && value <= 1.0f,
+                    "sigmoid stays in [0, 1], got " + arcmesh::testkit::describe(value));
+        }
+        require(values.atLinear(0) == 0.0f, "sigmoid(-FLT_MAX) is exactly 0");
+        require(values.atLinear(2) == 0.5f, "sigmoid(0) is exactly 0.5");
+        require(values.atLinear(4) == 1.0f, "sigmoid(FLT_MAX) is exactly 1");
+        require(values.atLinear(1) < 1e-30f,
+                "sigmoid(-100) is below 1e-30, got " +
+                    arcmesh::testkit::describe(values.atLinear(1)));
+        requireNear(values.atLinear(3), 1.0, 1e-30, "sigmoid(100) is 1 to 1e-30");
+    }
+    {
+        Tensor values = tanh(inputs);
+        for (std::int64_t index = 0; index < 5; ++index) {
+            const float value = values.atLinear(index);
+            require(std::isfinite(value) && value >= -1.0f && value <= 1.0f,
+                    "tanh stays in [-1, 1], got " + arcmesh::testkit::describe(value));
+        }
+        require(values.atLinear(0) == -1.0f && values.atLinear(4) == 1.0f,
+                "tanh(+-FLT_MAX) is exactly +-1");
+        require(values.atLinear(2) == 0.0f, "tanh(0) is exactly 0");
+        requireNear(values.atLinear(1), std::tanh(-100.0), 1e-7, "tanh(-100)");
+    }
+    {
+        // Gradients at the same inputs: sigmoid' = s(1-s) and tanh' = 1 - t^2 are both
+        // bounded, so saturation cannot produce an inf gradient.
+        inputs.zeroGrad();
+        sum(add(sigmoid(inputs), tanh(inputs))).backward();
+        for (std::int64_t index = 0; index < 5; ++index) {
+            const float gradient = inputs.grad()[static_cast<std::size_t>(index)];
+            require(std::isfinite(gradient), "sigmoid/tanh gradient is finite at " +
+                                                 std::to_string(inputs.atLinear(index)) +
+                                                 ", got " + arcmesh::testkit::describe(gradient));
+            require(gradient >= 0.0f && gradient <= 2.0f,
+                    "sigmoid' + tanh' stays in [0, 2], got " +
+                        arcmesh::testkit::describe(gradient));
+        }
+        // At 0 the two analytic derivatives are 0.25 and 1.
+        requireNear(inputs.grad()[2], 1.25, 1e-6, "sigmoid'(0) + tanh'(0) = 0.25 + 1");
+        // At +-FLT_MAX both are saturated flat.
+        require(inputs.grad()[0] == 0.0f && inputs.grad()[4] == 0.0f,
+                "sigmoid' and tanh' are exactly 0 at +-FLT_MAX");
+    }
+
+    // softmax and logSoftmax on rows that span the whole float range.
+    Tensor logits =
+        Tensor::fromData({2, 3}, {-largest, 0.0f, largest, 100.0f, 0.0f, -100.0f}, true);
+    {
+        Tensor probabilities = softmax(logits, 1);
+        for (std::int64_t row = 0; row < 2; ++row) {
+            double total = 0.0;
+            for (std::int64_t column = 0; column < 3; ++column) {
+                const float value = probabilities.at({row, column});
+                require(std::isfinite(value) && value >= 0.0f && value <= 1.0f,
+                        "softmax stays in [0, 1], got " + arcmesh::testkit::describe(value));
+                total += value;
+            }
+            requireNear(total, 1.0, 1e-6, "softmax row sums to 1 at the extremes");
+        }
+        require(probabilities.at({0, 2}) == 1.0f, "softmax gives 1 to the largest logit");
+        require(probabilities.at({0, 0}) == 0.0f, "softmax gives 0 to -FLT_MAX");
+    }
+    {
+        Tensor values = logSoftmax(logits, 1);
+        for (std::int64_t row = 0; row < 2; ++row) {
+            for (std::int64_t column = 0; column < 3; ++column) {
+                const float value = values.at({row, column});
+                require(std::isfinite(value) && value <= 0.0f,
+                        "logSoftmax is finite and non-positive, got " +
+                            arcmesh::testkit::describe(value));
+            }
+        }
+        // Row 1 is {100, 0, -100}: the maximum satisfies logSoftmax = 0, and each
+        // other logit keeps its gap to the maximum.
+        requireNear(values.at({1, 0}), 0.0, 1e-6, "logSoftmax of the maximum is 0");
+        requireNear(values.at({1, 1}), -100.0, 1e-4, "logSoftmax keeps the gap to the maximum");
+        requireNear(values.at({1, 2}), -200.0, 1e-3, "logSoftmax keeps the gap to the maximum");
+        requireNear(std::exp(static_cast<double>(values.at({0, 2}))), 1.0, 1e-6,
+                    "exp(logSoftmax) is 1 for the largest logit");
+    }
+    {
+        // Both softmax paths in one loss, so the fan-out is exercised at the edges.
+        logits.zeroGrad();
+        sum(add(softmax(logits, 1), logSoftmax(logits, 1))).backward();
+        for (std::int64_t index = 0; index < 6; ++index) {
+            const float gradient = logits.grad()[static_cast<std::size_t>(index)];
+            require(std::isfinite(gradient),
+                    "softmax/logSoftmax gradient is finite at " +
+                        arcmesh::testkit::describe(logits.atLinear(index)) + ", got " +
+                        arcmesh::testkit::describe(gradient));
+        }
+    }
+
+    // layerNorm over rows that hold +-FLT_MAX, a constant extreme row, and 0.
+    Tensor rows = Tensor::fromData({3, 4},
+                                    {-largest, 0.0f, largest, 100.0f,
+                                     100.0f, -100.0f, 0.0f, 50.0f,
+                                     largest, largest, largest, largest},
+                                    true);
+    Tensor gamma = Tensor::fromData({4}, {1.0f, 2.0f, 0.5f, -1.0f}, true);
+    Tensor beta = Tensor::fromData({4}, {0.25f, -0.5f, 0.0f, 1.0f}, true);
+    const float epsilon = 1e-5f;
+    Tensor normalized = layerNorm(rows, gamma, beta, epsilon);
+    for (std::int64_t index = 0; index < 12; ++index) {
+        const float value = normalized.atLinear(index);
+        require(std::isfinite(value), "layerNorm output is finite at element " +
+                                          std::to_string(index) + ", got " +
+                                          arcmesh::testkit::describe(value));
+    }
+    {
+        // Row 0 recomputed here in double, which is the precision the op uses.
+        double total = 0.0;
+        for (std::int64_t column = 0; column < 4; ++column) {
+            total += static_cast<double>(rows.at({0, column}));
+        }
+        const double mean = total / 4.0;
+        double squared = 0.0;
+        for (std::int64_t column = 0; column < 4; ++column) {
+            const double delta = static_cast<double>(rows.at({0, column})) - mean;
+            squared += delta * delta;
+        }
+        const double inverse = 1.0 / std::sqrt(squared / 4.0 + static_cast<double>(epsilon));
+        for (std::int64_t column = 0; column < 4; ++column) {
+            const double expected =
+                static_cast<double>(gamma.atLinear(column)) *
+                    (static_cast<double>(rows.at({0, column})) - mean) * inverse +
+                static_cast<double>(beta.atLinear(column));
+            requireNear(normalized.at({0, column}), expected, 1e-5,
+                        "layerNorm matches the double reference at +-FLT_MAX");
+        }
+        // A constant row has zero variance, so only epsilon keeps the root positive
+        // and the normalised values are exactly zero.
+        for (std::int64_t column = 0; column < 4; ++column) {
+            requireNear(normalized.at({2, column}), beta.atLinear(column), 1e-6,
+                        "a constant extreme row normalises to beta");
+        }
+    }
+    {
+        rows.zeroGrad();
+        gamma.zeroGrad();
+        beta.zeroGrad();
+        sum(normalized).backward();
+        for (std::int64_t index = 0; index < 12; ++index) {
+            require(std::isfinite(rows.grad()[static_cast<std::size_t>(index)]),
+                    "layerNorm input gradient is finite at element " + std::to_string(index) +
+                        ", got " + arcmesh::testkit::describe(
+                                       rows.grad()[static_cast<std::size_t>(index)]));
+        }
+        for (std::int64_t column = 0; column < 4; ++column) {
+            require(std::isfinite(gamma.grad()[static_cast<std::size_t>(column)]),
+                    "layerNorm gamma gradient is finite");
+            require(std::isfinite(beta.grad()[static_cast<std::size_t>(column)]),
+                    "layerNorm beta gradient is finite");
+        }
+    }
+
+    // exp saturates at the largest finite float instead of overflowing to inf, and
+    // its derivative is the same saturated function.
+    Tensor shifts = Tensor::fromData({4}, {-100.0f, 0.0f, 88.0f, 100.0f}, true);
+    {
+        Tensor values = exp(shifts);
+        for (std::int64_t index = 0; index < 4; ++index) {
+            require(std::isfinite(values.atLinear(index)),
+                    "exp is finite for any finite input, got " +
+                        arcmesh::testkit::describe(values.atLinear(index)));
+        }
+        requireNear(values.atLinear(1), 1.0, 1e-7, "exp(0) is 1");
+        require(values.atLinear(3) == largest, "exp(100) saturates at the largest finite float");
+        require(values.atLinear(0) < 1e-30f, "exp(-100) underflows to below 1e-30, got " +
+                                                 arcmesh::testkit::describe(values.atLinear(0)));
+        shifts.zeroGrad();
+        sum(values).backward();
+        for (std::int64_t index = 0; index < 4; ++index) {
+            require(std::isfinite(shifts.grad()[static_cast<std::size_t>(index)]),
+                    "exp gradient is finite at the saturation point, got " +
+                        arcmesh::testkit::describe(shifts.grad()[static_cast<std::size_t>(index)]));
+        }
+        require(shifts.grad()[3] == largest,
+                "the saturated exp derivative is the saturated value");
+    }
+
+    // log refuses a non-positive argument instead of returning -inf or NaN, and stays
+    // finite just inside the range.
+    expectThrow<std::domain_error>([] { (void)log(Tensor::fromData({1}, {0.0f})); },
+                                    "log(0) is refused");
+    expectThrow<std::domain_error>([] { (void)log(Tensor::fromData({1}, {-1.0f})); },
+                                    "log of a negative value is refused");
+    requireNear(log(Tensor::fromData({1}, {smallestNormal})).atLinear(0),
+                std::log(static_cast<double>(smallestNormal)), 1e-4,
+                "log of the smallest normal float is finite");
+
+    // Division by exact zero is refused; a tiny non-zero divisor is a product
+    // overflow, which the optimizer catches.
+    expectThrow<std::domain_error>([] {
+        (void)div(Tensor::fromData({1}, {1.0f}), Tensor::fromData({1}, {0.0f}));
+    }, "division by zero is refused");
+    expectThrow<std::domain_error>([] {
+        (void)div(Tensor::zeros({2, 2}), Tensor::fromData({1, 2}, {1.0f, 0.0f}));
+    }, "a zero inside a broadcast divisor is refused");
+}
+
 void testErrorPaths()
 {
     // Non-finite input: caught at the op that received it, naming the op.
@@ -800,6 +1012,7 @@ int main()
         run("broadcasting", testBroadcastForward);
         run("matmul against triple loops", testMatmulAgainstLoops);
         run("unary forward", testUnaryForward);
+        run("extreme values and their gradients", testExtremeValues);
         run("softmax and logSoftmax", testSoftmaxForward);
         run("layer norm", testLayerNormForward);
         run("reductions", testReductions);

@@ -36,6 +36,10 @@ namespace arcmesh::nn {
 [[nodiscard]] Tensor add(const Tensor& a, const Tensor& b);
 [[nodiscard]] Tensor sub(const Tensor& a, const Tensor& b);
 [[nodiscard]] Tensor mul(const Tensor& a, const Tensor& b);
+// An exact zero divisor is refused with std::domain_error: the inf it would produce
+// is not a value the graph can carry, and a fast-math build may replace it with
+// anything. A tiny non-zero divisor may still overflow to inf, which is a product
+// overflow and is caught by the optimizer's finite check.
 [[nodiscard]] Tensor div(const Tensor& a, const Tensor& b);
 [[nodiscard]] Tensor add(const Tensor& a, float b);
 [[nodiscard]] Tensor sub(const Tensor& a, float b);
@@ -44,7 +48,24 @@ namespace arcmesh::nn {
 [[nodiscard]] Tensor neg(const Tensor& x);
 
 // ---- unary ----
-[[nodiscard]] Tensor relu(const Tensor& x); // derivative 0 at exactly 0
+//
+// Bounded-by-construction ops, so a saturating input cannot produce inf or NaN:
+//   relu      derivative 0 at exactly 0
+//   sigmoid   exp is only ever taken of a non-positive argument, so the value is in
+//             [0, 1] and the derivative s(1 - s) in [0, 1/4] for every finite input
+//   tanh      libm tanh saturates to +-1, derivative 1 - t^2 in [0, 1]
+//   exp       saturates at the largest finite float at or above log(FLT_MAX) =
+//             88.722839 instead of overflowing to inf (see below); the derivative is
+//             the same saturated function, so it is finite as well
+//   log       refuses a non-positive argument with std::domain_error, because no
+//             finite answer exists there and an inf or NaN would propagate
+//             preset-dependently; its derivative 1/x is clamped at the largest
+//             finite float
+// Saturation is chosen over inf because one inf poisons every reduction behind it
+// (0 * inf and inf - inf are NaN), and because a fast-math build is allowed to
+// reassociate the arithmetic that produced it - so the failure would not even be
+// reproducible between two builds of the same source.
+[[nodiscard]] Tensor relu(const Tensor& x);
 [[nodiscard]] Tensor sigmoid(const Tensor& x);
 [[nodiscard]] Tensor tanh(const Tensor& x);
 [[nodiscard]] Tensor exp(const Tensor& x);
@@ -66,14 +87,21 @@ namespace arcmesh::nn {
                           bool keepDim = false);
 
 // ---- normalisation ----
-// Numerically stable over `axis`: the maximum is subtracted before exp, so a
-// logit of 1000 does not produce inf / inf.
+// Numerically stable over `axis`: the maximum is subtracted before exp, and the
+// denominator is at least 1 because the maximum contributes exp(0), so every value is
+// in [0, 1] and sums to 1 for any finite logits - including logits that span the whole
+// float range, where the shift itself is not representable and underflows to 0.
 [[nodiscard]] Tensor softmax(const Tensor& x, std::int64_t axis);
-// log(softmax(x)) computed as x - max - log(sum exp(x - max)); the form that stays
-// finite when softmax(x) underflows.
+// log(softmax(x)) computed as (x - max) - log(sum exp(x - max)), with the shift formed
+// in double and clamped at the largest finite float: finite for any finite logit, and
+// monotone, because every clamped value lies below every unclamped one.
 [[nodiscard]] Tensor logSoftmax(const Tensor& x, std::int64_t axis);
 // Over the last axis, biased variance (divide by N), epsilon inside the sqrt:
-// y = gamma * (x - mean) / sqrt(var + epsilon) + beta.
+// y = gamma * (x - mean) / sqrt(var + epsilon) + beta. The row statistics and the
+// normalised value are computed in double, so a row holding -FLT_MAX and FLT_MAX is
+// still finite (in float the sum and the sum of squares overflow, and the inf that
+// appears turns the inf * 0 into a NaN); epsilon > 0 keeps the root positive, so no
+// square root of a negative number exists.
 [[nodiscard]] Tensor layerNorm(const Tensor& x, const Tensor& gamma, const Tensor& beta,
                                float epsilon = 1e-5f);
 [[nodiscard]] Tensor layerNorm(const Tensor& x, const Tensor& gamma, float epsilon = 1e-5f);

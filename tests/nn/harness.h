@@ -28,7 +28,10 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -94,6 +97,19 @@ public:
 private:
     std::uint32_t state_;
 };
+
+// A float with its value and its raw bits: a failure inside the subnormal range or a
+// signed zero is unreadable through std::to_string, and the bit pattern says exactly
+// which of the two the op produced.
+[[nodiscard]] inline std::string describe(float value)
+{
+    std::ostringstream text;
+    text << std::scientific << std::setprecision(9) << value;
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    text << " (0x" << std::hex << std::setw(8) << std::setfill('0') << bits << ')';
+    return text.str();
+}
 
 struct GradientError {
     double maxAbsolute = 0.0;
