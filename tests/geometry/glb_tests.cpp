@@ -10,7 +10,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -470,11 +469,109 @@ void testPngTransferTags()
     requireEqual(readBig32(linearBytes, gammaOffset + 8),
                  pngCrc32(linearBytes.data() + gammaOffset, 8), "gAMA chunk CRC");
 
+    // gAMA 1.0 means the sample already is linear light, so it comes back as
+    // 128/255 and not as the sRGB decoding of byte 128.
     const auto fromLinearBytes = arcmesh::decodePngBytes(linearBytes);
-    requireNear(fromLinearBytes.rgba[0], arcmesh::srgb8ToLinear(128), 1e-6,
-                "the linear file stores round(0.5 * 255) = 128");
+    requireNear(fromLinearBytes.rgba[0], 128.0 / 255.0, 1e-6,
+                "a gAMA 1.0 file returns its sample unchanged");
+    requireNear(fromLinearBytes.rgba[0], 0.5, 1.0 / 255.0,
+                "a linear-tagged write/read round trip stays within one 8-bit step");
+    require(fromLinearBytes.rgba[0] > arcmesh::srgb8ToLinear(128) + 0.1f,
+            "the linear decode is not the sRGB decode of the same byte");
+    const auto linearFromFile = arcmesh::readPng(linearPath);
+    requireNear(linearFromFile.rgba[0], fromLinearBytes.rgba[0], 0.0,
+                "readPng and decodePngBytes agree on a linear-tagged file");
     std::cout << "  transfer tags: sRGB sample 188 (" << srgbBytes.size()
-              << " bytes), linear sample 128 (" << linearBytes.size() << " bytes)\n";
+              << " bytes), linear sample 128 (" << linearBytes.size() << " bytes), linear "
+                 "decode "
+              << fromLinearBytes.rgba[0] << '\n';
+}
+
+// The other half of the contract: a linear write must come back as the value that
+// was written, within the 8-bit step, for every channel of a whole gradient.
+void testPngLinearRoundTrip()
+{
+    constexpr std::uint32_t width = 11;
+    constexpr std::uint32_t height = 6;
+    std::vector<float> rgb(static_cast<std::size_t>(width) * height * 3);
+    for (std::size_t index = 0; index < rgb.size(); ++index) {
+        // Values well away from both ends, where the two transfers differ most.
+        rgb[index] = 0.05f + 0.9f * static_cast<float>(index % 97u) / 96.0f;
+    }
+    const auto path = scratchPath("linear_gradient.png");
+    std::size_t clamped = 1;
+    arcmesh::writePngRgb(path, width, height, rgb.data(), PngTransfer::linear, &clamped);
+    requireEqual(static_cast<long long>(clamped), 0, "a gradient inside [0, 1] clamps nothing");
+
+    const auto bytes = readAll(path);
+    require(hasBytes(bytes, "gAMA"), "the linear transfer is visible in the file bytes");
+    require(!hasBytes(bytes, "sRGB"), "a linear-tagged file carries no sRGB chunk");
+    const auto gammaOffset = findOrThrow(bytes, "gAMA");
+    requireEqual(readBig32(bytes, gammaOffset + 4), 100000, "gAMA records gamma 1.0");
+
+    const auto fromFile = arcmesh::readPng(path);
+    const auto fromBytes = arcmesh::decodePngBytes(bytes);
+    requireEqual(fromFile.width, width, "linear round trip width");
+    requireEqual(fromFile.height, height, "linear round trip height");
+    std::size_t beyondOneStep = 0;
+    std::size_t recoveredMismatches = 0;
+    double worst = 0.0;
+    for (std::size_t texel = 0; texel < static_cast<std::size_t>(width) * height; ++texel) {
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            const auto original = rgb[texel * 3 + channel];
+            const auto actual = fromFile.rgba[texel * 4 + channel];
+            worst = std::max(worst, std::fabs(static_cast<double>(actual) - original));
+            if (std::fabs(static_cast<double>(actual) - original) > 1.0 / 255.0) {
+                ++beyondOneStep;
+            }
+            // gAMA 1.0 samples come back as the stored byte over 255, so scaling
+            // back must land on the byte the encoder quantized to. This is the
+            // assertion that proves the sample was not passed through the sRGB
+            // table: that would recover a different byte by a wide margin.
+            const auto stored = static_cast<long>(std::lround(original * 255.0f));
+            if (static_cast<long>(std::lround(actual * 255.0f)) != stored) {
+                ++recoveredMismatches;
+            }
+            if (fromBytes.rgba[texel * 4 + channel] != actual) {
+                throw std::runtime_error("byte and file decode disagree on the linear file");
+            }
+        }
+    }
+    requireEqual(static_cast<long long>(recoveredMismatches), 0,
+                 "every sample comes back as the stored linear byte over 255");
+    requireEqual(static_cast<long long>(beyondOneStep), 0,
+                 "every channel comes back within one 8-bit step of the linear value written");
+    std::cout << "  linear round trip: " << rgb.size() << " channels within 1/255, worst error "
+              << worst << ", one quantisation step " << 1.0 / 255.0 << '\n';
+}
+
+// An untagged PNG must decode the way the rest of the project reads untagged
+// 8-bit samples: as sRGB.
+void testPngUntaggedDefault()
+{
+    const std::array<float, 3> half{0.5f, 0.5f, 0.5f};
+    const auto srcPath = scratchPath("tagged_for_strip.png");
+    arcmesh::writePngRgb(srcPath, 1, 1, half.data(), PngTransfer::sRGB, nullptr);
+    const auto tagged = readAll(srcPath);
+    const auto taggedOffset = findOrThrow(tagged, "sRGB");
+    const auto length = readBig32(tagged, taggedOffset - 4);
+    const auto chunkStart = taggedOffset - 4;
+    const auto chunkEnd = chunkStart + 12 + static_cast<std::size_t>(length);
+    require(chunkEnd <= tagged.size(), "the sRGB chunk fits in the file");
+    std::vector<std::uint8_t> untagged(tagged.begin(), tagged.begin() + chunkStart);
+    untagged.insert(untagged.end(), tagged.begin() + chunkEnd, tagged.end());
+    require(!hasBytes(untagged, "sRGB"), "the stripped file has no sRGB chunk");
+
+    const auto untaggedPath = scratchPath("untagged.png");
+    writeAll(untaggedPath, untagged);
+    const auto taggedImage = arcmesh::readPng(srcPath);
+    const auto untaggedImage = arcmesh::readPng(untaggedPath);
+    requireNear(untaggedImage.rgba[0], taggedImage.rgba[0], 0.0,
+                "an untagged file decodes as sRGB, like every other untagged sample here");
+    requireNear(untaggedImage.rgba[0], arcmesh::srgb8ToLinear(188), 1e-6,
+                "the untagged default is the sRGB table");
+    std::cout << "  untagged default: sample decodes to " << untaggedImage.rgba[0]
+              << ", equal to the sRGB-tagged file\n";
 }
 
 // Splits a written GLB into its JSON text and BIN payload so a test can rebuild
@@ -1028,6 +1125,8 @@ int main()
         run("png 1x1 and odd sizes", testPngSizes);
         run("png alpha dropped", testPngAlphaDropped);
         run("png transfer tags sRGB and gAMA", testPngTransferTags);
+        run("png linear round trip within 1/255", testPngLinearRoundTrip);
+        run("png untagged default is sRGB", testPngUntaggedDefault);
         run("glb cube validates", testGlbCubeValidates);
         run("glb geometry round trip", testGlbGeometryRoundTrip);
         run("glb UINT32 indices", testGlbUint32Indices);

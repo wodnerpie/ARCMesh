@@ -6,7 +6,6 @@
 #include <wrl/client.h>
 
 #include "image/color.h"
-#include "image/decode.h"
 #include "image/encode.h"
 
 #include <algorithm>
@@ -17,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -248,9 +248,10 @@ void appendChunk(std::vector<std::uint8_t>& out, const char* type, const std::ui
     return tagTransfer(readStream(memory.Get()), transfer);
 }
 
-// The ingest decoder in decode.cpp takes a file path and normalizes EXIF
-// orientation, neither of which is shareable from here; an embedded base-colour
-// texture is authored by this project and carries no orientation tag.
+// The ingest decoder in decode.cpp takes a file path, normalizes EXIF
+// orientation and always applies the sRGB transfer; none of that is shareable
+// from here, and an exported base-colour texture is authored by this project, so
+// it carries no orientation tag and it may be linear-tagged.
 struct FormatInfo {
     bool sixteenBit = false;
 };
@@ -295,9 +296,45 @@ template <typename Pixel>
 [[nodiscard]] float linearChannel(std::uint8_t value) { return srgb8ToLinear(value); }
 [[nodiscard]] float linearChannel(std::uint16_t value) { return srgb16ToLinear(value); }
 
+// Transfer of the stored samples, as declared by the file's colour chunks.
+enum class StoredTransfer { sRGB, linear };
+
+// Reads the colour chunks of a PNG. sRGB wins over gAMA, as the specification
+// requires, and gAMA 1.0 (100000 in the chunk's 1/100000 units) is the only
+// gamma this project writes for linear storage.
+//
+// Default for an untagged file: sRGB. 8-bit albedo is stored sRGB-encoded
+// throughout this project, and every other image path here treats untagged
+// samples that way, so an untagged PNG must not decode differently from the
+// ingest decoder. A gAMA that is neither 1.0 nor absent is also read as sRGB:
+// the two states this project writes are the two states this decoder
+// distinguishes, and approximating a foreign gamma with a power curve would be a
+// second, untested colour path.
+[[nodiscard]] StoredTransfer readStoredTransfer(const std::vector<std::uint8_t>& bytes)
+{
+    auto transfer = StoredTransfer::sRGB;
+    std::size_t offset = 8; // signature
+    while (offset + 12 <= bytes.size()) {
+        const auto length = readBig32(bytes.data() + offset);
+        if (length > bytes.size() - offset - 12) {
+            break;
+        }
+        const auto* type = bytes.data() + offset + 4;
+        if (std::memcmp(type, "sRGB", 4) == 0) {
+            return StoredTransfer::sRGB;
+        }
+        if (std::memcmp(type, "gAMA", 4) == 0 && length == 4) {
+            const auto gamma = readBig32(bytes.data() + offset + 8);
+            transfer = gamma == 100000 ? StoredTransfer::linear : StoredTransfer::sRGB;
+        }
+        offset += 12 + static_cast<std::size_t>(length);
+    }
+    return transfer;
+}
+
 template <typename Pixel>
 [[nodiscard]] LinearImage linearize(const std::vector<Pixel>& encoded, std::uint32_t width,
-                                    std::uint32_t height)
+                                    std::uint32_t height, StoredTransfer transfer)
 {
     static_assert(std::is_same_v<Pixel, std::uint8_t> || std::is_same_v<Pixel, std::uint16_t>);
     constexpr auto maximum =
@@ -310,9 +347,17 @@ template <typename Pixel>
     for (std::size_t index = 0; index < result.pixelCount(); ++index) {
         const auto* input = encoded.data() + index * 4;
         auto* output = result.rgba.data() + index * 4;
-        output[0] = linearChannel(input[0]);
-        output[1] = linearChannel(input[1]);
-        output[2] = linearChannel(input[2]);
+        if (transfer == StoredTransfer::linear) {
+            // gAMA 1.0: the samples already are linear light, only the 8- or
+            // 16-bit range needs normalizing.
+            output[0] = static_cast<float>(input[0]) / maximum;
+            output[1] = static_cast<float>(input[1]) / maximum;
+            output[2] = static_cast<float>(input[2]) / maximum;
+        } else {
+            output[0] = linearChannel(input[0]);
+            output[1] = linearChannel(input[1]);
+            output[2] = linearChannel(input[2]);
+        }
         output[3] = static_cast<float>(input[3]) / maximum;
     }
     return result;
@@ -406,7 +451,24 @@ void writePng(const std::filesystem::path& path, const LinearImage& image, PngTr
     writePngRgb(path, image.width, image.height, rgb.data(), transfer, clamped);
 }
 
-LinearImage readPng(const std::filesystem::path& path) { return decodeImage(path).pixels; }
+LinearImage readPng(const std::filesystem::path& path)
+{
+    // Deliberately not decodeImage: that path applies the sRGB transfer to every
+    // 8-bit sample and normalizes EXIF orientation, which would undo the transfer
+    // this writer declared. An exported PNG carries no orientation tag, so the
+    // bytes go through the same tag-aware memory decode as a GLB's embedded image
+    // and readPng therefore agrees with decodePngBytes by construction.
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("Cannot open image: " + path.string());
+    }
+    const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(in),
+                                          std::istreambuf_iterator<char>()};
+    if (bytes.empty()) {
+        throw std::runtime_error("Image is empty: " + path.string());
+    }
+    return decodePngBytes(bytes);
+}
 
 LinearImage decodePngBytes(const std::vector<std::uint8_t>& bytes)
 {
@@ -418,6 +480,7 @@ LinearImage decodePngBytes(const std::vector<std::uint8_t>& bytes)
         !std::equal(signature.begin(), signature.end(), bytes.begin())) {
         throw std::runtime_error("PNG bytes do not start with the PNG signature.");
     }
+    const auto transfer = readStoredTransfer(bytes);
 
     ComScope com;
     const auto factory = createFactory();
@@ -464,10 +527,10 @@ LinearImage decodePngBytes(const std::vector<std::uint8_t>& bytes)
 
     if (info.sixteenBit) {
         const auto encoded = copyPixels<std::uint16_t>(converter.Get(), width, height);
-        return linearize(encoded, width, height);
+        return linearize(encoded, width, height, transfer);
     }
     const auto encoded = copyPixels<std::uint8_t>(converter.Get(), width, height);
-    return linearize(encoded, width, height);
+    return linearize(encoded, width, height, transfer);
 }
 
 } // namespace arcmesh
