@@ -8,6 +8,10 @@ add_library(arcmesh_geometry STATIC
     src/geometry/sweep.cpp
     src/geometry/patchmatch.cpp
     src/geometry/fusion.cpp
+    src/geometry/marching_cubes.cpp
+    src/geometry/mesh_audit.cpp
+    src/geometry/ply.cpp
+    src/geometry/analytic_field.cpp
 )
 target_compile_features(arcmesh_geometry PUBLIC cxx_std_20)
 target_include_directories(arcmesh_geometry PUBLIC src)
@@ -73,7 +77,7 @@ target_link_libraries(arcmesh_colmap PUBLIC arcmesh_geometry PRIVATE arcmesh_ima
 
 add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp src/app/bench.cpp src/app/json.cpp
     src/app/soak.cpp src/app/soak_checkpoint.cpp src/app/image.cpp src/app/colmap.cpp
-    src/app/sweep.cpp src/app/patchmatch.cpp)
+    src/app/sweep.cpp src/app/patchmatch.cpp src/app/extract.cpp)
 target_compile_features(arcmesh PRIVATE cxx_std_20)
 set_target_properties(arcmesh PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(arcmesh PRIVATE
@@ -165,6 +169,14 @@ if(BUILD_TESTING)
     target_link_libraries(arcmesh_fusion_tests PRIVATE arcmesh_geometry)
     add_test(NAME arcmesh_fusion COMMAND arcmesh_fusion_tests)
     set_tests_properties(arcmesh_fusion PROPERTIES LABELS geometry TIMEOUT 300)
+
+    add_executable(arcmesh_marching_cubes_tests tests/geometry/marching_cubes_tests.cpp)
+    set_target_properties(arcmesh_marching_cubes_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_marching_cubes_tests PRIVATE cxx_std_20)
+    target_include_directories(arcmesh_marching_cubes_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(arcmesh_marching_cubes_tests PRIVATE arcmesh_geometry)
+    add_test(NAME arcmesh_marching_cubes COMMAND arcmesh_marching_cubes_tests)
+    set_tests_properties(arcmesh_marching_cubes PROPERTIES LABELS geometry TIMEOUT 600)
 
     add_executable(arcmesh_colmap_tests tests/colmap/model_tests.cpp)
     set_target_properties(arcmesh_colmap_tests PROPERTIES CXX_EXTENSIONS OFF)

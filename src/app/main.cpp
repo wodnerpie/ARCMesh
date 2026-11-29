@@ -8,6 +8,7 @@ int runImage(int count, wchar_t* const args[]);
 int runColmap(int count, wchar_t* const args[]);
 int runSweep(int count, wchar_t* const args[]);
 int runPatchMatch(int count, wchar_t* const args[]);
+int runExtract(int count, wchar_t* const args[]);
 
 int wmain(int argc, wchar_t* argv[])
 {
@@ -27,7 +28,9 @@ int wmain(int argc, wchar_t* argv[])
                      "       arcmesh patchmatch --model DIRECTORY --images DIRECTORY --reference ID\n"
                      "           --sources ID[,ID] [--planes N] [--patch N] [--min-support N]\n"
                      "           [--iterations N] [--seed N] [--scale S] [--depth-min D] [--depth-max D]\n"
-                     "           [--consistency sweep|none] [--device cpu|gpu|both] [--json]\n";
+                     "           [--consistency sweep|none] [--device cpu|gpu|both] [--json]\n"
+                     "       arcmesh extract --shape sphere|box|torus --resolution N [--block N]\n"
+                     "           --output PATH.ply [--json]\n";
         return 0;
     }
 
@@ -68,6 +71,9 @@ int wmain(int argc, wchar_t* argv[])
     }
     if (command == L"patchmatch") {
         return runPatchMatch(argc - 2, argv + 2);
+    }
+    if (command == L"extract") {
+        return runExtract(argc - 2, argv + 2);
     }
 
     std::cerr << "Invalid arguments. Run arcmesh --help for usage.\n";

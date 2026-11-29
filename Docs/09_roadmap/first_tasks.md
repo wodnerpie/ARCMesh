@@ -23,7 +23,7 @@ The following tasks are intended to be implemented sequentially with verifiable 
 ## Sprint 2 — functional mesh
 
 - T020 (verified): sparse TSDF fusion in `src/geometry/fusion.{h,cpp}` (CPU reference: 8³ blocks along surface bands, projective TSDF integration with capped weights, separate free-space evidence, unknown sentinel) plus the SYCL integration in `src/gpu/fusion.{h,cpp}` with CPU parity. Tests cover plane signs, thin rods, occlusion, unknown cells, weight caps and determinism. See the [T020 section](../03_geometry/fusion.md#t020-sparse-tsdf-fusion-verified) and [south-building evidence](../../benchmarks/fusion/t020-south-building.json).
-- T021: streamed Marching Cubes, edge IDs, seam tests; export PLY and report metrics on analytic shapes.
+- T021 (verified): streamed Marching Cubes in `src/geometry/marching_cubes.{h,cpp}` over the sparse T020 blocks with canonical int64 edge keys, asymptotic-decider face resolution, gradient normals and outward winding, plus binary PLY export in `src/geometry/ply.{h,cpp}`, a mesh audit and `arcmesh extract` for analytic shapes. Tests cover sphere, box, torus, saddle, an ambiguous cell, thin plate, disconnected components, open sheet, exact zero, brick seams (bit-identical), int64 voxel indices and the PLY round trip. See the [T021 section](../05_surface/mesh_extraction.md#t021-streamed-marching-cubes-verified) and [analytic evidence](../../benchmarks/mesh/t021-analytic.json).
 - T022: UV atlas and visibility-aware texture baking; CPU BVH then GPU/SYCL or Embree candidate. Export GLB, validate Blender/import and checkerboard alignment.
 - T023: full `reconstruct` CLI with stage DAG, checkpoints, budget and failure report. Run small real object from RGB images to mesh. Freeze geometry-only baseline.
 

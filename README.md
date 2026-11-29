@@ -32,6 +32,8 @@ Camera/pose math and the floating-point A770 project/unproject kernel run as the
 
 Load and diagnose a classic COLMAP text model with `arcmesh colmap --model DIRECTORY [--images DIRECTORY] [--json]`. See the [COLMAP import section](Docs/03_geometry/sfm.md#t012-colmap-text-model-import).
 
+Extract a triangle mesh with `arcmesh extract --shape sphere|box|torus --resolution N [--block N] --output PATH.ply [--json]`. See the [streamed Marching Cubes section](Docs/05_surface/mesh_extraction.md#t021-streamed-marching-cubes-verified) and the [analytic mesh evidence](benchmarks/mesh/t021-analytic.json).
+
 ## Project docs
 
 - [Research and engineering overview](Docs/README.md)
