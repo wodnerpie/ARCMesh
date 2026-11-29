@@ -1024,6 +1024,8 @@ int main()
         arcmesh::testkit::runTrainingTests();
         arcmesh::testkit::runWarpTests();
         arcmesh::testkit::runStereoCostTests();
+        arcmesh::testkit::runStereoRefinerTests();
+        arcmesh::testkit::runStereoEvidenceTests();
         std::cout << "All T030 tests passed." << std::endl;
         return 0;
     } catch (const std::exception& error) {

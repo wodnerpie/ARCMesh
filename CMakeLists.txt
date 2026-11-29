@@ -34,6 +34,7 @@ add_library(arcmesh_gpu STATIC
     src/gpu/patchmatch.cpp
     src/gpu/fusion.cpp
     src/gpu/descriptor.cpp
+    src/gpu/stereo_refiner.cpp
 )
 target_compile_features(arcmesh_gpu PUBLIC cxx_std_20)
 target_include_directories(arcmesh_gpu PUBLIC src)
@@ -57,6 +58,7 @@ set_source_files_properties(
     src/gpu/patchmatch.cpp
     src/gpu/fusion.cpp
     src/gpu/descriptor.cpp
+    src/gpu/stereo_refiner.cpp
     PROPERTIES COMPILE_OPTIONS "-O2"
 )
 target_link_options(arcmesh_gpu INTERFACE -fsycl)
@@ -110,6 +112,8 @@ add_library(arcmesh_nn STATIC
     src/nn/descriptor.cpp
     src/nn/warp.cpp
     src/nn/stereo_cost.cpp
+    src/nn/stereo_refiner.cpp
+    src/nn/stereo_evidence.cpp
 )
 target_compile_features(arcmesh_nn PUBLIC cxx_std_20)
 target_include_directories(arcmesh_nn PUBLIC src)
@@ -126,6 +130,14 @@ add_executable(arcmesh_stereo_prior EXCLUDE_FROM_ALL tools/filter_stereo_prior.c
 set_target_properties(arcmesh_stereo_prior PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_features(arcmesh_stereo_prior PRIVATE cxx_std_20)
 target_link_libraries(arcmesh_stereo_prior PRIVATE arcmesh_geometry arcmesh_image)
+# Opt-in T032 pilot: one bounded training pair and a bounded prediction path on the
+# A770. EXCLUDE_FROM_ALL because it is an experiment runner that reads a specific
+# reconstruction's artifacts, not a build artifact or a CTest case.
+add_executable(arcmesh_stereo_pilot EXCLUDE_FROM_ALL tools/stereo_pilot.cpp)
+set_target_properties(arcmesh_stereo_pilot PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_features(arcmesh_stereo_pilot PRIVATE cxx_std_20)
+target_compile_options(arcmesh_stereo_pilot PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+target_link_libraries(arcmesh_stereo_pilot PRIVATE arcmesh_gpu arcmesh_nn arcmesh_colmap arcmesh_image)
 include(CTest)
 option(ARCMESH_ONEDNN_PROBE "Build the standalone oneDNN GPU conformance probe" OFF)
 option(ARCMESH_TINY_NN_PROBE "Build the standalone tiny-dpcpp-nn audit" OFF)
@@ -242,7 +254,9 @@ if(BUILD_TESTING)
         tests/nn/optim_tests.cpp
         tests/nn/train_tests.cpp
         tests/nn/warp_tests.cpp
-        tests/nn/stereo_cost_tests.cpp)
+        tests/nn/stereo_cost_tests.cpp
+        tests/nn/stereo_refiner_tests.cpp
+        tests/nn/stereo_evidence_tests.cpp)
     set_target_properties(arcmesh_nn_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_features(arcmesh_nn_tests PRIVATE cxx_std_20)
     target_include_directories(arcmesh_nn_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -303,6 +317,13 @@ if(BUILD_TESTING)
     target_link_libraries(arcmesh_gpu_descriptor_tests PRIVATE arcmesh_gpu arcmesh_nn)
     add_test(NAME arcmesh_gpu_descriptor COMMAND arcmesh_gpu_descriptor_tests)
     set_tests_properties(arcmesh_gpu_descriptor PROPERTIES LABELS gpu TIMEOUT 300 RUN_SERIAL TRUE)
+    add_executable(arcmesh_gpu_stereo_refiner_tests tests/gpu/stereo_refiner.cpp)
+    set_target_properties(arcmesh_gpu_stereo_refiner_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_features(arcmesh_gpu_stereo_refiner_tests PRIVATE cxx_std_20)
+    target_compile_options(arcmesh_gpu_stereo_refiner_tests PRIVATE ${ARCMESH_SYCL_COMPILE_OPTIONS})
+    target_link_libraries(arcmesh_gpu_stereo_refiner_tests PRIVATE arcmesh_gpu arcmesh_nn)
+    add_test(NAME arcmesh_gpu_stereo_refiner COMMAND arcmesh_gpu_stereo_refiner_tests)
+    set_tests_properties(arcmesh_gpu_stereo_refiner PROPERTIES LABELS gpu TIMEOUT 300 RUN_SERIAL TRUE)
     # Pure policy arithmetic: no device, so it runs with the CPU tests.
     add_executable(arcmesh_pacing_tests tests/gpu/pacing_tests.cpp)
     set_target_properties(arcmesh_pacing_tests PROPERTIES CXX_EXTENSIONS OFF)

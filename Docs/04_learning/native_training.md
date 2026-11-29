@@ -59,7 +59,9 @@ Static memory planner, activation lifetime analysis, reusable scratch, custom XM
 
 `src/nn` is the CPU reference every later learning module is written against: T031's descriptor encoder, T032's
 warp/correlation stereo net and T033/T034's hash field all speak this tensor. It is deliberately a small runtime, not
-a PyTorch clone. One CTest target, `arcmesh_nn_tests` (label `nn`, 1.9 s), covers it.
+a PyTorch clone. One CTest target, `arcmesh_nn_tests` (label `nn`), covers it; the T032 warp, stereo cost, refiner
+and evidence suites live in the same target, so the close-out run measured 53 printed PASS groups and 0.28 s in
+`windows-relwithdebinfo`.
 
 ### The API that was settled on
 
@@ -107,7 +109,8 @@ gradient throws before any weight is touched and does not advance the step count
 ### Measured evidence
 
 `arcmesh_nn_tests` on this machine, icx-cl 2026.1, run in **both** presets (CTest: 2.16 s Debug, 0.27 s
-RelWithDebInfo, 31 test groups each, 0 failures):
+RelWithDebInfo, 31 test groups each, 0 failures). The numbers below describe that T030 pass; the T032 suites were
+added afterwards and only `windows-relwithdebinfo` was re-run at their close-out.
 
 - Finite differences for every differentiable op above, central differences with step h = 5e-3 and the symmetric
   relative metric `|a - n| / max(|a| + |n|, 1e-6)`, bound 1e-2. Worst component per preset: matmul 2-D 2.53e-3 in

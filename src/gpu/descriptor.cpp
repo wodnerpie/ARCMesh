@@ -1,3 +1,4 @@
+#include "gpu/conv_stage.h"
 #include "gpu/descriptor.h"
 
 #include "nn/descriptor.h"
@@ -32,13 +33,16 @@ constexpr std::int32_t kPadding = static_cast<std::int32_t>(RgbPatchEncoder::kPa
 constexpr std::int32_t kKernelArea = kKernelExtent * kKernelExtent;
 constexpr float kNormalizationEpsilon = RgbPatchEncoder::kNormalizationEpsilon;
 
-constexpr std::size_t kMaxItemsPerLaunch = 16384;
-constexpr std::size_t kMaxPendingLaunches = 2;
 constexpr std::size_t kFirstBias = kHiddenChannels * kInputChannels * kKernelExtent * kKernelExtent;
 constexpr std::size_t kSecondWeight = kFirstBias + kHiddenChannels;
 constexpr std::size_t kSecondBias =
     kSecondWeight + kDescriptorWidth * kHiddenChannels * kKernelExtent * kKernelExtent;
 constexpr std::size_t kParameterCount = kSecondBias + kDescriptorWidth;
+
+// The shared stages take their window geometry from gpu/conv_stage.h, so the encoder
+// constants above must describe the same 3x3/pad-1 cross-correlation.
+static_assert(kKernelExtent == gpu_detail::kConvKernelExtent &&
+              kPadding == gpu_detail::kConvPadding && kKernelArea == gpu_detail::kConvKernelArea);
 
 // One patch batch as the stages see it. `samples` is 2N for a paired step.
 struct PatchShape {
@@ -96,33 +100,6 @@ void requireFiniteValues(const std::vector<float>& values, const char* message)
     }
 }
 
-inline float convolvePixel(const float* input, std::int32_t sample, std::int32_t inChannels,
-                           std::int32_t height, std::int32_t width, const float* weight,
-                           std::int32_t outChannel, std::int32_t y, std::int32_t x, float bias)
-{
-    const std::int32_t planes = height * width;
-    const float* sampleInput = input + sample * inChannels * planes;
-    const float* filter = weight + outChannel * inChannels * kKernelExtent * kKernelExtent;
-    float total = bias;
-    for (std::int32_t channel = 0; channel < inChannels; ++channel) {
-        const float* plane = sampleInput + channel * planes;
-        const float* filterPlane = filter + channel * kKernelExtent * kKernelExtent;
-        for (std::int32_t ky = 0; ky < kKernelExtent; ++ky) {
-            const std::int32_t iy = y + ky - kPadding;
-            if (iy < 0 || iy >= height) {
-                continue;
-            }
-            for (std::int32_t kx = 0; kx < kKernelExtent; ++kx) {
-                const std::int32_t ix = x + kx - kPadding;
-                if (ix < 0 || ix >= width) {
-                    continue;
-                }
-                total += plane[iy * width + ix] * filterPlane[ky * kKernelExtent + kx];
-            }
-        }
-    }
-    return total;
-}
 
 inline float poolAndNorm(const float* sampleFeatures, std::int32_t planes, float* pooled)
 {
@@ -150,50 +127,13 @@ inline void poolRow(const float* features, std::int32_t sample, std::int32_t pla
     }
 }
 
-struct StageShape {
-    std::int32_t samples;
-    std::int32_t inChannels;
-    std::int32_t outChannels;
-    std::int32_t height;
-    std::int32_t width;
-};
+// The conv stages are shared with the T032 refiner; see gpu/conv_stage.h. The alias
+// and the using-declarations keep every call site below reading as it did.
+using StageShape = gpu_detail::ConvStageShape;
+using gpu_detail::runConvInputGradient;
+using gpu_detail::runConvParameterGradients;
+using gpu_detail::runConvStage;
 
-void runConvStage(DeviceContext& context, StageShape shape, Buffer<float>& input,
-                  Buffer<float>& parameters, std::size_t weightOffset, std::size_t biasOffset,
-                  Buffer<float>& output)
-{
-    const std::int32_t planes = shape.height * shape.width;
-    const std::size_t items =
-        static_cast<std::size_t>(shape.samples) * shape.outChannels * planes;
-    std::size_t pending = 0;
-    for (std::size_t first = 0; first < items; first += kMaxItemsPerLaunch) {
-        const std::size_t count = std::min(kMaxItemsPerLaunch, items - first);
-        const auto offset = static_cast<std::int32_t>(first);
-        const auto event = context.submit(
-            [=](sycl::handler& command, const float* source, const float* packed, float* destination) {
-                command.parallel_for(sycl::range<1>{count}, [=](sycl::id<1> item) {
-                    const auto index = offset + static_cast<std::int32_t>(item[0]);
-                    const std::int32_t channelSize = shape.outChannels * planes;
-                    const std::int32_t sample = index / channelSize;
-                    const std::int32_t within = index % channelSize;
-                    const std::int32_t channel = within / planes;
-                    const std::int32_t position = within % planes;
-                    const float value = convolvePixel(source, sample, shape.inChannels, shape.height,
-                                                      shape.width, packed + weightOffset, channel,
-                                                      position / shape.width, position % shape.width,
-                                                      packed[biasOffset + channel]);
-                    destination[index] = sycl::isfinite(value) ? sycl::tanh(value)
-                                                               : std::numeric_limits<float>::quiet_NaN();
-                });
-            },
-            input, parameters, output);
-        if (++pending == kMaxPendingLaunches || first + count == items) {
-            // The queue is in order; waiting for the last event drains this batch.
-            context.wait(event);
-            pending = 0;
-        }
-    }
-}
 
 void runPoolStage(DeviceContext& context, std::int32_t samples, std::int32_t planes,
                   Buffer<float>& features, Buffer<float>& descriptors)
@@ -300,18 +240,95 @@ void runPoolBackward(DeviceContext& context, std::int32_t samples, std::int32_t 
         features, dDescriptors, dFeatures));
 }
 
-// The tanh derivative is folded into every kernel that reads a layer's output, so
-// neither layer needs a separate pre-activation gradient buffer.
-inline float tanhGradient(float activation, float gradient)
+} // namespace
+
+namespace gpu_detail {
+
+// Slice bounds: one submission covers at most this many output items, and at most two
+// submissions are in flight before the queue is drained. See gpu/runtime.h for why a
+// drained launch is the unit that starves the desktop.
+constexpr std::size_t kMaxItemsPerLaunch = 16384;
+constexpr std::size_t kMaxPendingLaunches = 2;
+
+inline float convolvePixel(const float* input, std::int32_t sample, std::int32_t inChannels,
+                           std::int32_t height, std::int32_t width, const float* weight,
+                           std::int32_t outChannel, std::int32_t y, std::int32_t x, float bias)
 {
-    return gradient * (1.0f - activation * activation);
+    const std::int32_t planes = height * width;
+    const float* sampleInput = input + sample * inChannels * planes;
+    const float* filter = weight + outChannel * inChannels * kConvKernelExtent * kConvKernelExtent;
+    float total = bias;
+    for (std::int32_t channel = 0; channel < inChannels; ++channel) {
+        const float* plane = sampleInput + channel * planes;
+        const float* filterPlane = filter + channel * kConvKernelExtent * kConvKernelExtent;
+        for (std::int32_t ky = 0; ky < kConvKernelExtent; ++ky) {
+            const std::int32_t iy = y + ky - kConvPadding;
+            if (iy < 0 || iy >= height) {
+                continue;
+            }
+            for (std::int32_t kx = 0; kx < kConvKernelExtent; ++kx) {
+                const std::int32_t ix = x + kx - kConvPadding;
+                if (ix < 0 || ix >= width) {
+                    continue;
+                }
+                total += plane[iy * width + ix] * filterPlane[ky * kConvKernelExtent + kx];
+            }
+        }
+    }
+    return total;
+}
+
+void runConvStage(DeviceContext& context, ConvStageShape shape, Buffer<float>& input,
+                  Buffer<float>& parameters, std::size_t weightOffset, std::size_t biasOffset,
+                  Buffer<float>& output, bool activation)
+{
+    const std::int32_t planes = shape.height * shape.width;
+    const std::size_t items =
+        static_cast<std::size_t>(shape.samples) * shape.outChannels * planes;
+    std::size_t pending = 0;
+    for (std::size_t first = 0; first < items; first += kMaxItemsPerLaunch) {
+        const std::size_t count = std::min(kMaxItemsPerLaunch, items - first);
+        const auto offset = static_cast<std::int32_t>(first);
+        const auto event = context.submit(
+            [=](sycl::handler& command, const float* source, const float* packed, float* destination) {
+                command.parallel_for(sycl::range<1>{count}, [=](sycl::id<1> item) {
+                    const auto index = offset + static_cast<std::int32_t>(item[0]);
+                    const std::int32_t channelSize = shape.outChannels * planes;
+                    const std::int32_t sample = index / channelSize;
+                    const std::int32_t within = index % channelSize;
+                    const std::int32_t channel = within / planes;
+                    const std::int32_t position = within % planes;
+                    const float value = convolvePixel(source, sample, shape.inChannels, shape.height,
+                                                      shape.width, packed + weightOffset, channel,
+                                                      position / shape.width, position % shape.width,
+                                                      packed[biasOffset + channel]);
+                    destination[index] = sycl::isfinite(value)
+                                             ? (activation ? sycl::tanh(value) : value)
+                                             : std::numeric_limits<float>::quiet_NaN();
+                });
+            },
+            input, parameters, output);
+        if (++pending == kMaxPendingLaunches || first + count == items) {
+            // The queue is in order; waiting for the last event drains this batch.
+            context.wait(event);
+            pending = 0;
+        }
+    }
+}
+
+// The tanh derivative is folded into every kernel that reads a layer's output, so
+// neither layer needs a separate pre-activation gradient buffer. A linear output layer
+// passes activation = false and every one of these reductions is the identity.
+inline float tanhGradient(float value, float gradient, bool activation)
+{
+    return activation ? gradient * (1.0f - value * value) : gradient;
 }
 
 // The input gradient uses transposed taps: a contribution to (y, x) comes from
 // output (y + padding - ky, x + padding - kx).
-void runConvInputGradient(DeviceContext& context, StageShape shape, Buffer<float>& activation,
+void runConvInputGradient(DeviceContext& context, ConvStageShape shape, Buffer<float>& layerOutput,
                           Buffer<float>& dActivation, Buffer<float>& parameters,
-                          std::size_t weightOffset, Buffer<float>& dInput)
+                          std::size_t weightOffset, Buffer<float>& dInput, bool activation)
 {
     const std::int32_t planes = shape.height * shape.width;
     const std::int32_t outSampleStride = shape.outChannels * planes;
@@ -338,27 +355,27 @@ void runConvInputGradient(DeviceContext& context, StageShape shape, Buffer<float
                         const float* dPlane = dOutput + planeOffset;
                         const float* plane = output + planeOffset;
                         const float* filter =
-                            packed + weightOffset + (outChannel * shape.inChannels + channel) * kKernelArea;
-                        for (std::int32_t ky = 0; ky < kKernelExtent; ++ky) {
-                            const std::int32_t iy = y + kPadding - ky;
+                            packed + weightOffset + (outChannel * shape.inChannels + channel) * kConvKernelArea;
+                        for (std::int32_t ky = 0; ky < kConvKernelExtent; ++ky) {
+                            const std::int32_t iy = y + kConvPadding - ky;
                             if (iy < 0 || iy >= shape.height) {
                                 continue;
                             }
-                            for (std::int32_t kx = 0; kx < kKernelExtent; ++kx) {
-                                const std::int32_t ix = x + kPadding - kx;
+                            for (std::int32_t kx = 0; kx < kConvKernelExtent; ++kx) {
+                                const std::int32_t ix = x + kConvPadding - kx;
                                 if (ix < 0 || ix >= shape.width) {
                                     continue;
                                 }
                                 const std::int32_t tap = iy * shape.width + ix;
-                                total += tanhGradient(plane[tap], dPlane[tap]) *
-                                         filter[ky * kKernelExtent + kx];
+                                total += tanhGradient(plane[tap], dPlane[tap], activation) *
+                                         filter[ky * kConvKernelExtent + kx];
                             }
                         }
                     }
                     destination[index] = total;
                 });
             },
-            dActivation, activation, parameters, dInput);
+            dActivation, layerOutput, parameters, dInput);
         if (++pending == kMaxPendingLaunches || first + count == inputItems) {
             context.wait(event);
             pending = 0;
@@ -367,16 +384,16 @@ void runConvInputGradient(DeviceContext& context, StageShape shape, Buffer<float
 }
 
 // Each item reduces one weight or bias over the batch without atomics.
-void runConvParameterGradients(DeviceContext& context, StageShape shape, Buffer<float>& input,
-                               Buffer<float>& activation, Buffer<float>& dActivation,
+void runConvParameterGradients(DeviceContext& context, ConvStageShape shape, Buffer<float>& input,
+                               Buffer<float>& layerOutput, Buffer<float>& dActivation,
                                Buffer<float>& parameterGradients, std::size_t weightOffset,
-                               std::size_t biasOffset)
+                               std::size_t biasOffset, bool activation)
 {
     const std::int32_t planes = shape.height * shape.width;
     const std::int32_t outSampleStride = shape.outChannels * planes;
     const std::int32_t inSampleStride = shape.inChannels * planes;
     const std::size_t weightItems =
-        static_cast<std::size_t>(shape.outChannels) * shape.inChannels * kKernelArea;
+        static_cast<std::size_t>(shape.outChannels) * shape.inChannels * kConvKernelArea;
     const std::size_t gradientItems = weightItems + static_cast<std::size_t>(shape.outChannels);
     context.wait(context.submit(
         [=](sycl::handler& command, const float* dOutput, const float* output,
@@ -385,28 +402,28 @@ void runConvParameterGradients(DeviceContext& context, StageShape shape, Buffer<
                 const auto index = static_cast<std::int32_t>(item[0]);
                 float total = 0.0f;
                 if (static_cast<std::size_t>(index) < weightItems) {
-                    const std::int32_t outChannel = index / (shape.inChannels * kKernelArea);
-                    const std::int32_t residual = index % (shape.inChannels * kKernelArea);
-                    const std::int32_t channel = residual / kKernelArea;
-                    const std::int32_t ky = (residual % kKernelArea) / kKernelExtent;
-                    const std::int32_t kx = residual % kKernelExtent;
+                    const std::int32_t outChannel = index / (shape.inChannels * kConvKernelArea);
+                    const std::int32_t residual = index % (shape.inChannels * kConvKernelArea);
+                    const std::int32_t channel = residual / kConvKernelArea;
+                    const std::int32_t ky = (residual % kConvKernelArea) / kConvKernelExtent;
+                    const std::int32_t kx = residual % kConvKernelExtent;
                     for (std::int32_t sample = 0; sample < shape.samples; ++sample) {
                         const std::int32_t planeOffset = sample * outSampleStride + outChannel * planes;
                         const float* dPlane = dOutput + planeOffset;
                         const float* plane = output + planeOffset;
                         const float* inPlane = layerInput + sample * inSampleStride + channel * planes;
                         for (std::int32_t y = 0; y < shape.height; ++y) {
-                            const std::int32_t iy = y + ky - kPadding;
+                            const std::int32_t iy = y + ky - kConvPadding;
                             if (iy < 0 || iy >= shape.height) {
                                 continue;
                             }
                             for (std::int32_t x = 0; x < shape.width; ++x) {
-                                const std::int32_t ix = x + kx - kPadding;
+                                const std::int32_t ix = x + kx - kConvPadding;
                                 if (ix < 0 || ix >= shape.width) {
                                     continue;
                                 }
                                 total += tanhGradient(plane[y * shape.width + x],
-                                                      dPlane[y * shape.width + x]) *
+                                                      dPlane[y * shape.width + x], activation) *
                                          inPlane[iy * shape.width + ix];
                             }
                         }
@@ -420,17 +437,17 @@ void runConvParameterGradients(DeviceContext& context, StageShape shape, Buffer<
                         const float* dPlane = dOutput + planeOffset;
                         const float* plane = output + planeOffset;
                         for (std::int32_t tap = 0; tap < planes; ++tap) {
-                            total += tanhGradient(plane[tap], dPlane[tap]);
+                            total += tanhGradient(plane[tap], dPlane[tap], activation);
                         }
                     }
                     packed[biasOffset + static_cast<std::size_t>(outChannel)] = total;
                 }
             });
         },
-        dActivation, activation, input, parameterGradients));
+        dActivation, layerOutput, input, parameterGradients));
 }
 
-} // namespace
+} // namespace gpu_detail
 
 nn::Tensor encodeRgbPatchesGpu(DeviceContext& context, const nn::Tensor& patches,
                                nn::RgbPatchEncoder& encoder)

@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "milestone": "T032",
+  "status": "pilot verified, not promoted: classical stereo stays the baseline",
+  "preset": "windows-relwithdebinfo",
+  "device": "Intel Arc A770 16 GB via Level Zero",
+  "implementation": "gpu/stereo_refiner.{h,cpp}: two padded 3x3 convolutions (6->8 tanh, 8->1 linear) on the device with the bounded log-depth recurrence on the host and the caller's objective differentiated through it; nn/stereo_evidence.{h,cpp}: three-hypothesis calibrated warp evidence (6,H,W); tools/stereo_pilot.cpp: bounded train/predict CLI; tools/evaluate_stereo_pilot.py: offline evaluator",
+  "parity": {
+    "source": "tests/gpu/stereo_refiner.cpp, run before this close-out (not re-measured here)",
+    "max_output_abs_cpu_gpu": 2.38e-7,
+    "max_gradient_abs_cpu_gpu": 1.53e-5,
+    "output_tolerance": 2e-5,
+    "gradient_tolerance": 3e-5
+  },
+  "training": {
+    "seed": 47,
+    "steps": 200,
+    "requested_time_cap_seconds": 28,
+    "wall_seconds": 3.1032793,
+    "reference_view": 66,
+    "source_view": 67,
+    "learning_rate": 0.001,
+    "optimizer": "AdamW, weight_decay 0, decoupled decay inactive",
+    "core_extent_px": 24,
+    "halo_px": 2,
+    "tile_extent_px": 28,
+    "minimum_prior_pixels_per_core": 16,
+    "proposal_scales": [0.92, 1.0, 1.08],
+    "cores": 28,
+    "eligible_cores": 27,
+    "eligible_core_fraction": 0.964285714,
+    "baseline_valid_pixels": 11517,
+    "prior_label_pixels": 3565,
+    "peak_tracked_device_bytes": 64104,
+    "device_budget_bytes": 67108864,
+    "loss_first_step": 0.00385159301,
+    "loss_last_step": 1.5257031e-05,
+    "loss_median_step": 0.00573506905,
+    "loss_min_step": 2.74881086e-06,
+    "loss_max_step": 0.0132701136,
+    "loss_note": "Each step scores a different eligible core and a different proposal scale, so this column is not a learning curve and is not evidence of convergence.",
+    "weight_snapshot_sha256": "6fa930ed6f572c21d93507c70c5e1e699e63cdeb745424cc37c7da2587dc4249",
+    "level_scale": 0.125739645
+  },
+  "desktop_during_training": {
+    "probe": "arcmesh_desktop_probe.exe, 100 ms lanes, 5 s idle baseline",
+    "ui_samples": 122,
+    "ui_worst_completed_ms_in_load_window": 2.8959,
+    "graphics_samples": 121,
+    "graphics_worst_completed_ms_in_load_window": 16.1921,
+    "non_ok_events": 0,
+    "samples_at_least_50ms": 0,
+    "hard_timeout_triggered": false
+  },
+  "prediction": {
+    "weights_sha256": "6fa930ed6f572c21d93507c70c5e1e699e63cdeb745424cc37c7da2587dc4249",
+    "electro_1s": {
+      "level_scale": 0.251046025,
+      "level_width": 180,
+      "level_height": 109,
+      "coverage_of_baseline_valid": 1.0,
+      "refined_pixels": 18284,
+      "baseline_valid_pixels": 18284,
+      "holes_preserved": 196,
+      "holes_filled": 0,
+      "wall_seconds": 0.6935789,
+      "peak_tracked_device_bytes": 41052,
+      "refined_depth_sha256": "340761cbfd97b044d8f30d306c14cec110c37850d55304259bd43444f24f60ef"
+    },
+    "terrace_2s": {
+      "level_scale": 0.251051893,
+      "level_width": 179,
+      "level_height": 109,
+      "coverage_of_baseline_valid": 1.0,
+      "refined_pixels": 18156,
+      "baseline_valid_pixels": 18156,
+      "holes_preserved": 219,
+      "holes_filled": 0,
+      "wall_seconds": 0.6611657,
+      "peak_tracked_device_bytes": 41052,
+      "refined_depth_sha256": "18d016fcd0ff3d3663a6e185eb2971d2f71ea3501d91f770dce68dfc7d94a930"
+    }
+  },
+  "offline_evaluation": {
+    "method": "tools/evaluate_stereo_pilot.py, evaluation-only; both methods scored on the identical nocc-masked GT-eligible cells, errors not clipped or filtered; predictions d = focal_x * (baseline_mm * 1e-3) / Z_m - doffs",
+    "electro_1s": {
+      "gt_eligible": 13482,
+      "scored": 12854,
+      "coverage_of_gt_eligible": 0.9534193739801217,
+      "baseline": {"mae_px": 2.512565464905665, "median_abs_error_px": 0.5535363336086156, "fraction_gt_1px": 0.3195114361288315},
+      "refined": {"mae_px": 2.532860655538418, "median_abs_error_px": 0.5435073214962411, "fraction_gt_1px": 0.304807841916913}
+    },
+    "terrace_2s": {
+      "gt_eligible": 9240,
+      "scored": 8757,
+      "coverage_of_gt_eligible": 0.9477272727272728,
+      "baseline": {"mae_px": 1.230563675089381, "median_abs_error_px": 0.40728383828149894, "fraction_gt_1px": 0.1986981843096951},
+      "refined": {"mae_px": 1.2418476865375532, "median_abs_error_px": 0.4269103101948275, "fraction_gt_1px": 0.19835560123329907}
+    },
+    "result": "Median error improves on electro_1s (0.554 -> 0.544 px) and the >1 px fraction falls there (31.95% -> 30.48%), while mean error rises on both scenes and every terrace_2s statistic except the >1 px count gets slightly worse. A two-scene, 200-step pilot does not support a quality claim in either direction."
+  },
+  "dataset_provenance": {
+    "training_pair": "UCO3D (Liu et al., CVPR 2025), animal-related_objects/birdhouse/13-97857-51526/rgb_video.mp4, CC BY 4.0, pinned revision 56f6662a6aada86f8da7a6087330ba46e7e48dd3, rgb_video.mp4 only, no provided pose/segmentation/point cloud/depth used; provenance recorded in data/t031-uco3d-pilot/manifest.json",
+    "holdout_scenes": "ETH3D two-view training archives two_view_training.7z and two_view_training_gt.7z staged under data/t032-eth3d-eval; scenes electro_1s and terrace_2s; the evaluator reads the GT disparity and nocc mask directly, no derived labels"
+  },
+  "label_separation": "Training labels are filtered classical pseudo labels (sweep depth filtered by two-source agreement) on view 66 of the UCO3D capture, with view 67 as the source image; no ETH3D data, no GT disparity and no held-out scene is read by the training tool. The offline evaluator is the only consumer of the ETH3D GT, it runs after prediction, and nothing in the pilot, the weights or the thresholds was tuned on those scenes.",
+  "reproduce": [
+    "arcmesh_stereo_pilot train runs/t031-uco3d-denser.GuJ0gH/train/text data/t031-uco3d-pilot/train/frames-dense72 runs/t032-classical-depth-20261129T213015/capture/depth/66.depth runs/t032-prior-check.rX50Fc/view-66/prior.depth 67 NEW_RUN_DIR 200 28",
+    "arcmesh_stereo_pilot predict runs/t032-eth3d-baseline-20261129T213916/electro_1s/model data/t032-eth3d-eval/rgb/electro_1s runs/t032-eth3d-baseline-20261129T213916/electro_1s/capture/depth/1.depth 2 WEIGHTS NEW_RUN_DIR",
+    "arcmesh_stereo_pilot predict runs/t032-eth3d-baseline-20261129T213916/terrace_2s/model data/t032-eth3d-eval/rgb/terrace_2s runs/t032-eth3d-baseline-20261129T213916/terrace_2s/capture/depth/1.depth 2 WEIGHTS NEW_RUN_DIR",
+    "python tools/evaluate_stereo_pilot.py (see its --help) with the depth.csv of each prediction plus the scene's calib.txt, disp0GT.pfm and mask0nocc.png"
+  ],
+  "decision": "Keep the classical sweep/prior stack as the stereo baseline. Do not promote this refiner, do not tune on the two held-out scenes, and do not scale the architecture on this evidence. The 200-step run, the 64 MiB owned budget and the measured 1.8-3.1 s worker do not establish long-run desktop safety; the monitor covered one short run only.",
+  "limits": "One training pair, 513-parameter refiner, 200 steps, two evaluation-only scenes, no relabelling step, no multi-view network (the evidence is fixed RGB warped at three depths and the loss is a pseudo-label regression), no official ETH3D or benchmark claim, no weights stored in this record. G4 integrated XMX and G5 learned quality remain open. A770 parity bounds are the refiner test's, not a benchmark number.",
+  "artifacts": {
+    "training_run": "runs/t032-pilot-200-20261129T220018Z",
+    "electro_1s_prediction": "runs/t032-predict-electro-20261129T220034Z",
+    "terrace_2s_prediction": "runs/t032-predict-terrace-20261129T220048Z",
+    "independent_evaluation": "runs/t032-independent-eval.p50lohlk"
+  }
+}
