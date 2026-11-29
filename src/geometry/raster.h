@@ -37,8 +37,8 @@ struct RasterOptions {
 };
 
 // Renders the textured mesh through a camera whose intrinsics and pose place it
-// anywhere in the world; texels outside the valid region render as magenta so an
-// unobserved hole is never mistaken for black paint. emphasiseSeams tints whole
+// anywhere in the world; texels that are neither observed nor gutter padding render
+// as magenta so an unobserved hole is never mistaken for black paint. emphasiseSeams tints whole
 // triangles by chart, so it changes nothing here for a single-chart atlas.
 [[nodiscard]] RenderedView renderTextured(const Mesh& mesh, const AtlasLayout& layout,
                                           const Texture& texture, const Camera& camera,
@@ -46,8 +46,10 @@ struct RasterOptions {
 
 // The atlas sampling rule the renderer uses, exposed so the evaluator samples a
 // texel exactly the way a pixel would: bilinear, v downwards, clamped at the
-// edges, and false when the nearest texel is invalid (a hole stays a hole instead
-// of being averaged into its neighbours). Valid taps are renormalised.
+// edges, and false when the nearest texel is neither observed nor gutter padding
+// (a hole stays a hole instead of being averaged into its neighbours). A gutter
+// texel holds a colour the bake copied from an observed texel, so it is not a hole.
+// Valid taps are renormalised.
 [[nodiscard]] bool sampleAtlasBilinear(const Texture& texture, double u, double v, float out[3]);
 
 // Renders the geometry with normal shading, no texture at all.

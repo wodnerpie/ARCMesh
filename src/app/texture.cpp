@@ -32,6 +32,13 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kPaddingVoxels = 4.0;
 constexpr std::uint32_t kMinimumPyramidSize = 32;
+// A derived density outside this band is a measurement failure, not a choice: one texel
+// per world unit is unusably coarse and a hundred thousand is beyond any source image.
+constexpr double kMinimumTexelsPerUnit = 1.0;
+constexpr double kMaximumTexelsPerUnit = 100000.0;
+// Below this side an atlas is not worth searching under: a chart plus its gutter already
+// needs more room than the canvas has, and every probe would lower the density.
+constexpr std::uint32_t kMinimumAtlasSide = 64;
 
 struct Options {
     // Analytic input.
@@ -54,9 +61,11 @@ struct Options {
     // Synthetic rig for the analytic mode.
     std::uint32_t syntheticViews = 8;
     bool syntheticGiven = false;
-    // Atlas and texture.
+    // Atlas and texture. --atlas is the maximum canvas side; --texels-per-unit zero
+    // derives the density from the views.
     std::uint32_t atlas = 2048;
     std::uint32_t gutter = 4;
+    double texelsPerUnit = 0.0;
     std::filesystem::path output = "texture.glb";
     std::string device = "cpu";
     bool json = false;
@@ -73,6 +82,43 @@ std::uint64_t parseId(std::wstring_view text, const wchar_t* flag)
         return value;
     } catch (...) {
         std::wstring message = std::wstring(L"Invalid positive image id for ") + flag;
+        throw std::invalid_argument(std::string(message.begin(), message.end()));
+    }
+}
+
+// A numeric option has to say which option it could not read: the exception std::stoul
+// throws on its own names nothing, and a negative count would wrap into a huge value
+// instead of being refused.
+std::uint32_t parseCount(std::wstring_view flag, const wchar_t* text)
+{
+    try {
+        const std::wstring value(text);
+        std::size_t used = 0;
+        const auto parsed = std::stoull(value, &used);
+        if (used != value.size() || parsed > 0xffffffffull) {
+            throw std::invalid_argument("bad count");
+        }
+        return static_cast<std::uint32_t>(parsed);
+    } catch (...) {
+        std::wstring message = std::wstring(flag) +
+                               L" wants a non-negative integer, got " + std::wstring(text);
+        throw std::invalid_argument(std::string(message.begin(), message.end()));
+    }
+}
+
+double parseNumber(std::wstring_view flag, const wchar_t* text)
+{
+    try {
+        const std::wstring value(text);
+        std::size_t used = 0;
+        const double parsed = std::stod(value, &used);
+        if (used != value.size()) {
+            throw std::invalid_argument("bad number");
+        }
+        return parsed;
+    } catch (...) {
+        std::wstring message = std::wstring(flag) +
+                               L" wants a number, got " + std::wstring(text);
         throw std::invalid_argument(std::string(message.begin(), message.end()));
     }
 }
@@ -94,9 +140,9 @@ Options parse(int count, wchar_t* const args[])
             const std::wstring text = needValue(index);
             options.shape = std::string(text.begin(), text.end());
         } else if (flag == L"--resolution") {
-            options.resolution = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.resolution = parseCount(flag, needValue(index));
         } else if (flag == L"--block") {
-            options.block = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.block = parseCount(flag, needValue(index));
         } else if (flag == L"--model") {
             options.model = needValue(index);
         } else if (flag == L"--images") {
@@ -120,25 +166,25 @@ Options parse(int count, wchar_t* const args[])
                 start = comma + 1;
             }
         } else if (flag == L"--planes") {
-            options.planes = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.planes = parseCount(flag, needValue(index));
             options.denseGiven = true;
         } else if (flag == L"--patch") {
-            options.patch = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.patch = parseCount(flag, needValue(index));
             options.denseGiven = true;
         } else if (flag == L"--min-support") {
-            options.minSupport = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.minSupport = parseCount(flag, needValue(index));
             options.denseGiven = true;
         } else if (flag == L"--scale") {
-            options.scale = std::stod(needValue(index));
+            options.scale = parseNumber(flag, needValue(index));
             options.denseGiven = true;
         } else if (flag == L"--voxel") {
-            options.voxel = std::stod(needValue(index));
+            options.voxel = parseNumber(flag, needValue(index));
             options.denseGiven = true;
         } else if (flag == L"--depth-min") {
-            options.depthMin = std::stod(needValue(index));
+            options.depthMin = parseNumber(flag, needValue(index));
             options.denseGiven = true;
         } else if (flag == L"--depth-max") {
-            options.depthMax = std::stod(needValue(index));
+            options.depthMax = parseNumber(flag, needValue(index));
             options.denseGiven = true;
         } else if (flag == L"--views") {
             const std::wstring text = needValue(index);
@@ -153,11 +199,13 @@ Options parse(int count, wchar_t* const args[])
                 "--views accepts only 'all', and that is refused; name the views with "
                 "--sources ID[,ID].");
         } else if (flag == L"--atlas") {
-            options.atlas = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.atlas = parseCount(flag, needValue(index));
         } else if (flag == L"--gutter") {
-            options.gutter = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.gutter = parseCount(flag, needValue(index));
+        } else if (flag == L"--texels-per-unit") {
+            options.texelsPerUnit = parseNumber(flag, needValue(index));
         } else if (flag == L"--synthetic-views") {
-            options.syntheticViews = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.syntheticViews = parseCount(flag, needValue(index));
             options.syntheticGiven = true;
         } else if (flag == L"--output") {
             options.output = needValue(index);
@@ -183,7 +231,7 @@ Options parse(int count, wchar_t* const args[])
             "[--synthetic-views N] or "
             "--model DIR --images DIRECTORY --reference ID [--sources ID[,ID]] [--planes N] "
             "[--patch N] [--scale S] [--voxel V], with [--atlas N] [--gutter N] "
-            "[--output PATH.glb] [--json].");
+            "[--texels-per-unit D] [--output PATH.glb] [--json].");
     }
     if (analytic) {
         if (options.shape != "sphere" && options.shape != "box" && options.shape != "torus") {
@@ -238,6 +286,10 @@ Options parse(int count, wchar_t* const args[])
     }
     if (options.gutter > 64) {
         throw std::invalid_argument("--gutter must be at most 64 texels.");
+    }
+    if (options.texelsPerUnit < 0.0) {
+        throw std::invalid_argument(
+            "--texels-per-unit must be positive, or zero to derive it from the views.");
     }
     // The occlusion depth map is indexed with the bake view's own camera grid, so it is
     // always rendered on the pyramid base grid: the view's working scale is the only
@@ -361,6 +413,14 @@ struct Run {
     std::optional<std::uint64_t> heldOutView;
     std::size_t depthPoints = 0;
     std::size_t syntheticViews = 0;
+    bool densityDerived = false;
+    double wantedTexelsPerUnit = 0.0;
+    double texelsPerUnit = 0.0;
+    std::size_t densitySamples = 0;
+    double wastedFraction = 0.0;
+    std::size_t renderViewId = 0;
+    std::size_t renderedPixels = 0;
+    std::size_t holePixels = 0;
     std::uint32_t syntheticWidth = 0;
     std::uint32_t syntheticHeight = 0;
     double syntheticCellsPerUnit = 0.0;
@@ -493,6 +553,43 @@ arcmesh::Mesh buildReconstructionMesh(const Options& options, std::vector<ViewSt
     return mesh;
 }
 
+// Texel density the loaded views can support: the median over the surface they actually
+// see of focal / camera-z depth, which is source pixels per world unit at the working
+// scale. Sampling the occlusion depth maps means the measurement covers the surface the
+// bake will sample, not the whole mesh including whatever is hidden. A density above this
+// bakes texels that can only interpolate between source pixels.
+[[nodiscard]] double derivedTexelsPerUnit(const std::vector<ViewStage>& stages,
+                                          std::size_t& sampleCount)
+{
+    std::vector<double> densities;
+    for (const auto& stage : stages) {
+        if (stage.depthMap.empty() || stage.camera.width == 0) {
+            continue;
+        }
+        const double focal = 0.5 * (stage.camera.intrinsics.fx + stage.camera.intrinsics.fy);
+        const std::uint32_t stride = std::max<std::uint32_t>(1, stage.camera.width / 128);
+        for (std::uint32_t y = 0; y < stage.camera.height; y += stride) {
+            for (std::uint32_t x = 0; x < stage.camera.width; x += stride) {
+                const arcmesh::SweepPixel& pixel =
+                    stage.depthMap[static_cast<std::size_t>(y) * stage.camera.width + x];
+                if (pixel.valid && pixel.depth > 0.0) {
+                    densities.push_back(focal / pixel.depth);
+                }
+            }
+        }
+    }
+    sampleCount = densities.size();
+    if (densities.empty()) {
+        return 0.0;
+    }
+    std::sort(densities.begin(), densities.end());
+    const double position = 0.5 * static_cast<double>(densities.size() - 1);
+    const auto lower = static_cast<std::size_t>(std::floor(position));
+    const auto upper = std::min(lower + 1, densities.size() - 1);
+    const double fraction = position - static_cast<double>(lower);
+    return densities[lower] * (1.0 - fraction) + densities[upper] * fraction;
+}
+
 std::vector<uint64_t> collectViewIds(const std::vector<ViewStage>& stages)
 {
     std::vector<uint64_t> ids;
@@ -545,6 +642,12 @@ void writeText(const Run& run)
               << " duplicated vertices, gutter " << run.layout.gutter << ", coverage "
               << run.layout.coverage << ", distortion max " << run.layout.maxDistortion
               << " mean " << run.layout.meanDistortion << "\n"
+              << "  Density: " << run.texelsPerUnit << " texels per world unit ("
+              << (run.densityDerived ? "derived from " + std::to_string(run.densitySamples) +
+                                           " surface samples"
+                                     : "given by --texels-per-unit")
+              << ", asked " << run.wantedTexelsPerUnit << "), wasted atlas fraction "
+              << run.wastedFraction << "\n"
               << "  Source views: " << run.viewIds.size() << " loaded";
     for (const auto id : run.viewIds) {
         std::cout << ' ' << id;
@@ -563,8 +666,13 @@ void writeText(const Run& run)
               << run.bake.rejectedBackface << ", occluded " << run.bake.rejectedOccluded
               << ", disagreement " << run.bake.rejectedDisagreement << ", seam error "
               << run.bake.seamColourErrorBefore << " -> " << run.bake.seamColourError << "\n"
-              << "  Evaluation: coverage " << run.metrics.coverage << ", valid fraction "
-              << run.metrics.validFraction << ", samples/texel " << run.metrics.meanSampleCount
+              << "  Evaluation: coverage of triangle texels "
+              << run.metrics.coverageFractionOfTexelsInsideTriangles << " ("
+              << run.metrics.observedTexels << " of " << run.metrics.triangleTexels
+              << "), rect fill " << run.metrics.rectFillFraction << " ("
+              << run.metrics.rectangleTexels << " rect texels, " << run.metrics.observedTexels
+              << " observed, atlas coverage " << run.metrics.coverage
+              << "), samples/texel " << run.metrics.meanSampleCount
               << ", footprint " << run.metrics.meanTexelFootprint << " source px/texel, "
                  "distortion max "
               << run.metrics.chartDistortionMax << " mean " << run.metrics.chartDistortionMean
@@ -574,7 +682,8 @@ void writeText(const Run& run)
               << run.metrics.seamErrorMax << "; leakage " << run.metrics.leakedTexels << " ("
               << run.metrics.leakedTexelsFromOcclusion << " from occlusion, "
               << 100.0 * run.metrics.leakageFraction << "% of observed texels); sharpness ratio "
-              << run.metrics.sharpnessRatio << "\n";
+              << run.metrics.sharpnessRatio << " over " << run.metrics.sharpnessPairs
+              << " texel pairs\n";
     if (run.heldOutView.has_value()) {
         std::cout << "  Held-out image " << *run.heldOutView << ": " << run.metrics.heldOutPixels
                   << " pixels, PSNR " << run.metrics.heldOutPsnr << " dB (sRGB luminance), SSIM "
@@ -583,6 +692,9 @@ void writeText(const Run& run)
     } else {
         std::cout << "  Held-out image: none (no image was kept out of the bake)\n";
     }
+    std::cout << "  Render check from view " << run.renderViewId << ": " << run.renderedPixels
+              << " covered pixels, " << run.holePixels
+              << " magenta (a hole a consumer would see)\n";
     std::cout << "  Per-view visibility ("
               << (run.visibilityStride == 1
                       ? std::string("every texel centre")
@@ -659,6 +771,11 @@ void writeJson(const Run& run)
               << ",\"duplicate_vertices\":" << run.layout.duplicateVertices
               << ",\"gutter\":" << run.layout.gutter << ",\"coverage\":" << run.layout.coverage
               << ",\"texels_per_unit\":" << run.layout.texelsPerUnit
+              << ",\"density_derived\":" << (run.densityDerived ? "true" : "false")
+              << ",\"wanted_texels_per_unit\":" << run.wantedTexelsPerUnit
+              << ",\"density_samples\":" << run.densitySamples
+              << ",\"atlas_cap\":" << options.atlas
+              << ",\"wasted_fraction\":" << run.wastedFraction
               << ",\"max_distortion\":" << run.layout.maxDistortion
               << ",\"mean_distortion\":" << run.layout.meanDistortion
               << ",\"flipped_triangles\":" << run.layout.flippedTriangles << '}'
@@ -707,7 +824,12 @@ void writeJson(const Run& run)
                   << ",\"disagreement\":" << view.chosenButHidden << '}';
     }
     std::cout << "],\"metrics\":{\"coverage\":" << run.metrics.coverage
-              << ",\"valid_fraction\":" << run.metrics.validFraction
+              << ",\"triangle_coverage_fraction\":"
+              << run.metrics.coverageFractionOfTexelsInsideTriangles
+              << ",\"rect_fill_fraction\":" << run.metrics.rectFillFraction
+              << ",\"observed_texels\":" << run.metrics.observedTexels
+              << ",\"triangle_texels\":" << run.metrics.triangleTexels
+              << ",\"rect_texels\":" << run.metrics.rectangleTexels
               << ",\"mean_sample_count\":" << run.metrics.meanSampleCount
               << ",\"mean_texel_footprint\":" << run.metrics.meanTexelFootprint
               << ",\"chart_distortion_max\":" << run.metrics.chartDistortionMax
@@ -720,6 +842,7 @@ void writeJson(const Run& run)
               << ",\"leaked_texels_from_occlusion\":" << run.metrics.leakedTexelsFromOcclusion
               << ",\"leakage_fraction\":" << run.metrics.leakageFraction
               << ",\"sharpness_ratio\":" << run.metrics.sharpnessRatio
+              << ",\"sharpness_pairs\":" << run.metrics.sharpnessPairs
               << ",\"seconds\":" << run.metrics.seconds << '}'
               << ",\"held_out\":";
     if (run.heldOutView.has_value()) {
@@ -731,6 +854,9 @@ void writeJson(const Run& run)
     } else {
         std::cout << "null";
     }
+    std::cout << ",\"render_check\":{\"view\":" << run.renderViewId
+              << ",\"covered_pixels\":" << run.renderedPixels
+              << ",\"hole_pixels\":" << run.holePixels << '}';
     std::cout << ",\"glb\":{\"path\":";
     writeJsonString(std::cout, options.output.string());
     std::cout << ",\"bytes\":" << run.glb.bytes << ",\"vertices\":" << run.glb.vertices
@@ -836,9 +962,46 @@ Run execute(const Options& options)
 
     const auto atlasStart = std::chrono::steady_clock::now();
     arcmesh::AtlasOptions atlasOptions;
+    // --atlas is a maximum, not a request: an atlas sized from the canvas alone gives the
+    // charts a density the source images cannot support, and the bake then spends its time
+    // interpolating texels that carry no detail.
     atlasOptions.targetAtlasSize = options.atlas;
     atlasOptions.gutter = options.gutter;
+    run.densityDerived = options.texelsPerUnit <= 0.0;
+    run.wantedTexelsPerUnit = options.texelsPerUnit;
+    if (run.densityDerived) {
+        run.wantedTexelsPerUnit = derivedTexelsPerUnit(stages, run.densitySamples);
+    }
+    run.wantedTexelsPerUnit = std::clamp(run.wantedTexelsPerUnit, kMinimumTexelsPerUnit,
+                                        kMaximumTexelsPerUnit);
+    atlasOptions.texelsPerUnit = run.wantedTexelsPerUnit;
     run.layout = arcmesh::buildAtlas(run.mesh, atlasOptions);
+    if (run.layout.width > kMinimumAtlasSide && run.wantedTexelsPerUnit > 0.0) {
+        // The canvas was only an upper bound. A side the charts do not fill exports a PNG
+        // that is mostly empty space, so the smallest canvas that still packs them at the
+        // requested density is the one worth writing. It is found by asking the packer
+        // rather than by estimating: the packing efficiency depends on how many charts the
+        // mesh splits into, and the packer is the only thing that knows it. The packer
+        // lowers the density when the charts do not fit, so "still holds the density" is a
+        // monotone test and a bisection finds the side exactly.
+        std::uint32_t tooSmall = kMinimumAtlasSide;
+        std::uint32_t fits = run.layout.width;
+        while (tooSmall + 1 < fits) {
+            const auto middle = tooSmall + (fits - tooSmall) / 2;
+            atlasOptions.targetAtlasSize = middle;
+            const arcmesh::AtlasLayout probe = arcmesh::buildAtlas(run.mesh, atlasOptions);
+            if (probe.texelsPerUnit >= 0.99 * run.wantedTexelsPerUnit) {
+                fits = middle;
+            } else {
+                tooSmall = middle;
+            }
+        }
+        if (fits < run.layout.width) {
+            atlasOptions.targetAtlasSize = fits;
+            run.layout = arcmesh::buildAtlas(run.mesh, atlasOptions);
+        }
+    }
+    run.texelsPerUnit = run.layout.texelsPerUnit;
     run.times.atlas = secondsSince(atlasStart);
 
     arcmesh::BakeOptions bakeOptions;
@@ -869,6 +1032,31 @@ Run execute(const Options& options)
                                                      &run.visibilityStride);
     }
     run.times.evaluate = secondsSince(evaluateStart);
+    const auto atlasTexels = static_cast<double>(run.layout.width) * run.layout.height;
+    run.wastedFraction =
+        atlasTexels > 0.0
+            ? 1.0 - static_cast<double>(run.metrics.triangleTexels) / atlasTexels
+            : 0.0;
+
+    // A render from the reference camera, which is not one of the bake sources: a texel
+    // that is neither observed nor gutter padding paints magenta, so this is the number
+    // of pixels where the exported texture has a hole a consumer would see. Magenta is
+    // the renderer's own literal, so the comparison is exact.
+    if (!stages.empty()) {
+        const arcmesh::RenderedView check =
+            arcmesh::renderTextured(run.mesh, run.layout, run.texture, stages.front().camera);
+        run.renderViewId = stages.front().id;
+        for (std::size_t pixel = 0; pixel < check.coverage.size(); ++pixel) {
+            if (check.coverage[pixel] == 0) {
+                continue;
+            }
+            ++run.renderedPixels;
+            const bool isHole = check.rgb[pixel * 3 + 0] == 1.0f &&
+                                check.rgb[pixel * 3 + 1] == 0.0f &&
+                                check.rgb[pixel * 3 + 2] == 1.0f;
+            run.holePixels += isHole ? 1 : 0;
+        }
+    }
 
     arcmesh::GlbExportOptions glbOptions;
     glbOptions.generator = "ARCMesh";
