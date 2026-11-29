@@ -225,6 +225,47 @@ def main() -> int:
     report["vertex_uv_area"] = uv_area
     report["signed_volume"] = total_volume
 
+    # Texel density uniformity, the numeric form of the checkerboard check: with
+    # a world-space checkerboard baked at one texel density, every triangle must
+    # map to UV area proportional to its world area, so the squares come out
+    # square and the same size everywhere. Report the ratio spread, and how many
+    # triangles are within 2x of the median ratio (a chart seam or a distorting
+    # chart shows up here before it is visible in a render).
+    ratios = []
+    seam_vertices = 0
+    for obj in objects:
+        mesh = obj.data
+        if not mesh.uv_layers:
+            continue
+        layer = mesh.uv_layers[0]
+        seen_positions = {}
+        for vertex in mesh.vertices:
+            key = (round(vertex.co.x, 6), round(vertex.co.y, 6), round(vertex.co.z, 6))
+            seen_positions[key] = seen_positions.get(key, 0) + 1
+        seam_vertices += sum(1 for count in seen_positions.values() if count > 1)
+        for poly in mesh.polygons:
+            if poly.loop_total != 3:
+                continue
+            uvs = [layer.data[i].uv for i in poly.loop_indices]
+            a, b, c = mesh.vertices[poly.vertices[0]].co, mesh.vertices[poly.vertices[1]].co, \
+                      mesh.vertices[poly.vertices[2]].co
+            world_area = (b - a).cross(c - a).length * 0.5
+            uv_area_tri = abs((uvs[1][0] - uvs[0][0]) * (uvs[2][1] - uvs[0][1]) -
+                              (uvs[2][0] - uvs[0][0]) * (uvs[1][1] - uvs[0][1])) * 0.5
+            if world_area > 1e-12 and uv_area_tri > 1e-12:
+                ratios.append(uv_area_tri / world_area)
+    report["texel_density_triangles"] = len(ratios)
+    report["uv_duplicate_positions"] = seam_vertices
+    if ratios:
+        ratios.sort()
+        median = ratios[len(ratios) // 2]
+        report["texel_density_median"] = median
+        report["texel_density_min"] = ratios[0]
+        report["texel_density_max"] = ratios[-1]
+        report["texel_density_spread"] = ratios[-1] / ratios[0]
+        within = sum(1 for r in ratios if 0.5 * median <= r <= 2.0 * median)
+        report["texel_density_within_2x_fraction"] = within / len(ratios)
+
     for material in bpy.data.materials:
         entry = {"name": material.name, "base_color_texture": None, "sources": []}
         if material.use_nodes and material.node_tree is not None:
@@ -263,6 +304,10 @@ def main() -> int:
         checks["triangle_count_matches"] = report["triangles"] == args.expect_triangles
     if args.expect_vertices >= 0:
         checks["vertex_count_matches"] = report["vertices"] == args.expect_vertices
+    if report.get("texel_density_triangles", 0) >= 8:
+        # The checkerboard check in numeric form: one texel density means the
+        # UV-to-world area ratio is the same on every triangle.
+        checks["texel_density_uniform"] = report.get("texel_density_within_2x_fraction", 0.0) >= 0.9
 
     if not checks["triangle_mesh"]:
         report["errors"].append("imported geometry is not all triangles")
