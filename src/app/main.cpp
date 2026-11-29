@@ -9,6 +9,7 @@ int runColmap(int count, wchar_t* const args[]);
 int runSweep(int count, wchar_t* const args[]);
 int runPatchMatch(int count, wchar_t* const args[]);
 int runExtract(int count, wchar_t* const args[]);
+int runTexture(int count, wchar_t* const args[]);
 
 int wmain(int argc, wchar_t* argv[])
 {
@@ -30,7 +31,12 @@ int wmain(int argc, wchar_t* argv[])
                      "           [--iterations N] [--seed N] [--scale S] [--depth-min D] [--depth-max D]\n"
                      "           [--consistency sweep|none] [--device cpu|gpu|both] [--json]\n"
                      "       arcmesh extract --shape sphere|box|torus --resolution N [--block N]\n"
-                     "           --output PATH.ply [--json]\n";
+                     "           --output PATH.ply [--json]\n"
+                     "       arcmesh texture --model DIRECTORY --images DIRECTORY --reference ID\n"
+                     "           --sources ID[,ID] [--planes N] [--patch N] [--scale S] [--voxel V]\n"
+                     "           [--atlas N] [--gutter N] [--device cpu|gpu] [--output PATH.glb] [--json]\n"
+                     "       arcmesh texture --shape sphere|box|torus --resolution N [--atlas N]\n"
+                     "           [--output PATH.glb] [--json]\n";
         return 0;
     }
 
@@ -74,6 +80,9 @@ int wmain(int argc, wchar_t* argv[])
     }
     if (command == L"extract") {
         return runExtract(argc - 2, argv + 2);
+    }
+    if (command == L"texture") {
+        return runTexture(argc - 2, argv + 2);
     }
 
     std::cerr << "Invalid arguments. Run arcmesh --help for usage.\n";

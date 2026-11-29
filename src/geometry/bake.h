@@ -1,0 +1,87 @@
+#pragma once
+
+#include "geometry/atlas.h"
+#include "geometry/camera.h"
+#include "geometry/marching_cubes.h"
+#include "geometry/sweep.h"
+#include "geometry/texture.h"
+#include "image/pyramid.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace arcmesh {
+
+// T022 visibility-aware texture baking.
+//
+// One source view is a calibrated camera plus the pyramid of the image it sees.
+// The pyramid is what makes footprint-aware sampling possible: a texel whose
+// projection covers k source pixels is sampled from the level that holds about
+// one sample per pixel of footprint, which is the difference between a sharp
+// atlas and a blurry one.
+struct BakeSourceView {
+    Camera camera;
+    const Pyramid* pyramid = nullptr; // level 0 is the full-resolution image
+    // Camera-z depth of the same view, width * height entries in the SweepPixel
+    // layout, used both for the occlusion test and as the geometric consistency
+    // reference. A null depth map makes the view unoccluded by construction,
+    // which is only meaningful for views that see the whole mesh.
+    const SweepPixel* depthMap = nullptr;
+    const float* confidence = nullptr; // optional per-pixel confidence in [0, 1]
+    double exposureScale = 1.0;        // linear-light gain, 1 = trust the image as is
+};
+
+struct BakeOptions {
+    // A view only contributes where the surface faces it: the cosine between the
+    // outward normal and the direction to the camera must reach this floor.
+    double minIncidenceCos = 0.15;
+    // Occlusion test slack. A sample is rejected when the mesh sits measurably
+    // behind the depth map of the same pixel; the slack absorbs depth-map noise
+    // so that a surface does not reject its own view.
+    double occlusionMarginRelative = 0.02; // times the sample depth
+    double occlusionMarginPixels = 1.5;    // transverse slack, in source pixels
+    // Views blended per texel. Geometry-consistent samples only: samples whose
+    // colours agree with the best view within colourTolerance are averaged, the
+    // rest are dropped, because averaging misaligned images blurs detail.
+    std::uint32_t maxViewsPerTexel = 3;
+    double colourTolerance = 0.12; // in linear luminance units
+    double minViewWeight = 0.05;
+    // Seam levelling: per-chart linear gain that makes chart boundaries agree.
+    bool levelSeams = true;
+    std::uint32_t seamLevelIterations = 2;
+    // Gutter: dilate valid texels outward by this many texels, limited to the
+    // chart rectangle plus its gutter, never across unrelated charts.
+    std::uint32_t gutterDilation = 4;
+};
+
+struct BakeStats {
+    std::size_t texels = 0;
+    std::size_t validTexels = 0;      // observed by at least one view
+    std::size_t gutterTexels = 0;     // synthesized padding
+    std::size_t noViewTexels = 0;     // projected but no view accepted
+    std::size_t rejectedFrustum = 0;
+    std::size_t rejectedBackface = 0;
+    std::size_t rejectedOccluded = 0;
+    std::size_t rejectedDisagreement = 0; // dropped by the consistency filter
+    double meanSampleCount = 0.0;         // over valid texels
+    double meanTexelFootprint = 0.0;      // source pixels per texel, over valid texels
+    double seamColourError = 0.0;         // mean |delta| across chart boundaries after levelling
+    double seamColourErrorBefore = 0.0;   // same measure before levelling
+    double seconds = 0.0;
+};
+
+// Bakes the atlas. Every texel is mapped back to a world point through the
+// layout's UV triangles, projected into the candidate views, checked for
+// visibility (frustum, incidence, and occlusion against the source depth map),
+// sampled in linear light with footprint selection, blended over consistent
+// views, seam-levelled and gutter-filled.
+//
+// Visibility uses the depth maps of the source views themselves, so the views
+// passed here must carry depth in the same sense that produced the mesh. Texels
+// with no acceptable view stay invalid; nothing is filled in by assumption.
+[[nodiscard]] Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout,
+                                  const BakeSourceView* views, std::size_t viewCount,
+                                  const BakeOptions& options = {}, BakeStats* stats = nullptr);
+
+} // namespace arcmesh
