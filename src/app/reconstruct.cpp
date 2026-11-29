@@ -714,6 +714,81 @@ struct AtlasRecord {
     return views;
 }
 
+// The depth artifacts of a completed set of depth stages, with the numbers the voxel-size rule
+// and the density measurement read. `maps` points into `artifacts`, so the two travel together.
+struct DepthSet {
+    std::vector<artifacts::DepthArtifact> artifacts;
+    std::vector<surface::DepthMap> maps;
+    double minDepth = 0.0;
+    double maxDepth = 0.0;
+    double focal = 0.0;
+};
+
+[[nodiscard]] DepthSet readDepthSet(const std::filesystem::path& runDirectory,
+                                    const Preflight& facts)
+{
+    DepthSet set;
+    set.artifacts.reserve(facts.views.size());
+    for (const ViewFacts& view : facts.views) {
+        set.artifacts.push_back(artifacts::readDepth(runDirectory / depthArtifactPath(view.id)));
+    }
+    set.maps.reserve(set.artifacts.size());
+    set.minDepth = set.artifacts.front().minDepth;
+    set.maxDepth = set.artifacts.front().maxDepth;
+    for (const artifacts::DepthArtifact& depth : set.artifacts) {
+        set.maps.push_back(
+            surface::DepthMap{depth.camera, depth.pixels.data(), depth.pixels.size()});
+        set.minDepth = std::min(set.minDepth, depth.minDepth);
+        set.maxDepth = std::max(set.maxDepth, depth.maxDepth);
+    }
+    set.focal =
+        0.5 * (set.maps.front().camera.intrinsics.fx + set.maps.front().camera.intrinsics.fy);
+    return set;
+}
+
+// `voxel.json`: the voxel-size decision of a run, as the fuse stage made it. It is a declared
+// artifact for two reasons. A resume skips `fuse`, and the report and the baseline still have to
+// state the size the field was fused at - reading this record is free where recomputing the plan
+// would mean measuring every depth map again for a line of text. And it is the one place a reader
+// can see the derived size, the used size and the block counts that chose between them.
+[[nodiscard]] std::string voxelDocument(const surface::VoxelPlan& plan)
+{
+    std::ostringstream out;
+    out << std::setprecision(17);
+    out << "{\"schema_version\":" << kRecordSchemaVersion << ",\"stage\":\"fuse\""
+        << ",\"requested\":" << plan.requested << ",\"derived\":" << plan.derived
+        << ",\"used\":" << plan.voxelSize << ",\"blocks\":" << plan.blocks
+        << ",\"blocks_at_derived\":" << plan.blocksAtDerived << ",\"ceiling\":" << plan.ceiling
+        << ",\"coarsened\":" << (plan.coarsened ? "true" : "false") << ",\"warning\":";
+    arcmesh::app::writeJsonText(out, plan.warning);
+    out << "}\n";
+    return out.str();
+}
+
+[[nodiscard]] std::optional<surface::VoxelPlan> readVoxelPlan(const std::filesystem::path& path)
+{
+    json::JsonValue root;
+    if (!arcmesh::app::readJsonFile(path, root) || root.kind != json::JsonValue::Kind::object) {
+        return std::nullopt;
+    }
+    surface::VoxelPlan plan;
+    plan.requested = arcmesh::app::jsonNumber(root.member("requested"));
+    plan.derived = arcmesh::app::jsonNumber(root.member("derived"));
+    plan.voxelSize = arcmesh::app::jsonNumber(root.member("used"));
+    plan.blocks = static_cast<std::uint64_t>(arcmesh::app::jsonNumber(root.member("blocks")));
+    plan.blocksAtDerived =
+        static_cast<std::uint64_t>(arcmesh::app::jsonNumber(root.member("blocks_at_derived")));
+    plan.ceiling = static_cast<std::uint64_t>(arcmesh::app::jsonNumber(
+        root.member("ceiling"), static_cast<double>(surface::defaultBlockCeiling)));
+    const json::JsonValue* coarsened = root.member("coarsened");
+    plan.coarsened = coarsened != nullptr && coarsened->boolean;
+    plan.warning = arcmesh::app::jsonText(root.member("warning"));
+    if (!(plan.voxelSize > 0.0)) {
+        return std::nullopt; // a record without a size is not a plan
+    }
+    return plan;
+}
+
 // ---------------------------------------------------------------------------------------
 // Stage assembly.
 //
@@ -723,7 +798,11 @@ struct AtlasRecord {
 // used it, without anybody having to delete files by hand.
 // ---------------------------------------------------------------------------------------
 
-[[nodiscard]] std::vector<Stage> buildStages(const Options& options, const Preflight& facts)
+// `voxelPlan` is an output: the fuse stage is where the voxel size is decided (the two-pixel
+// rule needs the depth maps, which do not exist before the run), and the report has to print the
+// decision, so the stage hands the plan back here instead of the report parsing its own record.
+[[nodiscard]] std::vector<Stage> buildStages(const Options& options, const Preflight& facts,
+                                             std::optional<surface::VoxelPlan>& voxelPlan)
 {
     std::vector<Stage> stages;
     const std::string sweepConfig = sweepConfiguration(options);
@@ -822,48 +901,48 @@ struct AtlasRecord {
 
     // fuse: every depth map into one sparse field, in one place, so the voxel size used is the
     // size recorded.
+    //
+    // The size itself is a decision this stage has to explain, not just apply: the two-pixel
+    // rule follows the depth range, so on fine views it can ask for a field larger than memory.
+    // `planVoxelSize` measures the derived size against a block ceiling, coarsens it when it
+    // does not fit, and hands back the warning that ends up in the record and in --json. The
+    // ceiling is part of the fingerprint because it changes the field: raising it must re-fuse
+    // rather than resume a field built under the old limit.
     {
         Stage stage;
         stage.name = "fuse";
         stage.dependsOn = depthStages;
-        stage.artifacts = {"field.tsdf"};
-        stage.fingerprint = "fuse:" + facts.digest + ";" + geometryConfig;
-        stage.body = [&options, &facts](StageContext& context) {
+        stage.artifacts = {"field.tsdf", "voxel.json"};
+        stage.fingerprint = "fuse:" + facts.digest + ";" + geometryConfig +
+                            ";ceiling=" + std::to_string(surface::defaultBlockCeiling);
+        stage.body = [&options, &facts, &voxelPlan](StageContext& context) {
             const auto start = std::chrono::steady_clock::now();
-            std::vector<artifacts::DepthArtifact> depths;
-            depths.reserve(facts.views.size());
-            for (const ViewFacts& view : facts.views) {
-                depths.push_back(
-                    artifacts::readDepth(context.runDirectory / depthArtifactPath(view.id)));
-            }
-            std::vector<surface::DepthMap> maps;
-            maps.reserve(depths.size());
-            double minDepth = depths.front().minDepth;
-            double maxDepth = depths.front().maxDepth;
-            for (const artifacts::DepthArtifact& depth : depths) {
-                maps.push_back(surface::DepthMap{depth.camera, depth.pixels.data(),
-                                                 depth.pixels.size()});
-                minDepth = std::min(minDepth, depth.minDepth);
-                maxDepth = std::max(maxDepth, depth.maxDepth);
-            }
-            const double focal = 0.5 * (maps.front().camera.intrinsics.fx +
-                                        maps.front().camera.intrinsics.fy);
-            const double voxelSize = options.voxel > 0.0
-                                         ? options.voxel
-                                         : surface::deriveVoxelSize(focal, minDepth, maxDepth);
-            const arcmesh::FusionResult field = surface::fuseDepthMaps(maps, voxelSize);
+            const DepthSet depths = readDepthSet(context.runDirectory, facts);
+            const surface::VoxelPlan plan = surface::planVoxelSize(
+                depths.maps, depths.focal, depths.minDepth, depths.maxDepth, options.voxel);
+            const arcmesh::FusionResult field =
+                surface::fuseDepthMaps(depths.maps, plan.voxelSize);
+            // The field is the exact answer for the block count at the size that was used, so the
+            // record takes it from there instead of paying for a second measuring pass.
+            voxelPlan = plan;
+            voxelPlan->blocks = static_cast<std::uint64_t>(field.blocks.size());
+            writeTextFile(context.runDirectory / "voxel.json", voxelDocument(*voxelPlan));
             artifacts::writeField(context.runDirectory / "field.tsdf", field);
             std::uint64_t bytes = 0;
             for (const arcmesh::FusionBlock& block : field.blocks) {
                 bytes += block.voxels.size() * sizeof(arcmesh::FusionVoxel);
             }
             std::ostringstream detail;
-            detail << std::setprecision(9) << "voxel " << voxelSize << ", "
-                   << field.blocks.size() << " blocks, " << field.stats.totalVoxels
-                   << " voxels, " << field.stats.integratedVoxels << " integrated, "
-                   << field.stats.surfaceVoxels << " surface, " << field.stats.freeVoxels
-                   << " free, " << field.stats.seconds << " s of fusion, total "
-                   << secondsSince(start) << " s";
+            detail << std::setprecision(9) << "voxel " << plan.voxelSize
+                   << (plan.requested > 0.0 ? " requested" : " derived") << ", "
+                   << field.blocks.size() << " blocks in the field (two-pixel " << plan.derived
+                   << ", which would need " << plan.blocksAtDerived << " blocks; ceiling "
+                   << plan.ceiling
+                   << (plan.coarsened ? ", coarsened to fit)" : ", not reached)")
+                   << ", " << field.stats.totalVoxels << " voxels, "
+                   << field.stats.integratedVoxels << " integrated, " << field.stats.surfaceVoxels
+                   << " surface, " << field.stats.freeVoxels << " free, " << field.stats.seconds
+                   << " s of fusion, total " << secondsSince(start) << " s";
             return success(context, bytes, detail.str());
         };
         stages.push_back(std::move(stage));
@@ -899,6 +978,15 @@ struct AtlasRecord {
 
     // atlas: charts and packing. The density is measured on the depth maps this run already
     // produced, so this stage does not decode the images again.
+    //
+    // This is deliberately not what `texture` measures. That command runs no sweep, so the only
+    // depth it ever holds is the one it renders from its frozen mesh, and it derives density
+    // from that. Here the sweep depth maps came first and are the evidence the mesh was built
+    // from, so they are what the density is measured on - and reading them keeps a checkpointed
+    // run from decoding every image a second time. Same unit, same median rule, different depth.
+    // Neither number estimates the other, so the same mesh may legitimately get a different
+    // derived density from the two commands, and a `texture` atlas and a `reconstruct` atlas of
+    // that mesh are allowed to differ because of it.
     std::vector<std::string> atlasDependencies = depthStages;
     atlasDependencies.push_back("extract");
     {
@@ -915,20 +1003,9 @@ struct AtlasRecord {
             request.gutter = options.gutter;
             request.texelsPerUnit = options.texelsPerUnit;
             if (options.texelsPerUnit <= 0.0) {
-                std::vector<artifacts::DepthArtifact> depths;
-                depths.reserve(facts.views.size());
-                for (const ViewFacts& view : facts.views) {
-                    depths.push_back(
-                        artifacts::readDepth(context.runDirectory / depthArtifactPath(view.id)));
-                }
-                std::vector<surface::DepthMap> maps;
-                maps.reserve(depths.size());
-                for (const artifacts::DepthArtifact& depth : depths) {
-                    maps.push_back(surface::DepthMap{depth.camera, depth.pixels.data(),
-                                                     depth.pixels.size()});
-                }
+                const DepthSet depths = readDepthSet(context.runDirectory, facts);
                 request.derivedTexelsPerUnit =
-                    surface::derivedTexelsPerUnit(maps, request.densitySamples);
+                    surface::derivedTexelsPerUnit(depths.maps, request.densitySamples);
             }
             const surface::AtlasResult atlas = surface::buildAtlasForMesh(mesh, request);
             writeTextFile(context.runDirectory / "atlas.json", atlasDocument(request, atlas, mesh));
@@ -1147,7 +1224,8 @@ struct AtlasRecord {
 // ---------------------------------------------------------------------------------------
 
 [[nodiscard]] std::filesystem::path writeBaseline(const Options& options, const Preflight& facts,
-                                                  const std::filesystem::path& runDirectory)
+                                                  const std::filesystem::path& runDirectory,
+                                                  const std::optional<surface::VoxelPlan>& voxelPlan)
 {
     const std::filesystem::path meshPath = runDirectory / "mesh.ply";
     const std::filesystem::path auditPath = runDirectory / "audit.json";
@@ -1196,6 +1274,18 @@ struct AtlasRecord {
     }
     out << "],\"config\":";
     arcmesh::app::writeJsonText(out, describeConfiguration(options));
+    // The field the mesh came out of is the baseline's input, and a coarsened voxel size changes
+    // it while the command line stays the same, so the decision is part of comparability.
+    out << ",\"voxel\":";
+    if (voxelPlan.has_value()) {
+        const surface::VoxelPlan& plan = *voxelPlan;
+        out << "{\"used\":" << plan.voxelSize << ",\"derived\":" << plan.derived
+            << ",\"blocks\":" << plan.blocks << ",\"blocks_at_derived\":" << plan.blocksAtDerived
+            << ",\"ceiling\":" << plan.ceiling
+            << ",\"coarsened\":" << (plan.coarsened ? "true" : "false") << '}';
+    } else {
+        out << "null";
+    }
     out << ",\"compiler\":";
     arcmesh::app::writeJsonText(out, ARCMESH_COMPILER);
     out << ",\"build_type\":";
@@ -1205,7 +1295,9 @@ struct AtlasRecord {
         out,
         "Two geometry baselines are comparable only when every field of this block is equal: "
         "the same model files (model_digest), the same selected views and image bytes, the same "
-        "geometry options (config), and the same compiler and build type, because an "
+        "geometry options (config), the same voxel plan (voxel: the size fusion used and the "
+        "block ceiling that allowed it, which a changed ceiling can move while the command line "
+        "stays the same), and the same compiler and build type, because an "
         "optimisation level can change floating-point contraction. With equal comparability "
         "fields, an equal mesh sha256 means the geometry did not change and a different one "
         "means it did. With unequal fields the hash difference cannot be attributed.");
@@ -1271,7 +1363,8 @@ struct ArtifactLine {
 }
 
 void writeJsonReport(const Options& options, const Preflight& facts, const PipelineResult& result,
-                     const std::optional<std::filesystem::path>& freezePath)
+                     const std::optional<std::filesystem::path>& freezePath,
+                     const std::optional<surface::VoxelPlan>& voxelPlan)
 {
     using arcmesh::app::writeJsonText;
     std::ostringstream out;
@@ -1305,7 +1398,23 @@ void writeJsonReport(const Options& options, const Preflight& facts, const Pipel
     writeJsonText(out, describeConfiguration(options));
     out << ",\"model_digest\":";
     writeJsonText(out, facts.digest);
-    out << "},\"stages\":[";
+    // Both voxel numbers, because the run has to be able to explain why it fused at the size it
+    // did: the two-pixel rule's answer and the size the block ceiling allowed are different
+    // facts, and only the second one shaped the mesh.
+    out << "},\"voxel\":";
+    if (voxelPlan.has_value()) {
+        const surface::VoxelPlan& plan = *voxelPlan;
+        out << "{\"requested\":" << plan.requested << ",\"derived\":" << plan.derived
+            << ",\"used\":" << plan.voxelSize << ",\"blocks\":" << plan.blocks
+            << ",\"blocks_at_derived\":" << plan.blocksAtDerived << ",\"ceiling\":"
+            << plan.ceiling << ",\"coarsened\":" << (plan.coarsened ? "true" : "false")
+            << ",\"warning\":";
+        writeJsonText(out, plan.warning);
+        out << '}';
+    } else {
+        out << "null"; // the run stopped before the fuse stage, so no size was chosen
+    }
+    out << ",\"stages\":[";
     std::size_t ran = 0;
     std::size_t skipped = 0;
     for (std::size_t index = 0; index < result.records.size(); ++index) {
@@ -1350,7 +1459,8 @@ void writeJsonReport(const Options& options, const Preflight& facts, const Pipel
 }
 
 void writeTextReport(const Options& options, const Preflight& facts, const PipelineResult& result,
-                     const std::optional<std::filesystem::path>& freezePath)
+                     const std::optional<std::filesystem::path>& freezePath,
+                     const std::optional<surface::VoxelPlan>& voxelPlan)
 {
     std::cout << std::setprecision(9);
     std::cout << "Reconstruct: model " << options.model.generic_string() << ", images "
@@ -1363,6 +1473,16 @@ void writeTextReport(const Options& options, const Preflight& facts, const Pipel
     }
     std::cout << "\n  Model digest " << facts.digest << ", run " << options.run.generic_string()
               << "\n";
+    if (voxelPlan.has_value()) {
+        const surface::VoxelPlan& plan = *voxelPlan;
+        std::cout << "  Voxel " << plan.voxelSize
+                  << (plan.requested > 0.0 ? " requested" : " derived") << ", " << plan.blocks
+                  << " blocks (ceiling " << plan.ceiling << "; the two-pixel rule asks for "
+                  << plan.derived << ", which would need " << plan.blocksAtDerived << ")\n";
+        if (!plan.warning.empty()) {
+            std::cout << "  Warning: " << plan.warning << '\n';
+        }
+    }
     for (const StageRecord& record : result.records) {
         std::cout << "  " << std::left << std::setw(14) << record.name << std::right << ' '
                   << std::setw(11) << arcmesh::app::stageStatusName(record.status) << ' '
@@ -1420,7 +1540,10 @@ int runReconstruct(int count, wchar_t* const args[])
         // to exist before the first stage runs, so a bad model or a missing image fails here -
         // before a run directory is created and before any stage can record a start.
         const Preflight facts = preflight(options);
-        const std::vector<Stage> stages = buildStages(options, facts);
+        // The fuse stage fills this in: the voxel size is only known once the depth maps exist,
+        // and the report and the baseline both have to state it.
+        std::optional<surface::VoxelPlan> voxelPlan;
+        const std::vector<Stage> stages = buildStages(options, facts, voxelPlan);
         PipelineOptions pipelineOptions;
         pipelineOptions.runDirectory = options.run;
         pipelineOptions.resume = options.resume;
@@ -1428,14 +1551,22 @@ int runReconstruct(int count, wchar_t* const args[])
         pipelineOptions.budgetBytes = options.budgetBytes;
         pipelineOptions.verbose = !options.json;
         const PipelineResult result = arcmesh::app::runPipeline(stages, pipelineOptions);
+        // A resumed run skips `fuse`, so the stage does not hand the plan back. The report and the
+        // baseline still have to state the size the field was fused at, and reading the record the
+        // fuse stage wrote states it exactly; recomputing it would measure every depth map again
+        // (about forty seconds here) to print one line, and a resume that costs as much as a run
+        // is not a resume.
+        if (!voxelPlan.has_value() && result.ok) {
+            voxelPlan = readVoxelPlan(options.run / "voxel.json");
+        }
         std::optional<std::filesystem::path> freezePath;
         if (result.ok && options.freeze.has_value()) {
-            freezePath = writeBaseline(options, facts, options.run);
+            freezePath = writeBaseline(options, facts, options.run, voxelPlan);
         }
         if (options.json) {
-            writeJsonReport(options, facts, result, freezePath);
+            writeJsonReport(options, facts, result, freezePath, voxelPlan);
         } else {
-            writeTextReport(options, facts, result, freezePath);
+            writeTextReport(options, facts, result, freezePath, voxelPlan);
         }
         return result.ok ? 0 : 1;
     } catch (const std::exception& error) {

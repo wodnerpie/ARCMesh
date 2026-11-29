@@ -188,11 +188,6 @@ DepthSweep sweepViewDepth(const arcmesh::ColmapModel& model,
     return result;
 }
 
-double deriveVoxelSize(double focal, double minDepth, double maxDepth)
-{
-    return 2.0 * 0.5 * (minDepth + maxDepth) / std::max(1.0, focal);
-}
-
 arcmesh::FusionResult fuseDepthMaps(const std::vector<DepthMap>& depthMaps, double voxelSize)
 {
     if (depthMaps.empty()) {

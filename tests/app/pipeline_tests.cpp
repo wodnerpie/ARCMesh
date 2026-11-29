@@ -10,18 +10,27 @@
 // here: the assertions then cover the code that ships, not a copy of it. If the runner
 // is ever registered as a library, delete this include and link that library.
 #include "../src/app/pipeline.cpp"
+// The voxel-sizing policy the fuse stage applies. It lives in surface_stage.h as inline code so
+// the ceiling can be driven from here without a sweep, an image or a real field - the block
+// count it reasons about is the allocator's own answer, so depth maps are all it needs.
+#include "../src/app/surface_stage.h"
 
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace {
+
+namespace surface = arcmesh::app::surface;
 
 using arcmesh::app::PipelineOptions;
 using arcmesh::app::PipelineResult;
@@ -558,6 +567,120 @@ void testSkippedRecordsKeepTheirNumbers()
     require(contains(text, "\"ok\":true"), "the run block records that the run is complete");
 }
 
+// ---------------------------------------------------------------------------------------
+// Voxel sizing: the two-pixel rule, and the block ceiling that can override it.
+// ---------------------------------------------------------------------------------------
+
+// A pinhole camera at the origin looking down +z: 100 pixels per unit at unit depth.
+[[nodiscard]] arcmesh::Camera planeCamera()
+{
+    arcmesh::Camera camera;
+    camera.width = 128;
+    camera.height = 96;
+    camera.intrinsics.fx = 100.0;
+    camera.intrinsics.fy = 100.0;
+    camera.intrinsics.cx = 64.0;
+    camera.intrinsics.cy = 48.0;
+    return camera;
+}
+
+// Depth maps of a flat 0.64 x 0.64 plane at depth 1: one surface, seen straight on, so the
+// block count is a function of the voxel size and the plane's area alone.
+[[nodiscard]] std::vector<arcmesh::SweepPixel> planePixels(const arcmesh::Camera& camera)
+{
+    std::vector<arcmesh::SweepPixel> pixels(static_cast<std::size_t>(camera.width) * camera.height);
+    for (std::uint32_t y = 16; y < 80; ++y) {
+        for (std::uint32_t x = 32; x < 96; ++x) {
+            arcmesh::SweepPixel& pixel = pixels[static_cast<std::size_t>(y) * camera.width + x];
+            pixel.depth = 1.0;
+            pixel.inverseDepth = 1.0;
+            pixel.valid = true;
+        }
+    }
+    return pixels;
+}
+
+// A number as the warning prints it, so the assertion is about the text a reader sees.
+[[nodiscard]] std::string shown(double value)
+{
+    std::ostringstream text;
+    text << std::setprecision(9) << value;
+    return text.str();
+}
+
+void testVoxelCeiling()
+{
+    const arcmesh::Camera camera = planeCamera();
+    const std::vector<arcmesh::SweepPixel> pixels = planePixels(camera);
+    const std::vector<surface::DepthMap> maps{
+        surface::DepthMap{camera, pixels.data(), pixels.size()}};
+    const double focal = 0.5 * (camera.intrinsics.fx + camera.intrinsics.fy);
+
+    // The rule: two source pixels at the mean depth of the range.
+    const double derived = surface::deriveVoxelSize(focal, 1.0, 1.0);
+    require(std::abs(derived - 0.02) < 1e-12, "two pixels at unit depth with focal 100");
+    const std::uint64_t atDerived = surface::surfaceBlockCount(maps, derived);
+    require(atDerived > 1, "the plane allocates blocks at the derived size");
+    require(atDerived < surface::defaultBlockCeiling,
+            "the fixture sits under the production ceiling, so its own ceiling is the one that trips");
+
+    // Boundary case, one block below the derived count: the derived size has to be coarsened.
+    const std::uint64_t tightCeiling = atDerived - 1;
+    const surface::VoxelPlan tight =
+        surface::planVoxelSize(maps, focal, 1.0, 1.0, 0.0, tightCeiling);
+    require(tight.coarsened, "a derived size over the ceiling is coarsened");
+    require(tight.derived == derived, "the plan reports the size the rule asked for");
+    require(tight.blocksAtDerived == atDerived, "the plan reports the count at the derived size");
+    require(tight.blocksAtDerived > tight.ceiling, "the fixture really did trip the ceiling");
+    require(tight.ceiling == tightCeiling, "the plan states the ceiling it enforced");
+    require(tight.voxelSize > tight.derived, "coarsening means a larger voxel");
+    require(tight.blocks <= tight.ceiling, "the planned size fits under the ceiling");
+    require(surface::surfaceBlockCount(maps, tight.voxelSize) == tight.blocks,
+            "the reported count is the allocator's, not a formula");
+
+    // The warning has to carry the four numbers a reader needs to check the decision.
+    require(!tight.warning.empty(), "a coarsened size is not silent");
+    require(contains(tight.warning, "ceiling"), "the warning names the reason");
+    require(contains(tight.warning, std::to_string(tightCeiling)), "the warning names the ceiling");
+    require(contains(tight.warning, std::to_string(atDerived)),
+            "the warning names the count at the derived size");
+    require(contains(tight.warning, std::to_string(tight.blocks)),
+            "the warning names the count it fits under");
+    require(contains(tight.warning, shown(derived)), "the warning names the derived size");
+    require(contains(tight.warning, shown(tight.voxelSize)), "the warning names the size it uses");
+    require(contains(tight.warning, "--voxel"), "the warning says how to choose a size instead");
+
+    // Same depth maps, same ceiling, same answer: a resume must fuse at the size the cold run did.
+    const surface::VoxelPlan again =
+        surface::planVoxelSize(maps, focal, 1.0, 1.0, 0.0, tightCeiling);
+    require(again.voxelSize == tight.voxelSize, "the coarsened size is deterministic");
+    require(again.warning == tight.warning, "the warning text is deterministic");
+
+    // Just under the ceiling: the derived size stands, and nothing is said about it.
+    const surface::VoxelPlan fits = surface::planVoxelSize(maps, focal, 1.0, 1.0, 0.0, atDerived);
+    require(!fits.coarsened, "a ceiling exactly at the derived count does not coarsen");
+    require(fits.warning.empty(), "an untouched size has no warning");
+    require(fits.voxelSize == fits.derived, "the derived size is used as it stands");
+    require(fits.blocks == atDerived, "the count is the one the allocator gave");
+
+    // The production ceiling leaves the same depth maps alone, which is the path real runs take.
+    const surface::VoxelPlan production = surface::planVoxelSize(maps, focal, 1.0, 1.0);
+    require(production.ceiling == surface::defaultBlockCeiling,
+            "the default ceiling is the production one");
+    require(!production.coarsened && production.voxelSize == production.derived,
+            "a small field keeps the derived size");
+
+    // An explicit request is honoured even above the ceiling: the operator named that size.
+    const surface::VoxelPlan requested = surface::planVoxelSize(maps, focal, 1.0, 1.0, 0.05, 1);
+    require(requested.voxelSize == 0.05, "an explicit --voxel is used as given");
+    require(!requested.coarsened, "an explicit --voxel is not called a coarsening");
+    require(requested.warning.empty(), "an explicit --voxel needs no warning");
+    require(requested.blocks == 0,
+            "an explicit size is not measured here: the field it fuses reports its own count");
+    require(requested.blocksAtDerived == atDerived,
+            "the derived size is still measured, because the ceiling question is still asked");
+}
+
 template <class Action>
 void run(std::string_view name, Action action)
 {
@@ -584,6 +707,7 @@ int main()
         run("memory budget", testMemoryBudget);
         run("manifest round trip", testManifestRoundTrip);
         run("skipped records keep their numbers", testSkippedRecordsKeepTheirNumbers);
+        run("voxel ceiling", testVoxelCeiling);
         std::cout << "All pipeline tests passed.\n";
         return 0;
     } catch (const std::exception& error) {

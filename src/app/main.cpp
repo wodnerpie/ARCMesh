@@ -42,7 +42,11 @@ int wmain(int argc, wchar_t* argv[])
                      "           [--views ID[,ID]] [--sources-per-view N] [--planes N] [--patch N]\n"
                      "           [--min-support N] [--scale S] [--voxel V] [--atlas N] [--gutter N]\n"
                      "           [--texels-per-unit D] [--depth-min D] [--depth-max D] [--resume]\n"
-                     "           [--budget-seconds S] [--budget-memory-mib M] [--freeze PATH] [--json]\n";
+                     "           [--budget-seconds S] [--budget-memory-mib M] [--freeze PATH] [--json]\n"
+                     "       Without --views, every image in the model whose file exists under\n"
+                     "       --images is used, sorted by image id; fewer than two is refused.\n"
+                     "       Without --voxel, the size comes from the two-pixel rule, coarsened\n"
+                     "       when it would need more than 2000000 fusion blocks (a warning says so).\n";
         return 0;
     }
 
