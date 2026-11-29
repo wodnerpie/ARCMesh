@@ -89,7 +89,7 @@ target_link_libraries(arcmesh_colmap PUBLIC arcmesh_geometry PRIVATE arcmesh_ima
 
 add_executable(arcmesh src/app/main.cpp src/app/doctor.cpp src/app/bench.cpp src/app/json.cpp
     src/app/soak.cpp src/app/soak_checkpoint.cpp src/app/image.cpp src/app/colmap.cpp
-    src/app/sweep.cpp src/app/patchmatch.cpp src/app/extract.cpp src/app/texture.cpp src/app/pipeline.cpp src/app/reconstruct.cpp)
+    src/app/sweep.cpp src/app/patchmatch.cpp src/app/extract.cpp src/app/texture.cpp src/app/pipeline.cpp src/app/reconstruct.cpp src/app/surface_stage.cpp)
 target_compile_features(arcmesh PRIVATE cxx_std_20)
 set_target_properties(arcmesh PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(arcmesh PRIVATE
