@@ -1,0 +1,84 @@
+{
+  "glb": "E:\\AI\\ARCMesh\\runs\\t022\\final-sphere.glb",
+  "blender": "5.2.0 LTS",
+  "checks": {
+    "imported": true,
+    "triangle_mesh": true,
+    "uv_present": true,
+    "uv_in_unit_square": true,
+    "normals_consistent": true,
+    "closed_and_outward": true,
+    "has_material": true,
+    "has_base_color_texture": true,
+    "texture_srgb": true,
+    "triangle_count_matches": true,
+    "texel_density_uniform": true
+  },
+  "objects": 1,
+  "vertices": 9327,
+  "triangles": 15164,
+  "uv_layers": [
+    "UVMap"
+  ],
+  "materials": [
+    {
+      "name": "ARCMeshBaseColor",
+      "base_color_texture": {
+        "name": "baseColor",
+        "size": [
+          1291,
+          1291
+        ],
+        "colorspace": "sRGB",
+        "packed": true,
+        "channels": 4,
+        "file_format": "PNG"
+      },
+      "sources": [
+        "baseColor"
+      ]
+    }
+  ],
+  "images": [
+    {
+      "name": "baseColor",
+      "size": [
+        1291,
+        1291
+      ],
+      "colorspace": "sRGB",
+      "packed": true,
+      "channels": 4,
+      "file_format": "PNG"
+    }
+  ],
+  "errors": [],
+  "renders": [
+    "E:/AI/ARCMesh/runs/t022/sphere-render-textured.png",
+    "E:/AI/ARCMesh/runs/t022/sphere-render-untextured.png"
+  ],
+  "welded_vertices": 7584,
+  "boundary_edges": 0,
+  "per_object": [
+    {
+      "name": "Mesh_0",
+      "vertices": 9327,
+      "triangles": 15164,
+      "volume": 4.182506018953981
+    }
+  ],
+  "uv_out_of_range": 0,
+  "normal_mismatch_faces": 0,
+  "polygons": 15164,
+  "vertex_uv_area": 12.556493637483072,
+  "signed_volume": 4.182506018953981,
+  "texel_density_triangles": 15164,
+  "uv_duplicate_positions": 1651,
+  "texel_density_median": 0.033211687993190436,
+  "texel_density_min": 0.02823871524754761,
+  "texel_density_max": 0.03569112117079257,
+  "texel_density_spread": 1.2639074001035568,
+  "texel_density_within_2x_fraction": 1.0,
+  "passed": true,
+  "failed_checks": []
+}

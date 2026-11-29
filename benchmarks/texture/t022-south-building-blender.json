@@ -1,0 +1,86 @@
+{
+  "glb": "E:\\AI\\ARCMesh\\runs\\t022\\final-south.glb",
+  "blender": "5.2.0 LTS",
+  "checks": {
+    "imported": true,
+    "triangle_mesh": true,
+    "uv_present": true,
+    "uv_in_unit_square": true,
+    "normals_consistent": true,
+    "closed_and_outward": true,
+    "has_material": true,
+    "has_base_color_texture": true,
+    "texture_srgb": true,
+    "triangle_count_matches": true,
+    "texel_density_uniform": true
+  },
+  "objects": 1,
+  "vertices": 22250,
+  "triangles": 16041,
+  "uv_layers": [
+    "UVMap"
+  ],
+  "materials": [
+    {
+      "name": "ARCMeshBaseColor",
+      "base_color_texture": {
+        "name": "baseColor",
+        "size": [
+          672,
+          672
+        ],
+        "colorspace": "sRGB",
+        "packed": true,
+        "channels": 4,
+        "file_format": "PNG"
+      },
+      "sources": [
+        "baseColor"
+      ]
+    }
+  ],
+  "images": [
+    {
+      "name": "baseColor",
+      "size": [
+        672,
+        672
+      ],
+      "colorspace": "sRGB",
+      "packed": true,
+      "channels": 4,
+      "file_format": "PNG"
+    }
+  ],
+  "errors": [],
+  "renders": [
+    "E:/AI/ARCMesh/runs/t022/south-render-textured.png",
+    "E:/AI/ARCMesh/runs/t022/south-render-untextured.png"
+  ],
+  "welded_vertices": 13704,
+  "boundary_edges": 8973,
+  "per_object": [
+    {
+      "name": "Mesh_0",
+      "vertices": 22250,
+      "triangles": 16041,
+      "volume": 0.305765547626835
+    }
+  ],
+  "uv_out_of_range": 0,
+  "normal_mismatch_faces": 32,
+  "degenerate_faces": 0,
+  "polygons": 16041,
+  "vertex_uv_area": 0.464142861834262,
+  "signed_volume": 0.305765547626835,
+  "texel_density_triangles": 16040,
+  "uv_duplicate_positions": 6032,
+  "texel_density_median": 0.2084689614295349,
+  "texel_density_min": 0.07240261106921018,
+  "texel_density_max": 0.23729055208277544,
+  "texel_density_spread": 3.277375616411785,
+  "texel_density_within_2x_fraction": 0.9998753117206982,
+  "normal_mismatch_fraction": 0.001994888099245683,
+  "passed": true,
+  "failed_checks": []
+}

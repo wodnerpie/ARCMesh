@@ -813,10 +813,11 @@ void writeJson(const Run& run)
               << ",\"seam_edges\":" << run.layout.charting.seamEdges
               << ",\"seam_vertices\":" << run.layout.charting.seamVertices
               << ",\"sub_texel_triangles\":" << run.layout.charting.subTexelTriangles
-              << ",\"text\":\"";
+              << ",\"degenerate_triangles\":" << run.layout.charting.degenerateTriangles
+              << ",\"text\":";
     const std::string chartingText = arcmesh::describeCharting(run.layout);
-    writeJsonString(std::cout, chartingText);
-    std::cout << "\"}"
+    writeJsonText(std::cout, chartingText);
+    std::cout << "}"
               << "}"
               << ",\"views\":{\"loaded\":" << run.viewIds.size() << ",\"ids\":[";
     for (std::size_t index = 0; index < run.viewIds.size(); ++index) {
