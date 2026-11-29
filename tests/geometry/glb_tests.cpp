@@ -831,35 +831,41 @@ void testGlbUint32Indices()
               << "UINT32 indices\n";
 }
 
-void testGlbUnobservedTexels()
+// A texel with neither flag is a bake hole, not a gutter texel: it must still be
+// reported, and the message must say which of the two states it is.
+void testGlbHoleTexelsReported()
 {
     auto fixture = makeCube();
-    // Vertices 2 and 5 both map to texel (1, 1) of the 4x4 atlas; marking that
-    // texel unobserved makes eight of the twelve triangles carry a black corner.
+    // Vertices 2 and 5 both map to texel (1, 1) of the 4x4 atlas. Clearing valid
+    // and leaving gutter at zero makes that texel a hole: the bake observed
+    // nothing there and never dilated into it.
     fixture.layout.vertices[2].uv = Uv{0.375f, 0.375f};
     const auto texel = static_cast<std::size_t>(1) * 4 + 1;
     fixture.texture.valid[texel] = 0;
+    fixture.texture.gutter[texel] = 0;
     fixture.texture.sampleCount[texel] = 0;
     fixture.texture.rgb[texel * 3 + 0] = 1.0f;
     fixture.texture.rgb[texel * 3 + 1] = 1.0f;
     fixture.texture.rgb[texel * 3 + 2] = 1.0f;
 
-    const auto path = scratchPath("unobserved.glb");
+    const auto path = scratchPath("hole.glb");
     GlbExportOptions options;
     options.metricScale = true;
     GlbReport report;
     arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, options, &report);
     requireEqual(static_cast<long long>(report.warnings.size()), 1,
-                 "the only warning is the unobserved texel");
+                 "the only warning is the hole");
+    requireContains(report.warnings[0], "neither observed nor gutter-filled",
+                    "the warning names the hole, not the gutter");
     requireContains(report.warnings[0], "2 of 8 vertices", "the warning counts the vertices");
     requireContains(report.warnings[0], "8 of 12 triangles", "the warning counts the triangles");
 
     const auto geometry = arcmesh::readGlbGeometry(path);
     const auto decoded = arcmesh::decodePngBytes(geometry.png);
-    requireNear(decoded.rgba[texel * 4 + 0], 0.0, 1e-9, "the unobserved texel is black");
+    requireNear(decoded.rgba[texel * 4 + 0], 0.0, 1e-9, "the hole texel is black");
     require(decoded.rgba[2 * 4 + 0] > 0.0f, "an observed texel keeps its colour");
     validateOk(path);
-    std::cout << "  unobserved texel: " << report.warnings[0] << '\n';
+    std::cout << "  hole texel: " << report.warnings[0] << '\n';
 }
 
 void testGlbClampWarning()
@@ -1049,6 +1055,215 @@ void testGlbRejectsInvalidInput()
     std::cout << "  invalid export inputs: 4 of 4 refused with std::invalid_argument\n";
 }
 
+// Two charted quads with a seam between them: chart A's UV rectangle stops before
+// the gutter column, chart B's starts after it, and the two boundary vertices that
+// meet in space have UVs that land on gutter texels - the arrangement a bake
+// produces at every chart seam, because the texel centre under a boundary UV falls
+// outside both UV triangles and is therefore padding, not an observation.
+struct ChartedPatches {
+    Mesh mesh;
+    AtlasLayout layout;
+    Texture texture;
+};
+
+ChartedPatches makeChartedPatches()
+{
+    ChartedPatches fixture;
+    const std::array<Vec3, 8> positions{{{ -1.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 1.0, 0.0},
+                                         {-1.0, 1.0, 0.0}, {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0},
+                                         {1.0, 1.0, 0.0}, {0.0, 1.0, 0.0}}};
+    fixture.mesh.vertices.resize(positions.size());
+    for (std::size_t index = 0; index < positions.size(); ++index) {
+        fixture.mesh.vertices[index].position = positions[index];
+        fixture.mesh.vertices[index].normal = Vec3{0.0, 0.0, 1.0};
+        fixture.mesh.vertices[index].confidence = 1.0f;
+    }
+
+    fixture.layout.width = 8;
+    fixture.layout.height = 8;
+    // Vertex 1 and vertex 4 are the same point in space with different UVs: the
+    // duplicated seam vertex the atlas is allowed to make.
+    const std::array<Uv, 8> uvs{{Uv{0.05f, 0.05f}, Uv{0.40f, 0.05f}, Uv{0.40f, 0.40f},
+                                 Uv{0.05f, 0.40f}, Uv{0.55f, 0.05f}, Uv{0.95f, 0.05f},
+                                 Uv{0.95f, 0.40f}, Uv{0.55f, 0.40f}}};
+    fixture.layout.vertices.resize(uvs.size());
+    for (std::size_t index = 0; index < uvs.size(); ++index) {
+        fixture.layout.vertices[index] = AtlasVertex{static_cast<std::uint32_t>(index), uvs[index]};
+    }
+    fixture.layout.triangles = {{{0, 1, 2}}, {{0, 2, 3}}, {{4, 5, 6}}, {{4, 6, 7}}};
+    fixture.layout.triangleArea = {1.0f, 0.5f, 1.0f, 0.5f};
+    fixture.layout.charts.resize(2);
+    fixture.layout.charts[0].firstTriangle = 0;
+    fixture.layout.charts[0].triangleCount = 2;
+    fixture.layout.charts[0].rect = {0, 0, 3, 3};
+    fixture.layout.charts[0].seedNormal = Vec3{0.0, 0.0, 1.0};
+    fixture.layout.charts[1].firstTriangle = 2;
+    fixture.layout.charts[1].triangleCount = 2;
+    fixture.layout.charts[1].rect = {5, 0, 3, 3};
+    fixture.layout.charts[1].seedNormal = Vec3{0.0, 0.0, 1.0};
+    fixture.layout.chartTriangles = {0, 1, 2, 3};
+    fixture.layout.sourceChart = {0, 0, 1, 1};
+    fixture.layout.gutter = 1;
+    fixture.layout.duplicateVertices = 2;
+
+    // Observed texels inside the two chart rectangles, one ring of dilation around
+    // them, and a hole nowhere.
+    fixture.texture.resize(8, 8);
+    for (std::uint32_t y = 0; y < 8; ++y) {
+        for (std::uint32_t x = 0; x < 8; ++x) {
+            const auto texel = fixture.texture.index(x, y);
+            const bool inChartA = x < 3 && y < 3;
+            const bool inChartB = x > 4 && y < 3;
+            const bool inGapColumn = (x == 3 || x == 4) && y < 4;
+            const bool inGapRow = y == 3;
+            fixture.texture.valid[texel] = (inChartA || inChartB) ? 1 : 0;
+            fixture.texture.gutter[texel] =
+                (!inChartA && !inChartB && (inGapColumn || inGapRow)) ? 1 : 0;
+            // Distinct, never black, and already on the sRGB grid.
+            fixture.texture.rgb[texel * 3 + 0] =
+                arcmesh::srgb8ToLinear(static_cast<std::uint8_t>(32 + (texel * 7) % 200));
+            fixture.texture.rgb[texel * 3 + 1] =
+                arcmesh::srgb8ToLinear(static_cast<std::uint8_t>(32 + (texel * 11) % 200));
+            fixture.texture.rgb[texel * 3 + 2] =
+                arcmesh::srgb8ToLinear(static_cast<std::uint8_t>(32 + (texel * 13) % 200));
+            fixture.texture.sourceView[texel] = 0;
+            fixture.texture.sampleCount[texel] = fixture.texture.valid[texel];
+        }
+    }
+    return fixture;
+}
+
+std::size_t texelUnderUv(const Texture& texture, const Uv& uv)
+{
+    const auto x = std::min(static_cast<std::uint32_t>(uv.u * static_cast<float>(texture.width)),
+                            texture.width - 1);
+    const auto y = std::min(static_cast<std::uint32_t>(uv.v * static_cast<float>(texture.height)),
+                            texture.height - 1);
+    return texture.index(x, y);
+}
+
+// A mesh whose vertices only ever land in gutter texels is fine: the dilated colour
+// is the right colour, and black would destroy the seam.
+void testGlbSeamVerticesKeepGutterColour()
+{
+    const auto fixture = makeChartedPatches();
+    const auto path = scratchPath("gutter_seam.glb");
+    GlbExportOptions options;
+    options.metricScale = true;
+    GlbReport report;
+    arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, options, &report);
+
+    requireEqual(static_cast<long long>(report.warnings.size()), 1,
+                 "a gutter-only atlas produces one warning, and it is not a hole");
+    requireContains(report.warnings[0], "sample a gutter texel",
+                    "the warning names the gutter");
+    requireContains(report.warnings[0], "6 of 8 vertices", "six of eight vertices are gutter");
+    requireContains(report.warnings[0], "4 of 4 triangles touch one", "every triangle touches one");
+    for (const auto& warning : report.warnings) {
+        if (warning.find("neither observed nor gutter-filled") != std::string::npos) {
+            throw std::runtime_error("a gutter texel was reported as a hole: " + warning);
+        }
+    }
+
+    validateOk(path);
+    const auto geometry = arcmesh::readGlbGeometry(path);
+    const auto decoded = arcmesh::decodePngBytes(geometry.png);
+    requireEqual(static_cast<long long>(decoded.width), 8, "embedded PNG width");
+    std::size_t colourMismatches = 0;
+    std::size_t blackSamples = 0;
+    std::size_t gutterSamples = 0;
+    std::size_t observedSamples = 0;
+    for (std::size_t vertex = 0; vertex < fixture.layout.vertices.size(); ++vertex) {
+        const auto& uv = fixture.layout.vertices[vertex].uv;
+        const auto texel = texelUnderUv(fixture.texture, uv);
+        require(fixture.texture.valid[texel] != 0 || fixture.texture.gutter[texel] != 0,
+                "no vertex of the seam fixture samples a hole");
+        if (fixture.texture.valid[texel] != 0) {
+            ++observedSamples;
+        } else {
+            ++gutterSamples;
+        }
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            const auto expected =
+                arcmesh::srgb8ToLinear(arcmesh::linearToSrgb8(fixture.texture.rgb[texel * 3 +
+                                                                            channel]));
+            if (std::fabs(static_cast<double>(decoded.rgba[texel * 4 + channel]) - expected) >
+                1e-6) {
+                ++colourMismatches;
+            }
+            if (decoded.rgba[texel * 4 + channel] == 0.0f) {
+                ++blackSamples;
+            }
+        }
+    }
+    requireEqual(static_cast<long long>(gutterSamples), 6,
+                 "six of the eight vertices land in a gutter texel, seam vertices included");
+    requireEqual(static_cast<long long>(observedSamples), 2,
+                 "the two interior corners land in observed texels");
+    requireEqual(static_cast<long long>(colourMismatches), 0,
+                 "every gutter colour survives the export and the read back");
+    requireEqual(static_cast<long long>(blackSamples), 0,
+                 "no sampled channel is black, so no triangle is exported black");
+
+    // The seam vertices specifically: vertex 1 and vertex 4 are one point in space
+    // with two UVs, and both keep a colour.
+    const auto seamTexelA = texelUnderUv(fixture.texture, fixture.layout.vertices[1].uv);
+    const auto seamTexelB = texelUnderUv(fixture.texture, fixture.layout.vertices[4].uv);
+    require(decoded.rgba[seamTexelA * 4 + 0] > 0.01f, "the seam texel of chart A keeps colour");
+    require(decoded.rgba[seamTexelB * 4 + 0] > 0.01f, "the seam texel of chart B keeps colour");
+    std::cout << "  gutter seam: " << gutterSamples << " gutter-sampled vertices, 0 black "
+                 "triangles, 0 colour mismatches\n";
+}
+
+// A hole is the other state and must stay distinguishable: the two counts have to
+// be readable from the report, not merged into one.
+void testGlbGutterAndHoleAreDistinct()
+{
+    auto fixture = makeChartedPatches();
+    // Clear both flags under vertex 6's UV: observed nowhere and never dilated.
+    const auto holeTexel = texelUnderUv(fixture.texture, fixture.layout.vertices[6].uv);
+    fixture.texture.valid[holeTexel] = 0;
+    fixture.texture.gutter[holeTexel] = 0;
+    fixture.texture.sampleCount[holeTexel] = 0;
+    fixture.texture.rgb[holeTexel * 3 + 0] = 1.0f;
+    fixture.texture.rgb[holeTexel * 3 + 1] = 1.0f;
+    fixture.texture.rgb[holeTexel * 3 + 2] = 1.0f;
+
+    const auto path = scratchPath("gutter_and_hole.glb");
+    GlbExportOptions options;
+    options.metricScale = true;
+    GlbReport report;
+    arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, options, &report);
+    requireEqual(static_cast<long long>(report.warnings.size()), 2,
+                 "a gutter and a hole are two facts and two warnings");
+
+    std::string gutterWarning;
+    std::string holeWarning;
+    for (const auto& warning : report.warnings) {
+        if (warning.find("sample a gutter texel") != std::string::npos) {
+            gutterWarning = warning;
+        }
+        if (warning.find("neither observed nor gutter-filled") != std::string::npos) {
+            holeWarning = warning;
+        }
+    }
+    require(!gutterWarning.empty(), "the gutter count is reported on its own");
+    require(!holeWarning.empty(), "the hole count is reported on its own");
+    requireContains(gutterWarning, "5 of 8 vertices", "five vertices keep a dilated colour");
+    requireContains(holeWarning, "1 of 8 vertices", "one vertex has no colour");
+    requireContains(holeWarning, "2 of 4 triangles", "two triangles carry the hole");
+    require(gutterWarning != holeWarning, "the two reports are not the same sentence");
+
+    validateOk(path);
+    const auto geometry = arcmesh::readGlbGeometry(path);
+    const auto decoded = arcmesh::decodePngBytes(geometry.png);
+    requireNear(decoded.rgba[holeTexel * 4 + 0], 0.0, 1e-9, "the hole is exported black");
+    const auto gutterTexel = texelUnderUv(fixture.texture, fixture.layout.vertices[1].uv);
+    require(decoded.rgba[gutterTexel * 4 + 0] > 0.01f,
+            "the gutter texel next to it keeps its colour");
+    std::cout << "  gutter vs hole: \"" << gutterWarning << "\" / \"" << holeWarning << "\"\n";
+}
+
 // One triangle leaves the BIN payload at an offset that is not a multiple of 4,
 // so the chunk needs its zero padding and buffer.byteLength must exclude it.
 void testGlbBinPadding()
@@ -1130,7 +1345,9 @@ int main()
         run("glb cube validates", testGlbCubeValidates);
         run("glb geometry round trip", testGlbGeometryRoundTrip);
         run("glb UINT32 indices", testGlbUint32Indices);
-        run("glb unobserved texels are reported", testGlbUnobservedTexels);
+        run("glb hole texels are reported", testGlbHoleTexelsReported);
+        run("glb seam vertices keep their gutter colour", testGlbSeamVerticesKeepGutterColour);
+        run("glb gutter and hole counts are distinct", testGlbGutterAndHoleAreDistinct);
         run("glb clamped bake is reported", testGlbClampWarning);
         run("glb output is byte-identical when written twice", testGlbDeterministic);
         run("glb refuses invalid export inputs", testGlbRejectsInvalidInput);

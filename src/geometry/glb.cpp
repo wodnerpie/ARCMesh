@@ -1366,7 +1366,8 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
                                     std::to_string(layout.height) + ".");
     }
     const std::size_t texelCount = texture.texelCount();
-    if (texture.rgb.size() < texelCount * 3 || texture.valid.size() < texelCount) {
+    if (texture.rgb.size() < texelCount * 3 || texture.valid.size() < texelCount ||
+        texture.gutter.size() < texelCount) {
         throw std::invalid_argument("Baked texture buffers are smaller than its dimensions.");
     }
     if (layout.vertices.size() > std::numeric_limits<std::uint32_t>::max()) {
@@ -1426,41 +1427,60 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
         uvValues[index * 2 + 1] = atlasVertex.uv.v;
     }
 
-    // A vertex whose texel was never observed carries no albedo. Painting that
-    // texel black is the only honest colour, and the count is reported so a
-    // partially unobserved atlas cannot pass for a complete one.
-    std::vector<std::uint8_t> unobserved(vertexCount, 0);
-    std::size_t unobservedVertices = 0;
+    // A Texture texel has three states and this exporter must not collapse them:
+    // observed (valid), padded by the bake's dilation from an observed neighbour
+    // (gutter), and a hole. A gutter texel holds the right colour - that is what
+    // the dilation exists for - and it is what a seam vertex lands on whenever its
+    // UV sits on a chart boundary and the texel centre falls outside every UV
+    // triangle, so painting it black would destroy exactly the seam colour the
+    // atlas was built to preserve. Only a texel with neither flag is a hole, and
+    // only a hole is painted black.
+    std::vector<std::uint8_t> gutterSampled(vertexCount, 0);
+    std::vector<std::uint8_t> holeSampled(vertexCount, 0);
+    std::size_t gutterVertices = 0;
+    std::size_t holeVertices = 0;
     auto texelUnder = [&texture](const Uv& uv) {
         const auto x = static_cast<std::uint32_t>(uv.u * static_cast<float>(texture.width));
         const auto y = static_cast<std::uint32_t>(uv.v * static_cast<float>(texture.height));
         return texture.index(std::min(x, texture.width - 1), std::min(y, texture.height - 1));
     };
     for (std::size_t index = 0; index < vertexCount; ++index) {
-        if (texture.valid[texelUnder(layout.vertices[index].uv)] == 0) {
-            unobserved[index] = 1;
-            ++unobservedVertices;
+        const auto texel = texelUnder(layout.vertices[index].uv);
+        if (texture.valid[texel] != 0) {
+            continue;
         }
+        if (texture.gutter[texel] != 0) {
+            gutterSampled[index] = 1;
+            ++gutterVertices;
+            continue;
+        }
+        holeSampled[index] = 1;
+        ++holeVertices;
     }
-    std::size_t unobservedTriangles = 0;
+    std::size_t gutterTriangles = 0;
+    std::size_t holeTriangles = 0;
     for (const auto& triangle : layout.triangles) {
         for (const auto corner : triangle) {
             if (corner >= vertexCount) {
                 throw std::invalid_argument("Atlas triangle index is out of range.");
             }
         }
-        if (unobserved[triangle[0]] != 0 || unobserved[triangle[1]] != 0 ||
-            unobserved[triangle[2]] != 0) {
-            ++unobservedTriangles;
+        if (gutterSampled[triangle[0]] != 0 || gutterSampled[triangle[1]] != 0 ||
+            gutterSampled[triangle[2]] != 0) {
+            ++gutterTriangles;
+        }
+        if (holeSampled[triangle[0]] != 0 || holeSampled[triangle[1]] != 0 ||
+            holeSampled[triangle[2]] != 0) {
+            ++holeTriangles;
         }
     }
 
     std::vector<float> paintedRgb;
     const float* pngRgb = texture.rgb.data();
-    if (unobservedVertices != 0) {
+    if (holeVertices != 0) {
         paintedRgb = texture.rgb; // a copy: the caller's bake is not touched
         for (std::size_t index = 0; index < vertexCount; ++index) {
-            if (unobserved[index] == 0) {
+            if (holeSampled[index] == 0) {
                 continue;
             }
             const auto texel = texelUnder(layout.vertices[index].uv);
@@ -1627,13 +1647,24 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
                                   " base-colour channel values were outside [0, 1] and were "
                                   "clamped");
     }
-    if (unobservedVertices != 0) {
-        result.warnings.push_back(std::to_string(unobservedVertices) + " of " +
+    // Two separate facts, because they mean different things: a gutter-sampled
+    // vertex keeps a colour the bake copied from an observed neighbour and the mesh
+    // is fine, whereas a hole vertex has no colour at all and the atlas has a gap.
+    if (gutterVertices != 0) {
+        result.warnings.push_back(std::to_string(gutterVertices) + " of " +
                                   std::to_string(vertexCount) +
-                                  " vertices sample an unobserved texel; " +
-                                  std::to_string(unobservedTriangles) + " of " +
-                                  std::to_string(triangleCount) +
-                                  " triangles have such a corner and are exported black");
+                                  " vertices sample a gutter texel; the dilated colour is "
+                                  "exported unchanged (" +
+                                  std::to_string(gutterTriangles) + " of " +
+                                  std::to_string(triangleCount) + " triangles touch one)");
+    }
+    if (holeVertices != 0) {
+        result.warnings.push_back(std::to_string(holeVertices) + " of " +
+                                  std::to_string(vertexCount) +
+                                  " vertices sample a texel that is neither observed nor "
+                                  "gutter-filled; those texels are exported black (" +
+                                  std::to_string(holeTriangles) + " of " +
+                                  std::to_string(triangleCount) + " triangles)");
     }
     if (!options.metricScale) {
         result.warnings.push_back("geometry is uncalibrated: asset.extras.metric is false, so a "
