@@ -240,47 +240,15 @@ struct SurfaceSample {
     return found;
 }
 
-// The T022 visibility rule, written out here because the evaluator has to build and
-// run on its own: bake.h declares testVisibility as the rule the baker and the
-// evaluator share, and its definition belongs to the bake module. These are the same
-// three tests in the same order, with the bake defaults, so a leakage count means
-// what the baker means by visibility. The mesh ray test is not re-run: it needs a
-// BVH, and the depth-map test is the rule that rejects occlusion for every sample.
+// The evaluator asks the baker's own rule instead of keeping a copy of it: a
+// leakage number measured against a second implementation of visibility answers a
+// different question from the one the texture was baked with. The mesh ray test is
+// deliberately absent, because every source depth map in this pipeline is rendered
+// from the mesh itself, so a BVH could not reject anything the depth test accepted.
 [[nodiscard]] Visibility probeVisibility(const BakeSourceView& view, const Vec3& world,
                                         const Vec3& normal)
 {
-    const ProjectedPoint projected = project(view.camera, world);
-    if (!projected.valid) {
-        return Visibility::behindCamera;
-    }
-    if (!inImage(view.camera, projected.u, projected.v)) {
-        return Visibility::outsideFrustum;
-    }
-    const Vec3 toCamera = view.camera.worldToCamera.center() - world;
-    const double distance = norm(toCamera);
-    const double normalLength = norm(normal);
-    double cosine = 0.0;
-    if (distance > 0.0 && normalLength > 0.0) {
-        cosine = dot(normal / normalLength, toCamera / distance);
-    }
-    if (cosine < kVisibilityOptions.minIncidenceCos) {
-        return Visibility::backface;
-    }
-    if (view.depthMap != nullptr && view.camera.width > 0 && view.camera.height > 0) {
-        const auto column = static_cast<std::int64_t>(std::floor(projected.u + 0.5));
-        const auto row = static_cast<std::int64_t>(std::floor(projected.v + 0.5));
-        if (column >= 0 && row >= 0 && column < static_cast<std::int64_t>(view.camera.width) &&
-            row < static_cast<std::int64_t>(view.camera.height)) {
-            const SweepPixel& pixel = view.depthMap[static_cast<std::size_t>(row) *
-                                                        view.camera.width +
-                                                    static_cast<std::size_t>(column)];
-            const double margin = kVisibilityOptions.occlusionMarginRelative * projected.depth;
-            if (pixel.valid && pixel.depth + margin < projected.depth) {
-                return Visibility::occludedByDepth;
-            }
-        }
-    }
-    return Visibility::visible;
+    return testVisibility(view, world, normal, kVisibilityOptions, nullptr);
 }
 
 // Bilinear read of a linear image, with the half-pixel convention the bake uses to
