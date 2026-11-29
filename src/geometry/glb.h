@@ -43,8 +43,12 @@ struct GlbReport {
     std::vector<std::string> warnings;
 };
 
-// Writes the GLB. Vertices with an invalid texel are exported with black base
-// colour; the number of such triangles is reported instead of being hidden.
+// Writes the GLB. A Texture texel is observed (valid), padded by the bake's
+// dilation from an observed neighbour (gutter), or a hole. Gutter texels keep
+// their dilated colour, because a seam vertex whose UV falls outside every UV
+// triangle lands on one and black would be a lie; only a hole texel is exported
+// black, and gutter-sampled and hole-sampled vertices are reported separately in
+// GlbReport::warnings instead of being hidden.
 void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLayout& layout,
               const Texture& texture, const GlbExportOptions& options = {},
               GlbReport* report = nullptr);
