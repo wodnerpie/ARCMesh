@@ -192,17 +192,24 @@ def main() -> int:
                     agree += 1
             if agree * 2 <= poly.loop_total:
                 normal_mismatch += 1
-        # Boundary edges mean the mesh is open; a textured reconstruction is
-        # usually a shell, so this is reported rather than required.
-        boundary_edges = 0
+        # Boundary edges mean the mesh is open. UV seams split vertices, so the
+        # edge graph has to be built over welded positions: an unwelded count
+        # reports every chart boundary as a hole.
+        weld = {}
+        for vertex in mesh.vertices:
+            key = (round(vertex.co.x, 6), round(vertex.co.y, 6), round(vertex.co.z, 6))
+            if key not in weld:
+                weld[key] = len(weld)
         edge_face_counts = {}
         for poly in mesh.polygons:
-            loops = list(poly.vertices)
+            loops = [weld[(round(mesh.vertices[i].co.x, 6), round(mesh.vertices[i].co.y, 6),
+                           round(mesh.vertices[i].co.z, 6))] for i in poly.vertices]
             for i in range(len(loops)):
                 a, b = loops[i], loops[(i + 1) % len(loops)]
                 key = (min(a, b), max(a, b))
                 edge_face_counts[key] = edge_face_counts.get(key, 0) + 1
         boundary_edges = sum(1 for count in edge_face_counts.values() if count == 1)
+        report["welded_vertices"] = report.get("welded_vertices", 0) + len(weld)
         report["boundary_edges"] = report.get("boundary_edges", 0) + boundary_edges
         volume = signed_volume(obj)
         if math.isnan(volume):
