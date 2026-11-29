@@ -14,6 +14,12 @@
 
 namespace arcmesh {
 
+// PSNR is reported in decibels over sRGB-encoded luminance in [0, 1]. An identical
+// pair has zero error and therefore an infinite PSNR, which is neither printable in
+// JSON nor useful to compare, so the value is capped here. The cap is stated once so
+// the metric and the CLI cannot disagree about what "perfect" prints as.
+inline constexpr double maximumPsnr = 100.0;
+
 // T022 texture evaluation, one measure per failure mode named in the design
 // notes. Every scalar says what it is measured over and in which colour space;
 // a metric without a stated convention is a metric that cannot be compared.
@@ -63,6 +69,20 @@ struct HeldOutView {
 
 // Leakage needs the same visibility test the baker used, so it re-runs it on the
 // texel centres and counts disagreements.
+//
+// Conventions, fixed here because a metric without them cannot be compared:
+//  - luminance is Rec.709 linear light, 0.2126 R + 0.7152 G + 0.0722 B;
+//  - a seam error is the absolute luminance difference between the two atlas
+//    samples at one source vertex that two charts place at different UVs, so the
+//    same surface point is read twice; sources whose sample falls in a hole are
+//    skipped rather than counted as agreement;
+//  - the texel footprint is the world size of a texel times the source focal
+//    length divided by the camera-z depth of the sample in the view the bake chose;
+//  - the sharpness ratio is the mean |luminance minus the 4-neighbour mean| of the
+//    atlas against the same measure of the sources resampled into atlas space;
+//  - held-out error is measured on sRGB-encoded luminance in [0, 1], masked to
+//    pixels the render covers and the truth image has alpha > 0.5 for, and SSIM is
+//    a single global window over exactly those pixels.
 [[nodiscard]] TextureMetrics evaluateTexture(const Mesh& mesh, const AtlasLayout& layout,
                                              const Texture& texture,
                                              const BakeSourceView* sources, std::size_t sourceCount,
@@ -72,5 +92,30 @@ struct HeldOutView {
 // PSNR over pixels where both images are covered, in the given space, following
 // the convention in the comment above. Returns 0 for an empty mask.
 [[nodiscard]] double psnrMasked(const RenderedView& rendered, const LinearImage& truth, bool sRGB);
+
+// Per-view visibility accounting for the CLI: how many texel centres each source
+// view can actually see, why the others are rejected, and how many texels the bake
+// nevertheless took from it. This is what makes a real-data bake diagnosable, and it
+// uses the same rule as the leakage metric.
+struct ViewVisibilityStats {
+    std::uint64_t viewId = 0;
+    std::size_t tested = 0;            // texel centres projected into this view
+    std::size_t accepted = 0;          // visible
+    std::size_t rejectedFrustum = 0;   // outside the image or behind the camera
+    std::size_t rejectedBackface = 0;  // surface faces away from the view
+    std::size_t rejectedOccludedByDepth = 0;
+    std::size_t rejectedOccludedByMesh = 0;
+    std::size_t chosenByBake = 0;      // texels whose source view is this view
+    std::size_t chosenButHidden = 0;   // ... and the visibility rule rejects them, which is
+                                       // the per-view form of the leakage metric
+};
+
+// Walks the texel centres and classifies each against every source view. The walk is
+// strided when `texels * views` would exceed `maxTests`, which keeps the diagnostic
+// affordable on a real atlas; the stride used is reported in strideUsed.
+[[nodiscard]] std::vector<ViewVisibilityStats> measureViewVisibility(
+    const Mesh& mesh, const AtlasLayout& layout, const Texture& texture,
+    const BakeSourceView* sources, std::size_t sourceCount, std::size_t maxTests = 4000000,
+    std::size_t* strideUsed = nullptr);
 
 } // namespace arcmesh

@@ -1,9 +1,855 @@
-#include <iostream>
+#include "geometry/atlas.h"
+#include "geometry/camera.h"
+#include "geometry/metrics.h"
+#include "geometry/raster.h"
+#include "geometry/texture.h"
+#include "image/color.h"
+#include "testkit/texture_scenes.h"
 
-// T022 raster tests. Placeholder: the raster workstream replaces this file with the
-// real suite, and an unimplemented suite must fail rather than pass silently.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using arcmesh::AtlasLayout;
+using arcmesh::Camera;
+using arcmesh::CameraModel;
+using arcmesh::LinearImage;
+using arcmesh::Mesh;
+using arcmesh::RasterOptions;
+using arcmesh::RenderedView;
+using arcmesh::Texture;
+using arcmesh::Uv;
+using arcmesh::Vec2;
+using arcmesh::Vec3;
+
+void require(bool condition, std::string_view message)
+{
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+void requireNear(double actual, double expected, double tolerance, std::string_view message)
+{
+    if (!(std::fabs(actual - expected) <= tolerance)) {
+        throw std::runtime_error(std::string(message) + " (actual " + std::to_string(actual) +
+                                 ", expected " + std::to_string(expected) + ")");
+    }
+}
+
+void requireColour(const RenderedView& view, std::uint32_t x, std::uint32_t y,
+                   const float* expected, double tolerance, std::string_view message)
+{
+    const std::size_t index = static_cast<std::size_t>(y) * view.width + x;
+    for (int channel = 0; channel < 3; ++channel) {
+        const double actual = view.rgb[index * 3 + channel];
+        if (!(std::fabs(actual - expected[channel]) <= tolerance)) {
+            throw std::runtime_error(std::string(message) + " at (" + std::to_string(x) + ", " +
+                                     std::to_string(y) + "): channel " +
+                                     std::to_string(channel) + " actual " +
+                                     std::to_string(actual) + ", expected " +
+                                     std::to_string(expected[channel]));
+        }
+    }
+}
+
+std::size_t coverageCount(const RenderedView& view)
+{
+    std::size_t covered = 0;
+    for (const auto flag : view.coverage) {
+        covered += flag != 0 ? 1 : 0;
+    }
+    return covered;
+}
+
+// Camera whose pixel coordinate equals the camera-space x and y at unit depth, so a
+// scene can be placed in pixel units on the z = 1 plane.
+Camera unitScaleCamera(std::uint32_t width, std::uint32_t height)
+{
+    Camera camera;
+    camera.width = width;
+    camera.height = height;
+    camera.intrinsics.model = CameraModel::pinhole;
+    camera.intrinsics.fx = 1.0;
+    camera.intrinsics.fy = 1.0;
+    camera.intrinsics.cx = 0.0;
+    camera.intrinsics.cy = 0.0;
+    return camera;
+}
+
+Camera squareCamera(std::uint32_t width, std::uint32_t height, double focal)
+{
+    Camera camera = unitScaleCamera(width, height);
+    camera.intrinsics.fx = focal;
+    camera.intrinsics.fy = focal;
+    camera.intrinsics.cx = static_cast<double>(width) / 2.0;
+    camera.intrinsics.cy = static_cast<double>(height) / 2.0;
+    return camera;
+}
+
+// The 64x64 acceptance rig: a tilted plane z = 4 + x / 2 carrying a UV ramp that is
+// linear in world x and y, so the perspective-correct answer is analytic.
+constexpr double kPi = 3.14159265358979323846;
+
+Mesh tiltedRampMesh()
+{
+    return arcmesh::testkit::quadMesh({-2.0, -1.0, 3.0}, {2.0, -1.0, 5.0}, {2.0, 1.0, 5.0},
+                                      {-2.0, 1.0, 3.0}, arcmesh::normalized({0.5, 0.0, -1.0}));
+}
+
+// Atlas whose texel (i, j) holds ((i + 0.5) / n, (j + 0.5) / n, 0), so bilinear
+// sampling reproduces the ramp exactly and the rendered colour is the UV itself.
+Texture rampTexture(std::uint32_t size)
+{
+    Texture texture;
+    texture.resize(size, size);
+    std::fill(texture.valid.begin(), texture.valid.end(), 1);
+    std::fill(texture.sourceView.begin(), texture.sourceView.end(), 0);
+    std::fill(texture.sampleCount.begin(), texture.sampleCount.end(), 1);
+    for (std::uint32_t y = 0; y < size; ++y) {
+        for (std::uint32_t x = 0; x < size; ++x) {
+            float* pixel = texture.pixel(x, y);
+            pixel[0] = static_cast<float>((x + 0.5) / size);
+            pixel[1] = static_cast<float>((y + 0.5) / size);
+            pixel[2] = 0.0f;
+        }
+    }
+    return texture;
+}
+
+// Where the pixel centre's ray meets z = 4 + x / 2, in atlas UV. The camera projects
+// pixel coordinates as (focal * x / z + centre), so the ray direction at a pixel
+// centre is ((u - cx) / focal, (v - cy) / focal, 1).
+Vec2 rampUvAtPixel(double pixelX, double pixelY, const Camera& camera)
+{
+    const double dx = (pixelX - camera.intrinsics.cx) / camera.intrinsics.fx;
+    const double dy = (pixelY - camera.intrinsics.cy) / camera.intrinsics.fy;
+    const double scale = 4.0 / (1.0 - 0.5 * dx);
+    const double worldX = scale * dx;
+    const double worldY = scale * dy;
+    return {(worldX + 2.0) / 4.0, (worldY + 1.0) / 2.0};
+}
+
+// Screen-space affine (no perspective divide) UV at a pixel centre, the value a
+// naive rasteriser would produce; used only to show the test discriminates.
+Vec2 affineUvAtPixel(const Mesh& mesh, const AtlasLayout& layout, const Camera& camera,
+                     double pixelX, double pixelY)
+{
+    for (std::size_t slot = 0; slot < layout.triangles.size(); ++slot) {
+        const auto& triangle = layout.triangles[slot];
+        double sx[3];
+        double sy[3];
+        double u[3];
+        double v[3];
+        for (int corner = 0; corner < 3; ++corner) {
+            const auto& vertex = layout.vertices[triangle[corner]];
+            const auto projected =
+                arcmesh::project(camera, mesh.vertices[vertex.sourceVertex].position);
+            sx[corner] = projected.u;
+            sy[corner] = projected.v;
+            u[corner] = vertex.uv.u;
+            v[corner] = vertex.uv.v;
+        }
+        const double area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
+        if (area == 0.0) {
+            continue;
+        }
+        const double l0 = ((sy[1] - sy[2]) * (pixelX - sx[2]) + (sx[2] - sx[1]) * (pixelY - sy[2])) /
+                          area;
+        const double l1 = ((sy[2] - sy[0]) * (pixelX - sx[2]) + (sx[0] - sx[2]) * (pixelY - sy[2])) /
+                          area;
+        const double l2 = 1.0 - l0 - l1;
+        if (l0 >= 0.0 && l1 >= 0.0 && l2 >= 0.0) {
+            return {l0 * u[0] + l1 * u[1] + l2 * u[2], l0 * v[0] + l1 * v[1] + l2 * v[2]};
+        }
+    }
+    return {-1.0, -1.0};
+}
+
+void testQuadCoverageAndColour()
+{
+    const Mesh mesh = arcmesh::testkit::quadMesh({0.0, 0.0, 1.0}, {8.0, 0.0, 1.0}, {8.0, 8.0, 1.0},
+                                                 {0.0, 8.0, 1.0}, {0.0, 0.0, -1.0});
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(mesh, 4);
+    const Texture texture = arcmesh::testkit::constantTexture(4, 0.25f, 0.5f, 0.75f);
+    const Camera camera = unitScaleCamera(8, 8);
+    const RenderedView view = arcmesh::renderTextured(mesh, layout, texture, camera);
+    require(view.width == 8 && view.height == 8, "Rendered view must match the camera.");
+    require(coverageCount(view) == 64, "A quad covering the frame must cover 64 pixels.");
+    const float expected[3] = {0.25f, 0.5f, 0.75f};
+    for (std::uint32_t y = 0; y < view.height; ++y) {
+        for (std::uint32_t x = 0; x < view.width; ++x) {
+            requireColour(view, x, y, expected, 1e-6, "Constant atlas must paint every pixel");
+            requireNear(view.depth[static_cast<std::size_t>(y) * view.width + x], 1.0, 1e-9,
+                        "Camera-z depth of the z = 1 quad must be 1.");
+        }
+    }
+    std::cout << "  quad 8x8 at z=1: covered " << coverageCount(view) << " of 64 pixels, colour ("
+              << expected[0] << ", " << expected[1] << ", " << expected[2] << "), depth "
+              << view.depth[0] << '\n';
+}
+
+void testSharedEdgeCoveredOnce()
+{
+    const Mesh base = arcmesh::testkit::quadMesh({0.0, 0.0, 1.0}, {8.0, 0.0, 1.0}, {8.0, 8.0, 1.0},
+                                                 {0.0, 8.0, 1.0}, {0.0, 0.0, -1.0});
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(base, 4);
+    const Texture texture = arcmesh::testkit::constantTexture(4, 0.4f, 0.3f, 0.2f);
+    const Camera camera = unitScaleCamera(8, 8);
+    const RenderedView forward = arcmesh::renderTextured(base, layout, texture, camera);
+    require(coverageCount(forward) == 64,
+            "Two triangles sharing the diagonal must cover each of the 64 pixels exactly once.");
+
+    Mesh reversed = base;
+    std::swap(reversed.triangles[0], reversed.triangles[1]);
+    // A layout belongs to the mesh it was built from, so the reversed mesh gets its
+    // own: the UVs are derived from world position, so they are the same rectangles.
+    const AtlasLayout reversedLayout = arcmesh::testkit::planarAtlas(reversed, 4);
+    const RenderedView backward =
+        arcmesh::renderTextured(reversed, reversedLayout, texture, camera);
+    require(coverageCount(backward) == 64, "Reversing triangle order must not open a hole.");
+    require(forward.rgb == backward.rgb, "Reversing triangle order must not change any colour.");
+    require(forward.depth == backward.depth, "Reversing triangle order must not change any depth.");
+    require(forward.coverage == backward.coverage,
+            "Reversing triangle order must not change coverage.");
+
+    std::size_t onDiagonal = 0;
+    for (std::uint32_t y = 0; y < 8; ++y) {
+        for (std::uint32_t x = 0; x < 8; ++x) {
+            const double centreX = x + 0.5;
+            const double centreY = y + 0.5;
+            onDiagonal += std::fabs(centreX + centreY - 8.0) < 1e-12 ? 1 : 0;
+        }
+    }
+    require(onDiagonal == 8, "The setup must put eight pixel centres exactly on the shared edge.");
+    std::cout << "  shared diagonal: covered " << coverageCount(forward)
+              << " of 64 pixels, " << onDiagonal
+              << " pixel centres on the edge resolved by the top-left rule, order-independent "
+                 "output identical\n";
+}
+
+void testDepthBufferKeepsTheNearTriangle()
+{
+    // The near quad covers the frame at z = 1, the far one at z = 3 needs three times
+    // the extent for the same pixels.
+    const Mesh nearQuad = arcmesh::testkit::quadMesh({0.0, 0.0, 1.0}, {8.0, 0.0, 1.0},
+                                                     {8.0, 8.0, 1.0}, {0.0, 8.0, 1.0},
+                                                     {0.0, 0.0, -1.0});
+    const Mesh farQuad = arcmesh::testkit::quadMesh({0.0, 0.0, 3.0}, {24.0, 0.0, 3.0},
+                                                    {24.0, 24.0, 3.0}, {0.0, 24.0, 3.0},
+                                                    {0.0, 0.0, -1.0});
+    const Camera camera = unitScaleCamera(8, 8);
+    const Texture texture = arcmesh::testkit::constantTexture(4, 0.1f, 0.2f, 0.3f);
+
+    Mesh farFirst;
+    arcmesh::testkit::appendMesh(farFirst, farQuad);
+    arcmesh::testkit::appendMesh(farFirst, nearQuad);
+    Mesh nearFirst;
+    arcmesh::testkit::appendMesh(nearFirst, nearQuad);
+    arcmesh::testkit::appendMesh(nearFirst, farQuad);
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(farFirst, 4);
+    const AtlasLayout swappedLayout = arcmesh::testkit::planarAtlas(nearFirst, 4);
+    const RenderedView view = arcmesh::renderTextured(farFirst, layout, texture, camera);
+    require(coverageCount(view) == 64, "Overlapping quads must still cover 64 pixels.");
+    double deepest = 0.0;
+    for (const double depth : view.depth) {
+        deepest = std::max(deepest, depth);
+    }
+    requireNear(deepest, 1.0, 1e-9, "The near quad at z = 1 must win every depth test.");
+    const float expected[3] = {0.1f, 0.2f, 0.3f};
+    requireColour(view, 4, 4, expected, 1e-6, "The winning surface must be the near quad");
+    const RenderedView swapped =
+        arcmesh::renderTextured(nearFirst, swappedLayout, texture, camera);
+    require(swapped.depth == view.depth, "Quad order must not change the visible depth.");
+    require(swapped.rgb == view.rgb, "Quad order must not change the visible colour.");
+    std::cout << "  z-buffer: covered " << coverageCount(view) << " pixels, deepest visible "
+              << deepest << " (far quad at z = 3 fully hidden)\n";
+}
+
+void testPerspectiveCorrectUv()
+{
+    const Mesh mesh = tiltedRampMesh();
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(mesh, 128);
+    const Texture texture = rampTexture(128);
+    const Camera camera = squareCamera(64, 64, 8.0);
+    const RenderedView view = arcmesh::renderTextured(mesh, layout, texture, camera);
+    require(coverageCount(view) > 20, "The tilted quad must cover a useful patch of pixels.");
+
+    const double samples[3][2] = {{30.5, 31.5}, {32.5, 33.5}, {28.5, 32.5}};
+    double worstPerspective = 0.0;
+    double worstAffineGap = 0.0;
+    for (const auto& sample : samples) {
+        const Vec2 expected = rampUvAtPixel(sample[0], sample[1], camera);
+        require(std::fabs(expected.x) <= 1.0 && std::fabs(expected.y) <= 1.0,
+                "Sample pixel must land inside the analytic quad.");
+        const std::uint32_t x = static_cast<std::uint32_t>(sample[0]);
+        const std::uint32_t y = static_cast<std::uint32_t>(sample[1]);
+        require(view.coverage[static_cast<std::size_t>(y) * view.width + x] != 0,
+                "Sample pixel must be covered.");
+        const std::size_t index = static_cast<std::size_t>(y) * view.width + x;
+        worstPerspective = std::max(worstPerspective,
+                                    std::fabs(view.rgb[index * 3 + 0] - expected.x));
+        worstPerspective = std::max(worstPerspective,
+                                    std::fabs(view.rgb[index * 3 + 1] - expected.y));
+        const Vec2 affine =
+            affineUvAtPixel(mesh, layout, camera, sample[0], sample[1]);
+        require(affine.x >= 0.0, "Affine reference must find the containing triangle.");
+        worstAffineGap =
+            std::max(worstAffineGap, std::fabs(affine.x - expected.x));
+        worstAffineGap =
+            std::max(worstAffineGap, std::fabs(affine.y - expected.y));
+        const double expectedDepth = 4.0 / (1.0 - 0.5 * (sample[0] - camera.intrinsics.cx) /
+                                                      camera.intrinsics.fx);
+        // Depth is stored as float32, so the tolerance is the storage precision.
+        requireNear(view.depth[index], expectedDepth, 1e-5 * expectedDepth,
+                    "Depth on the tilted plane must be the analytic camera z.");
+    }
+    require(worstPerspective < 2e-3,
+            "Rendered UV must match the analytic perspective-correct value.");
+    require(worstAffineGap > 0.01,
+            "The scene must be perspective-strong enough to separate the two answers.");
+    std::cout << "  perspective UV: worst error against analytic " << worstPerspective
+              << " over 3 pixels, screen-space affine would be off by " << worstAffineGap
+              << '\n';
+}
+
+void testBackfaceCulling()
+{
+    const Mesh front = arcmesh::testkit::quadMesh({0.0, 0.0, 1.0}, {8.0, 0.0, 1.0},
+                                                  {8.0, 8.0, 1.0}, {0.0, 8.0, 1.0},
+                                                  {0.0, 0.0, -1.0});
+    const Mesh back = arcmesh::testkit::quadMesh({0.0, 0.0, 1.0}, {8.0, 0.0, 1.0},
+                                                 {8.0, 8.0, 1.0}, {0.0, 8.0, 1.0},
+                                                 {0.0, 0.0, 1.0});
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(front, 4);
+    const Texture texture = arcmesh::testkit::constantTexture(4, 0.6f, 0.6f, 0.6f);
+    const Camera camera = unitScaleCamera(8, 8);
+    RasterOptions culled;
+    culled.backfaceCull = true;
+    RasterOptions both;
+    both.backfaceCull = false;
+    require(coverageCount(arcmesh::renderTextured(front, layout, texture, camera, culled)) == 64,
+            "A front-facing quad must survive culling.");
+    require(coverageCount(arcmesh::renderTextured(back, layout, texture, camera, culled)) == 0,
+            "A back-facing quad must be culled.");
+    const RenderedView open = arcmesh::renderTextured(back, layout, texture, camera, both);
+    require(coverageCount(open) == 64, "Disabling culling must draw the back-facing quad.");
+    std::cout << "  backface culling: front " << 64 << " pixels, back "
+              << coverageCount(open) << " pixels with culling off, 0 with it on\n";
+}
+
+void testTexturedQuadrants()
+{
+    const Mesh mesh = arcmesh::testkit::quadMesh({0.0, 0.0, 1.0}, {16.0, 0.0, 1.0},
+                                                 {16.0, 16.0, 1.0}, {0.0, 16.0, 1.0},
+                                                 {0.0, 0.0, -1.0});
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(mesh, 4);
+    const float colours[4][3] = {{1.0f, 0.0f, 0.0f},
+                                 {0.0f, 1.0f, 0.0f},
+                                 {0.0f, 0.0f, 1.0f},
+                                 {1.0f, 1.0f, 1.0f}};
+    const Texture texture = arcmesh::testkit::quadrantTexture(4, colours);
+    const Camera camera = unitScaleCamera(16, 16);
+    const RenderedView view = arcmesh::renderTextured(mesh, layout, texture, camera);
+    require(coverageCount(view) == 256, "The 2x2 atlas quad must cover all 256 pixels.");
+    requireColour(view, 3, 3, colours[0], 1e-6, "Top-left quadrant must read texel (0, 0)");
+    requireColour(view, 12, 3, colours[1], 1e-6, "Top-right quadrant must read texel (1, 0)");
+    requireColour(view, 3, 12, colours[2], 1e-6, "Bottom-left quadrant must read texel (0, 1)");
+    requireColour(view, 12, 12, colours[3], 1e-6, "Bottom-right quadrant must read texel (1, 1)");
+    const std::size_t quadrants[4] = {3 * 16 + 3, 3 * 16 + 12, 12 * 16 + 3, 12 * 16 + 12};
+    std::cout << "  2x2 atlas: quadrant colours";
+    for (const std::size_t pixel : quadrants) {
+        std::cout << " (" << view.rgb[pixel * 3] << ", " << view.rgb[pixel * 3 + 1] << ", "
+                  << view.rgb[pixel * 3 + 2] << ')';
+    }
+    std::cout << " at the four quadrant centres\n";
+}
+
+void testHolePaintedMagenta()
+{
+    const Mesh mesh = arcmesh::testkit::quadMesh({0.0, 0.0, 1.0}, {16.0, 0.0, 1.0},
+                                                 {16.0, 16.0, 1.0}, {0.0, 16.0, 1.0},
+                                                 {0.0, 0.0, -1.0});
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(mesh, 4);
+    const float colours[4][3] = {{1.0f, 0.0f, 0.0f},
+                                 {0.0f, 1.0f, 0.0f},
+                                 {0.0f, 0.0f, 1.0f},
+                                 {1.0f, 1.0f, 1.0f}};
+    Texture texture = arcmesh::testkit::quadrantTexture(4, colours);
+    texture.valid[0] = 0; // texel (0, 0) becomes a hole
+    const Camera camera = unitScaleCamera(16, 16);
+    const RenderedView view = arcmesh::renderTextured(mesh, layout, texture, camera);
+    const float magenta[3] = {1.0f, 0.0f, 1.0f};
+    std::size_t magentaPixels = 0;
+    for (std::uint32_t y = 0; y < view.height; ++y) {
+        for (std::uint32_t x = 0; x < view.width; ++x) {
+            const std::size_t index = static_cast<std::size_t>(y) * view.width + x;
+            const bool isMagenta = view.rgb[index * 3 + 0] == 1.0f &&
+                                   view.rgb[index * 3 + 1] == 0.0f &&
+                                   view.rgb[index * 3 + 2] == 1.0f;
+            magentaPixels += isMagenta ? 1 : 0;
+        }
+    }
+    // Nearest texel (0, 0) covers u < 0.25 and v < 0.25, which is four by four
+    // pixels of the sixteen by sixteen frame.
+    require(magentaPixels == 16, "Exactly the pixels whose nearest texel is the hole go magenta.");
+    requireColour(view, 3, 3, magenta, 0.0, "A hole must be magenta, never black");
+    requireColour(view, 4, 3, colours[0], 1e-6,
+                  "A valid tap next to a hole must keep its own colour, not darken");
+    requireColour(view, 12, 12, colours[3], 1e-6, "Far pixels must be unaffected by the hole");
+    std::cout << "  hole: " << magentaPixels << " magenta pixels of 256, neighbour colour ("
+              << view.rgb[(3 * 16 + 4) * 3] << ", " << view.rgb[(3 * 16 + 4) * 3 + 1] << ", "
+              << view.rgb[(3 * 16 + 4) * 3 + 2] << ")\n";
+}
+
+void testUntexturedShading()
+{
+    const Camera camera = squareCamera(64, 64, 8.0);
+    const Mesh plane = arcmesh::testkit::quadMesh({-4.0, -4.0, 1.0}, {4.0, -4.0, 1.0},
+                                                  {4.0, 4.0, 1.0}, {-4.0, 4.0, 1.0},
+                                                  {0.0, 0.0, -1.0});
+    const RenderedView front = arcmesh::renderUntextured(plane, camera);
+    require(coverageCount(front) == 4096, "The fronto-parallel quad must cover the frame.");
+    const float expectedFront[3] = {0.5f, 0.5f, 0.0f}; // (n + 1) / 2 at full intensity
+    requireColour(front, 32, 32, expectedFront, 1e-6, "Fronto-parallel normal shading");
+
+    // Plane tilted 60 degrees about the y axis: the normal turns into
+    // (sin 60, 0, -cos 60), so the Lambert term from the camera axis is cos 60 = 0.5.
+    const double radians = 60.0 * kPi / 180.0;
+    const Vec3 normal{std::sin(radians), 0.0, -std::cos(radians)};
+    const Vec3 tilt{std::cos(radians), 0.0, std::sin(radians)};
+    const Vec3 centre{0.0, 0.0, 3.0};
+    const Vec3 side{0.0, 1.0, 0.0};
+    const Mesh tilted = arcmesh::testkit::quadMesh(centre - tilt * 1.5 - side * 1.0,
+                                                   centre + tilt * 1.5 - side * 1.0,
+                                                   centre + tilt * 1.5 + side * 1.0,
+                                                   centre - tilt * 1.5 + side * 1.0, normal);
+    const RenderedView slanted = arcmesh::renderUntextured(tilted, camera);
+    const std::size_t firstCovered = static_cast<std::size_t>(
+        std::find(slanted.coverage.begin(), slanted.coverage.end(), 1) - slanted.coverage.begin());
+    require(firstCovered < slanted.coverage.size(), "The tilted quad must be visible.");
+    const double intensity = 0.25 + 0.75 * std::cos(radians);
+    const float expectedSlanted[3] = {static_cast<float>(0.5 * (1.0 + normal.x) * intensity),
+                                      static_cast<float>(0.5 * (1.0 + normal.y) * intensity),
+                                      static_cast<float>(0.5 * (1.0 + normal.z) * intensity)};
+    const std::uint32_t sampleX = static_cast<std::uint32_t>(firstCovered % slanted.width);
+    const std::uint32_t sampleY = static_cast<std::uint32_t>(firstCovered / slanted.width);
+    requireColour(slanted, sampleX, sampleY, expectedSlanted, 1e-6,
+                  "Tilted normal shading must follow ambient plus Lambert");
+    for (std::uint32_t y = 0; y < slanted.height; ++y) {
+        for (std::uint32_t x = 0; x < slanted.width; ++x) {
+            const std::size_t index = static_cast<std::size_t>(y) * slanted.width + x;
+            for (int channel = 0; channel < 3; ++channel) {
+                require(slanted.rgb[index * 3 + channel] >= 0.0f &&
+                            slanted.rgb[index * 3 + channel] <= 1.0f,
+                        "Normal shading must stay in [0, 1].");
+            }
+        }
+    }
+    std::cout << "  normal shading: front (0.5, 0.5, 0) at full intensity, 60 degree tilt ("
+              << expectedSlanted[0] << ", " << expectedSlanted[1] << ", " << expectedSlanted[2]
+              << ") at intensity " << intensity << '\n';
+}
+
+void testDistortedCameraMatchesPinhole()
+{
+    const Mesh mesh = tiltedRampMesh();
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(mesh, 128);
+    const Texture texture = rampTexture(128);
+    const Camera pinhole = squareCamera(64, 64, 8.0);
+    Camera zero = pinhole;
+    zero.intrinsics.model = CameraModel::radialTangential;
+    const RenderedView reference = arcmesh::renderTextured(mesh, layout, texture, pinhole);
+    const RenderedView equivalent = arcmesh::renderTextured(mesh, layout, texture, zero);
+    require(reference.rgb == equivalent.rgb,
+            "A radial-tangential camera with zero coefficients must equal the pinhole camera.");
+    require(reference.coverage == equivalent.coverage,
+            "Zero distortion must not change coverage.");
+
+    // With k1 = -0.2 a pixel centre's ray is the fixed point of
+    // n * (1 + k1 * |n|^2) = distorted, which the test solves independently; the
+    // rendered colour must then still be the analytic ramp value on that ray.
+    Camera barrel = pinhole;
+    barrel.intrinsics.model = CameraModel::radialTangential;
+    barrel.intrinsics.k1 = -0.2;
+    const RenderedView distorted = arcmesh::renderTextured(mesh, layout, texture, barrel);
+    require(coverageCount(distorted) > 20, "The distorted render must still see the quad.");
+    double worst = 0.0;
+    int compared = 0;
+    for (std::uint32_t y = 0; y < distorted.height; ++y) {
+        for (std::uint32_t x = 0; x < distorted.width; ++x) {
+            const std::size_t index = static_cast<std::size_t>(y) * distorted.width + x;
+            if (distorted.coverage[index] == 0) {
+                continue;
+            }
+            const double distortedX = (x + 0.5 - barrel.intrinsics.cx) / barrel.intrinsics.fx;
+            const double distortedY = (y + 0.5 - barrel.intrinsics.cy) / barrel.intrinsics.fy;
+            double nx = distortedX;
+            double ny = distortedY;
+            for (int iteration = 0; iteration < 40; ++iteration) {
+                const double radius = 1.0 + barrel.intrinsics.k1 * (nx * nx + ny * ny);
+                nx = distortedX / radius;
+                ny = distortedY / radius;
+            }
+            const double scale = 4.0 / (1.0 - 0.5 * nx);
+            const Vec2 expected{(scale * nx + 2.0) / 4.0, (scale * ny + 1.0) / 2.0};
+            if (expected.x < 0.02 || expected.x > 0.98 || expected.y < 0.02 || expected.y > 0.98) {
+                continue;
+            }
+            require(std::fabs(expected.x) <= 1.0 && std::fabs(expected.y) <= 1.0,
+                    "Undistorted ray must stay inside the quad.");
+            worst = std::max(worst, std::fabs(distorted.rgb[index * 3 + 0] - expected.x));
+            worst = std::max(worst, std::fabs(distorted.rgb[index * 3 + 1] - expected.y));
+            ++compared;
+        }
+    }
+    require(compared > 10, "The distorted render must produce enough comparable pixels.");
+    require(worst < 3e-3, "Distorted sampling must follow the independently solved ray.");
+    std::cout << "  distortion: zero-coefficient model identical to pinhole, k1 = -0.2 worst UV "
+                 "error "
+              << worst << " over " << compared << " pixels\n";
+}
+
+void testRasterHandlesDegenerateInput()
+{
+    const Camera camera = unitScaleCamera(8, 8);
+    const Mesh empty;
+    const RenderedView blank = arcmesh::renderUntextured(empty, camera);
+    require(blank.width == 8 && blank.height == 8, "An empty mesh keeps the camera extent.");
+    require(coverageCount(blank) == 0, "An empty mesh covers nothing.");
+    require(std::all_of(blank.rgb.begin(), blank.rgb.end(),
+                        [](float value) { return value == 0.0f; }),
+            "An empty mesh renders the background.");
+    Camera degenerate;
+    const RenderedView none = arcmesh::renderUntextured(empty, degenerate);
+    require(none.width == 0 && none.height == 0 && none.rgb.empty(),
+            "A camera without an extent renders nothing.");
+
+    // Behind the camera: every vertex has negative depth, so nothing may be drawn.
+    const Mesh behind = arcmesh::testkit::quadMesh({0.0, 0.0, -1.0}, {8.0, 0.0, -1.0},
+                                                   {8.0, 8.0, -1.0}, {0.0, 8.0, -1.0},
+                                                   {0.0, 0.0, 1.0});
+    RasterOptions open;
+    open.backfaceCull = false;
+    require(coverageCount(arcmesh::renderUntextured(behind, camera, open)) == 0,
+            "Geometry behind the camera must not render.");
+
+    // A triangle straddling the near plane is clipped, not dropped: its visible part
+    // must still cover pixels.
+    const Mesh straddling = arcmesh::testkit::quadMesh({-4.0, -4.0, -1.0}, {4.0, -4.0, 3.0},
+                                                       {4.0, 4.0, 3.0}, {-4.0, 4.0, -1.0},
+                                                       {0.0, 0.0, -1.0});
+    require(coverageCount(arcmesh::renderUntextured(straddling, camera, open)) > 0,
+            "A triangle crossing the near plane must be clipped and drawn.");
+    std::cout << "  robustness: empty mesh and camera handled, geometry behind the camera dropped, "
+                 "near-plane crossing clipped and drawn\n";
+}
+
+// The evaluation scene used by the metric tests: a 4x4 quad plane at z = 5 split into
+// two charts, one source view that sees the whole plane, and its camera-z depth map
+// produced by rendering the same mesh. Everything is fabricated from the structs, so
+// the metrics are proved without the atlas, bake and GLB modules.
+constexpr float kSceneR = 0.5f;
+constexpr float kSceneG = 0.25f;
+constexpr float kSceneB = 0.125f;
+
+struct EvaluationScene {
+    Mesh mesh;
+    AtlasLayout layout;
+    Camera camera;
+    RenderedView depthRender;
+    std::vector<arcmesh::SweepPixel> depthMap;
+    arcmesh::Pyramid pyramid;
+    arcmesh::BakeSourceView view;
+    Texture texture;
+    LinearImage truth;
+
+    EvaluationScene()
+    {
+        mesh = arcmesh::testkit::planeGrid(2.0, 5.0, 4);
+        layout = arcmesh::testkit::splitAtlas(mesh, 64, 0.0, 4);
+        camera = squareCamera(64, 64, 64.0);
+        depthRender = arcmesh::renderUntextured(mesh, camera);
+        depthMap = arcmesh::testkit::sweepDepthFrom(depthRender);
+        pyramid = arcmesh::testkit::constantPyramid(64, 64, kSceneR, kSceneG, kSceneB);
+        view.camera = camera;
+        view.pyramid = &pyramid;
+        view.depthMap = depthMap.data();
+        view.exposureScale = 1.0;
+        texture = arcmesh::testkit::emptyAtlasTexture(layout);
+        truth = arcmesh::testkit::constantImage(64, 64, kSceneR, kSceneG, kSceneB);
+    }
+};
+
+void testMetricsOnPerfectBake()
+{
+    EvaluationScene scene;
+    // Both charts carry the same constant colour as the source image, so the seam is
+    // continuous and a held-out render reproduces the truth exactly.
+    arcmesh::testkit::paintChart(scene.layout, scene.texture, 0, kSceneR, kSceneG, kSceneB);
+    arcmesh::testkit::paintChart(scene.layout, scene.texture, 1, kSceneR, kSceneG, kSceneB);
+    const arcmesh::HeldOutView heldOut{scene.camera, &scene.truth};
+    const arcmesh::TextureMetrics metrics =
+        arcmesh::evaluateTexture(scene.mesh, scene.layout, scene.texture, &scene.view, 1, &heldOut,
+                                 1);
+
+    // Chart rectangles: {0, 0, 30, 64} and {34, 0, 30, 64} of a 64 by 64 atlas.
+    const double expectedCoverage = (30.0 * 64.0 + 30.0 * 64.0) / (64.0 * 64.0);
+    requireNear(metrics.coverage, expectedCoverage, 1e-12, "Coverage must be the chart area");
+    requireNear(metrics.validFraction, 1.0, 1e-12, "Every texel inside a chart is observed");
+    requireNear(metrics.meanSampleCount, 1.0, 1e-12, "One view contributed");
+    // One texel spans mean(2 / 26, 4 / 60) world units and is seen at depth 5 through a
+    // focal length of 64, which is 0.919 source pixels.
+    const double expectedFootprint = 0.5 * (2.0 / 26.0 + 4.0 / 60.0) * 64.0 / 5.0;
+    requireNear(metrics.meanTexelFootprint, expectedFootprint, 1e-3,
+                "Mean texel footprint must be the analytic source pixels per texel");
+    // The charts are not isotropic: two world units of x are stretched over 26 texels
+    // while four of y cover 60, so the parametrisation has a real 15.4% distortion and
+    // the metric must report exactly that rather than the layout's own field.
+    const double expectedDistortion =
+        std::fabs((64.0 * 2.0 / 26.0) / (64.0 * 4.0 / 60.0) - 1.0);
+    requireNear(metrics.chartDistortionMax, expectedDistortion, 1e-9,
+                "Chart distortion must be the anisotropy of the UV-to-world map");
+    requireNear(metrics.chartDistortionMean, expectedDistortion, 1e-9,
+                "Both charts are stretched the same way");
+
+    require(metrics.seamSamples == 5, "The five seam vertices form five chart pairs");
+    requireNear(metrics.seamErrorMean, 0.0, 1e-9, "A constant texture has no seam error");
+    requireNear(metrics.seamErrorP95, 0.0, 1e-9, "A constant texture has no seam error");
+    requireNear(metrics.seamErrorMax, 0.0, 1e-9, "A constant texture has no seam error");
+
+    require(metrics.leakedTexels == 0, "A view that sees the surface leaks nothing");
+    require(metrics.leakedTexelsFromOcclusion == 0, "Nothing is occluded in this scene");
+    requireNear(metrics.sharpnessRatio, 1.0, 1e-12,
+                "A constant atlas against a constant source has unit sharpness");
+
+    require(metrics.heldOutPixels > 1000, "The held-out render must cover a real area");
+    requireNear(metrics.heldOutPsnr, arcmesh::maximumPsnr, 1e-12,
+                "An identical held-out render is capped at the maximum PSNR");
+    requireNear(metrics.heldOutSsim, 1.0, 1e-9, "An identical held-out render has SSIM 1");
+    requireNear(metrics.heldOutMeanAbsError, 0.0, 1e-9, "An identical render has no error");
+
+    const RenderedView render =
+        arcmesh::renderTextured(scene.mesh, scene.layout, scene.texture, scene.camera);
+    requireNear(arcmesh::psnrMasked(render, scene.truth, true), arcmesh::maximumPsnr, 1e-12,
+                "psnrMasked of an identical pair is the cap");
+    // Seam emphasis tints by chart, which is the only way to see the two sides of the
+    // split atlas apart in a render.
+    RasterOptions seamOptions;
+    seamOptions.emphasiseSeams = true;
+    const RenderedView tinted = arcmesh::renderTextured(scene.mesh, scene.layout, scene.texture,
+                                                        scene.camera, seamOptions);
+    require(coverageCount(tinted) == coverageCount(render),
+            "Seam emphasis must not change coverage");
+    require(tinted.rgb != render.rgb,
+            "Seam emphasis must colour the two charts of the split atlas differently");
+    std::cout << "  perfect bake: coverage " << metrics.coverage << ", valid fraction "
+              << metrics.validFraction << ", footprint " << metrics.meanTexelFootprint
+              << " px/texel, seam pairs " << metrics.seamSamples << " (error "
+              << metrics.seamErrorMean << "), leakage " << metrics.leakedTexels
+              << ", sharpness " << metrics.sharpnessRatio << ", held-out PSNR "
+              << metrics.heldOutPsnr << " dB over " << metrics.heldOutPixels << " pixels, SSIM "
+              << metrics.heldOutSsim << '\n';
+}
+
+void testMetricsOnWrongBake()
+{
+    EvaluationScene scene;
+    // Two charts that disagree across the seam, an atlas colour that is nothing like
+    // the source image, and a depth map that puts an occluder in front of everything.
+    arcmesh::testkit::paintChart(scene.layout, scene.texture, 0, 1.0f, 1.0f, 1.0f);
+    arcmesh::testkit::paintChart(scene.layout, scene.texture, 1, 0.0f, 0.0f, 0.0f);
+    std::vector<arcmesh::SweepPixel> occluder(scene.depthMap.size());
+    for (auto& pixel : occluder) {
+        pixel.valid = true;
+        pixel.depth = 1.0; // in front of the plane at z = 5, so every texel is occluded
+        pixel.inverseDepth = 1.0;
+    }
+    scene.view.depthMap = occluder.data();
+    const arcmesh::HeldOutView heldOut{scene.camera, &scene.truth};
+    const arcmesh::TextureMetrics metrics =
+        arcmesh::evaluateTexture(scene.mesh, scene.layout, scene.texture, &scene.view, 1, &heldOut,
+                                 1);
+
+    require(metrics.leakedTexels > 3000,
+            "A depth map that occludes the surface must be counted as leakage");
+    require(metrics.leakedTexels == metrics.leakedTexelsFromOcclusion,
+            "Every leaked texel here is leaked by occlusion");
+    requireNear(metrics.seamErrorMean, 1.0, 1e-9,
+                "White against black is a full luminance step at every seam vertex");
+    requireNear(metrics.seamErrorMax, 1.0, 1e-9, "The worst seam step is the whole range");
+    require(metrics.heldOutPsnr < arcmesh::maximumPsnr,
+            "A wrong atlas cannot score the perfect PSNR");
+    require(metrics.heldOutPsnr > 0.0, "The PSNR must still be a number");
+    require(metrics.heldOutSsim < 0.99, "A wrong atlas must lower SSIM");
+    require(metrics.heldOutMeanAbsError > 0.01, "A wrong atlas must show a real absolute error");
+
+    // The same scene with a correct atlas, for the comparison the report needs.
+    EvaluationScene reference;
+    arcmesh::testkit::paintChart(reference.layout, reference.texture, 0, kSceneR, kSceneG,
+                                 kSceneB);
+    arcmesh::testkit::paintChart(reference.layout, reference.texture, 1, kSceneR, kSceneG,
+                                 kSceneB);
+    const arcmesh::HeldOutView referenceHeldOut{reference.camera, &reference.truth};
+    const arcmesh::TextureMetrics good =
+        arcmesh::evaluateTexture(reference.mesh, reference.layout, reference.texture,
+                                 &reference.view, 1, &referenceHeldOut, 1);
+    require(good.heldOutPsnr > metrics.heldOutPsnr, "The correct bake must score higher PSNR");
+    require(good.seamErrorMean < metrics.seamErrorMean,
+            "The correct bake must have the smaller seam error");
+    std::cout << "  wrong bake: leakage " << metrics.leakedTexels << " of which occlusion "
+              << metrics.leakedTexelsFromOcclusion << ", seam error " << metrics.seamErrorMean
+              << " (correct bake " << good.seamErrorMean << "), held-out PSNR "
+              << metrics.heldOutPsnr << " dB against " << good.heldOutPsnr << " dB, SSIM "
+              << metrics.heldOutSsim << ", mean abs error " << metrics.heldOutMeanAbsError
+              << '\n';
+}
+
+void testPsnrMaskedConvention()
+{
+    RenderedView rendered;
+    rendered.width = 8;
+    rendered.height = 8;
+    rendered.rgb.assign(8 * 8 * 3, 0.5f);
+    rendered.depth.assign(8 * 8, 1.0);
+    rendered.coverage.assign(8 * 8, 1);
+    LinearImage truth = arcmesh::testkit::constantImage(8, 8, 0.25f, 0.25f, 0.25f);
+
+    const double expectedLinear = 10.0 * std::log10(
+        1.0 / std::pow(0.2126 * 0.5 + 0.7152 * 0.5 + 0.0722 * 0.5 -
+                           (0.2126 * 0.25 + 0.7152 * 0.25 + 0.0722 * 0.25),
+                       2.0));
+    requireNear(arcmesh::psnrMasked(rendered, truth, false), expectedLinear, 1e-9,
+                "Linear-light PSNR must follow the luminance definition");
+    const double encodedRender = arcmesh::linearToSrgb(0.5f);
+    const double encodedTruth = arcmesh::linearToSrgb(0.25f);
+    const double expectedSrgb = 10.0 * std::log10(1.0 / std::pow(encodedRender - encodedTruth, 2.0));
+    requireNear(arcmesh::psnrMasked(rendered, truth, true), expectedSrgb, 1e-9,
+                "sRGB PSNR must encode both sides of the comparison");
+    require(std::fabs(arcmesh::psnrMasked(rendered, truth, true) -
+                      arcmesh::psnrMasked(rendered, truth, false)) > 1.0,
+            "The two conventions must differ by more than a decibel here");
+
+    // Half the image becomes an unmasked difference: the mask must ignore it entirely,
+    // even though the truth there is nothing like the render.
+    for (std::uint32_t y = 0; y < 4; ++y) {
+        for (std::uint32_t x = 0; x < 8; ++x) {
+            float* pixel = truth.pixel(x, y);
+            pixel[0] = 1.0f;
+            pixel[1] = 1.0f;
+            pixel[2] = 1.0f;
+            pixel[3] = 0.0f;
+        }
+    }
+    requireNear(arcmesh::psnrMasked(rendered, truth, true), expectedSrgb, 1e-9,
+                "Pixels the truth image does not cover must not enter the PSNR");
+    LinearImage covered = arcmesh::testkit::constantImage(8, 8, 0.5f, 0.5f, 0.5f);
+    requireNear(arcmesh::psnrMasked(rendered, covered, true), arcmesh::maximumPsnr, 1e-12,
+                "An identical pair is capped, not infinite");
+    LinearImage empty = arcmesh::testkit::constantImage(8, 8, 0.5f, 0.5f, 0.5f, 0.0f);
+    requireNear(arcmesh::psnrMasked(rendered, empty, true), 0.0, 0.0,
+                "An empty mask has no PSNR");
+    LinearImage smaller = arcmesh::testkit::constantImage(4, 4, 0.5f, 0.5f, 0.5f);
+    bool threw = false;
+    try {
+        (void)arcmesh::psnrMasked(rendered, smaller, true);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    require(threw, "A dimension mismatch must be an error, not a silent number");
+    std::cout << "  psnrMasked: sRGB " << expectedSrgb << " dB, linear " << expectedLinear
+              << " dB, capped at " << arcmesh::maximumPsnr << ", empty mask 0\n";
+}
+
+void testViewVisibilityAccounting()
+{
+    EvaluationScene scene;
+    arcmesh::testkit::paintChart(scene.layout, scene.texture, 0, kSceneR, kSceneG, kSceneB);
+    arcmesh::testkit::paintChart(scene.layout, scene.texture, 1, kSceneR, kSceneG, kSceneB);
+    std::size_t stride = 0;
+    const auto stats = arcmesh::measureViewVisibility(scene.mesh, scene.layout, scene.texture,
+                                                      &scene.view, 1, 4000000, &stride);
+    require(stats.size() == 1, "One view must produce one entry");
+    require(stride == 1, "A small atlas needs no stride");
+    require(stats[0].tested > 3000, "Most texel centres must land on the surface");
+    require(stats[0].accepted == stats[0].tested,
+            "The view sees every texel it is tested against");
+    require(stats[0].chosenByBake == stats[0].tested,
+            "Every tested texel was baked from this view");
+    require(stats[0].chosenButHidden == 0, "Nothing is hidden from the only view");
+    require(stats[0].rejectedFrustum == 0 && stats[0].rejectedBackface == 0 &&
+                stats[0].rejectedOccludedByDepth == 0 && stats[0].rejectedOccludedByMesh == 0,
+            "No rejection reason may fire in this scene");
+    require(stats[0].viewId == scene.camera.id, "The entry must name its view");
+
+    // A second camera turned around: the plane is behind it, so it must reject
+    // everything through the frustum test and must not be reported as a bake choice.
+    arcmesh::BakeSourceView behindView = scene.view;
+    behindView.camera.worldToCamera.rotation = arcmesh::Mat3{{-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                                                             0.0, -1.0}};
+    behindView.camera.id = 7;
+    const arcmesh::BakeSourceView views[2] = {scene.view, behindView};
+    const auto both = arcmesh::measureViewVisibility(scene.mesh, scene.layout, scene.texture, views,
+                                                     2, 4000000, &stride);
+    require(both.size() == 2, "Two views must produce two entries");
+    require(both[0].accepted == both[0].tested && both[0].tested > 3000,
+            "The front view keeps seeing everything");
+    require(both[1].accepted == 0 && both[1].rejectedFrustum == both[1].tested,
+            "A camera facing the other way rejects everything");
+    require(both[1].chosenByBake == 0, "The bake never chose the hidden view");
+    require(both[1].viewId == 7, "The second entry must name its view");
+
+    // Under a tight budget the walk is strided rather than quadratic.
+    const auto sampled = arcmesh::measureViewVisibility(scene.mesh, scene.layout, scene.texture,
+                                                        views, 2, 100, &stride);
+    require(stride > 1, "A tight budget must stride the texel walk");
+    require(sampled[0].tested <= 60, "The stride must respect the budget");
+    std::cout << "  view visibility: " << both[0].accepted << " of " << both[0].tested
+              << " texels visible to the front view, " << both[1].rejectedFrustum
+              << " frustum rejections behind it, stride " << stride << " under a 100-test "
+                 "budget\n";
+}
+
+template <class Action>
+void run(std::string_view name, Action action)
+{
+    action();
+    std::cout << "PASS " << name << '\n';
+}
+
+} // namespace
+
 int main()
 {
-    std::cerr << "T022 raster tests are not implemented yet\n";
-    return 1;
+    try {
+        run("quad coverage and colour", testQuadCoverageAndColour);
+        run("shared edge covered once", testSharedEdgeCoveredOnce);
+        run("z-buffer keeps the near triangle", testDepthBufferKeepsTheNearTriangle);
+        run("perspective-correct UV", testPerspectiveCorrectUv);
+        run("backface culling", testBackfaceCulling);
+        run("textured 2x2 atlas sampling", testTexturedQuadrants);
+        run("hole painted magenta", testHolePaintedMagenta);
+        run("untextured normal shading", testUntexturedShading);
+        run("distorted camera equals pinhole", testDistortedCameraMatchesPinhole);
+        run("degenerate input", testRasterHandlesDegenerateInput);
+        run("metrics on a perfect bake", testMetricsOnPerfectBake);
+        run("metrics on a wrong bake", testMetricsOnWrongBake);
+        run("psnrMasked convention", testPsnrMaskedConvention);
+        run("per-view visibility accounting", testViewVisibilityAccounting);
+        std::cout << "All raster tests passed.\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Raster test failed: " << error.what() << '\n';
+        return 1;
+    }
 }

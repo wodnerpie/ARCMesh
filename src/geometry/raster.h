@@ -31,15 +31,22 @@ struct RasterOptions {
     bool shadeNormals = true;  // untextured: Lambert + ambient from the camera axis
     bool backfaceCull = true;
     bool emphasiseSeams = false; // tint the two sides of a chart seam differently
-    float background = 0.0f;
+    float background = 0.0f;     // pixels no triangle covers
 };
 
 // Renders the textured mesh through a camera whose intrinsics and pose place it
 // anywhere in the world; texels outside the valid region render as magenta so an
-// unobserved hole is never mistaken for black paint.
+// unobserved hole is never mistaken for black paint. emphasiseSeams tints whole
+// triangles by chart, so it changes nothing here for a single-chart atlas.
 [[nodiscard]] RenderedView renderTextured(const Mesh& mesh, const AtlasLayout& layout,
                                           const Texture& texture, const Camera& camera,
                                           const RasterOptions& options = {});
+
+// The atlas sampling rule the renderer uses, exposed so the evaluator samples a
+// texel exactly the way a pixel would: bilinear, v downwards, clamped at the
+// edges, and false when the nearest texel is invalid (a hole stays a hole instead
+// of being averaged into its neighbours). Valid taps are renormalised.
+[[nodiscard]] bool sampleAtlasBilinear(const Texture& texture, double u, double v, float out[3]);
 
 // Renders the geometry with normal shading, no texture at all.
 [[nodiscard]] RenderedView renderUntextured(const Mesh& mesh, const Camera& camera,
