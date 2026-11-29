@@ -39,6 +39,24 @@ constexpr double kMaxSeamGain = 2.0;
 // log(0); this floor is far below any observable linear colour.
 constexpr double kMinLogLuminance = 1e-4;
 
+// A seam pair whose residual exceeds this (in log luminance, so about one stop)
+// loses influence instead of steering its charts: across a real atlas a pair
+// measured through a silhouette says more about the view than about the chart.
+constexpr double kSeamRobustScale = 0.69;
+
+// Resolution of the two grid sizes the gain refinement searches: the whole
+// allowed range on its first pass, then a window of kSeamRefineGrid coarse steps
+// around the current value.
+constexpr std::int32_t kSeamRefineSteps = 48;
+constexpr std::int32_t kSeamRefineGrid = 8;
+
+// Reach of the padding pass that guarantees a colour under every vertex UV. A
+// chart-boundary vertex samples a texel at most one texel outside its rectangle,
+// and the texels just inside it are where the chart's own observation starts, so
+// three texels cross an unobserved boundary row without letting a chart borrow
+// colour from across the gutter it shares with another.
+constexpr std::int64_t kVertexPadReach = 3;
+
 constexpr std::uint32_t kNoChart = std::numeric_limits<std::uint32_t>::max();
 
 [[nodiscard]] double luminance(const Vec3& colour)
@@ -280,10 +298,309 @@ struct SeamPair {
     std::size_t texelB = 0;
 };
 
-struct SeamTerm {
-    std::uint32_t other = 0;
-    double delta = 0.0; // x_this = x_other + delta
+// One chart pair of the adjacency graph, with the pairs that support it.
+struct SeamEdge {
+    std::uint32_t low = 0;
+    std::uint32_t high = 0;
+    std::vector<std::size_t> members; // indices into the SeamPair array
 };
+
+// Root lookup with path halving; the graph is small, so no union by rank.
+[[nodiscard]] std::uint32_t findRoot(std::vector<std::uint32_t>& parent, std::uint32_t node)
+{
+    while (parent[node] != node) {
+        parent[node] = parent[parent[node]];
+        node = parent[node];
+    }
+    return node;
+}
+
+// Per-chart log gains from the seam pairs, as the weighted least-squares solution
+// of x_a - x_b = log(L_b / L_a) over the chart adjacency graph.
+//
+// The equations are linear in log space, so the fit is one sparse least-squares
+// problem per connected component. Each component is anchored on one chart to
+// remove the scale ambiguity of a set of differences (adding a constant to every
+// chart preserves them all), then shifted so the pair-weighted mean log gain is
+// zero: levelling redistributes brightness between charts, it does not brighten or
+// darken the atlas as a whole. A later pass downweights a pair whose residual is
+// more than about one stop, because a pair measured across a silhouette or from a
+// different best view says more about the view than about the chart.
+//
+// This is the fit alone. refineSeamGains finishes the estimate on the measure the
+// bake reports, which is not the objective this fit minimises.
+[[nodiscard]] std::vector<double> solveSeamGains(const std::vector<SeamPair>& pairs,
+                                                 const Texture& texture,
+                                                 std::size_t chartCount,
+                                                 std::uint32_t passes)
+{
+    std::vector<double> gains(chartCount, 1.0);
+    if (pairs.empty() || chartCount == 0) {
+        return gains;
+    }
+
+    // Edge list, built once and in pair order, so the edge order depends only on
+    // the (already sorted) pair list.
+    std::vector<SeamEdge> edges;
+    for (std::size_t index = 0; index < pairs.size(); ++index) {
+        const SeamPair& pair = pairs[index];
+        if (pair.chartA >= chartCount || pair.chartB >= chartCount ||
+            pair.chartA == pair.chartB) {
+            continue;
+        }
+        const std::uint32_t low = std::min(pair.chartA, pair.chartB);
+        const std::uint32_t high = std::max(pair.chartA, pair.chartB);
+        std::size_t slot = edges.size();
+        for (std::size_t candidate = 0; candidate < edges.size(); ++candidate) {
+            if (edges[candidate].low == low && edges[candidate].high == high) {
+                slot = candidate;
+                break;
+            }
+        }
+        if (slot == edges.size()) {
+            edges.push_back({low, high, {}});
+        }
+        edges[slot].members.push_back(index);
+    }
+    if (edges.empty()) {
+        return gains;
+    }
+
+    // Residual of a pair's own equation, signed in edge orientation: with the
+    // edge oriented low -> high the requirement is x_low - x_high = delta.
+    const auto pairDelta = [&texture, &pairs](std::size_t index, std::uint32_t low) {
+        const SeamPair& pair = pairs[index];
+        const float* pixelA = texture.rgb.data() + pair.texelA * 3;
+        const float* pixelB = texture.rgb.data() + pair.texelB * 3;
+        const double luminanceA = std::max(
+            kLuminanceR * pixelA[0] + kLuminanceG * pixelA[1] + kLuminanceB * pixelA[2],
+            kMinLogLuminance);
+        const double luminanceB = std::max(
+            kLuminanceR * pixelB[0] + kLuminanceG * pixelB[1] + kLuminanceB * pixelB[2],
+            kMinLogLuminance);
+        const double delta = std::log(luminanceB) - std::log(luminanceA);
+        return pair.chartA == low ? delta : -delta;
+    };
+
+    std::vector<std::uint32_t> parent(chartCount);
+    for (std::uint32_t chart = 0; chart < chartCount; ++chart) {
+        parent[chart] = chart;
+    }
+    // Pair count per chart, which is the weight the gauge below re-centres with.
+    std::vector<double> chartWeight(chartCount, 0.0);
+    for (const auto& edge : edges) {
+        const double weight = static_cast<double>(edge.members.size());
+        chartWeight[edge.low] += weight;
+        chartWeight[edge.high] += weight;
+    }
+    for (const auto& edge : edges) {
+        const std::uint32_t rootLow = findRoot(parent, edge.low);
+        const std::uint32_t rootHigh = findRoot(parent, edge.high);
+        if (rootLow != rootHigh) {
+            parent[std::max(rootLow, rootHigh)] = std::min(rootLow, rootHigh);
+        }
+    }
+
+    std::vector<double> logGains(chartCount, 0.0);
+    std::vector<double> pairWeight(pairs.size(), 1.0);
+    const double minLogGain = std::log(kMinSeamGain);
+    const double maxLogGain = std::log(kMaxSeamGain);
+    const std::uint32_t totalPasses = std::max<std::uint32_t>(passes, 1);
+
+    for (std::uint32_t pass = 0; pass < totalPasses; ++pass) {
+        // Charts of one component, in index order, so the dense solve below has a
+        // canonical variable order.
+        std::vector<std::vector<std::uint32_t>> components(chartCount);
+        for (const auto& edge : edges) {
+            components[findRoot(parent, edge.low)].push_back(edge.low);
+            components[findRoot(parent, edge.high)].push_back(edge.high);
+        }
+        for (auto& members : components) {
+            std::sort(members.begin(), members.end());
+            members.erase(std::unique(members.begin(), members.end()), members.end());
+        }
+
+        for (std::uint32_t root = 0; root < chartCount; ++root) {
+            const auto& members = components[root];
+            if (members.size() < 2) {
+                continue;
+            }
+            // Anchor: the chart carrying the most pair weight, ties to the lower
+            // index. Its log gain stays zero and the shift below re-centres the
+            // component, so the choice only affects conditioning.
+            std::uint32_t anchor = members.front();
+            for (const std::uint32_t chart : members) {
+                if (chartWeight[chart] > chartWeight[anchor]) {
+                    anchor = chart;
+                }
+            }
+
+            std::vector<std::uint32_t> freeIndex(chartCount, kNoChart);
+            std::size_t freeCount = 0;
+            for (const std::uint32_t chart : members) {
+                if (chart != anchor) {
+                    freeIndex[chart] = static_cast<std::uint32_t>(freeCount++);
+                }
+            }
+            std::vector<double> normal(freeCount * freeCount, 0.0);
+            std::vector<double> rightHand(freeCount, 0.0);
+            const auto add = [&normal, freeCount](std::uint32_t row, std::uint32_t column,
+                                                 double value) {
+                normal[static_cast<std::size_t>(row) * freeCount + column] += value;
+            };
+            for (const auto& edge : edges) {
+                const std::uint32_t rootLow = findRoot(parent, edge.low);
+                if (rootLow != root) {
+                    continue;
+                }
+                double weight = 0.0;
+                double weightedDelta = 0.0;
+                for (const std::size_t member : edge.members) {
+                    const double w = pairWeight[member];
+                    weight += w;
+                    weightedDelta += w * pairDelta(member, edge.low);
+                }
+                if (!(weight > 0.0)) {
+                    continue;
+                }
+                const double mean = weightedDelta / weight;
+                const std::uint32_t indexLow = freeIndex[edge.low];
+                const std::uint32_t indexHigh = freeIndex[edge.high];
+                if (indexLow != kNoChart) {
+                    add(indexLow, indexLow, weight);
+                    rightHand[indexLow] += weight * mean;
+                }
+                if (indexHigh != kNoChart) {
+                    add(indexHigh, indexHigh, weight);
+                    rightHand[indexHigh] -= weight * mean;
+                }
+                if (indexLow != kNoChart && indexHigh != kNoChart) {
+                    add(indexLow, indexHigh, -weight);
+                    add(indexHigh, indexLow, -weight);
+                }
+            }
+
+            // Cholesky on a small symmetric positive definite system; a component
+            // of distinct charts with positive weights is positive definite, and a
+            // non-positive pivot can only come from degenerate weights, in which
+            // case the component keeps unit gains.
+            std::vector<double> solution(freeCount, 0.0);
+            bool solved = true;
+            for (std::size_t row = 0; row < freeCount && solved; ++row) {
+                for (std::size_t column = 0; column <= row; ++column) {
+                    double value = normal[row * freeCount + column];
+                    for (std::size_t inner = 0; inner < column; ++inner) {
+                        value -= normal[row * freeCount + inner] *
+                                 normal[column * freeCount + inner];
+                    }
+                    if (row == column) {
+                        if (!(value > 0.0)) {
+                            solved = false;
+                            break;
+                        }
+                        normal[row * freeCount + column] = std::sqrt(value);
+                    } else {
+                        normal[row * freeCount + column] =
+                            value / normal[column * freeCount + column];
+                    }
+                }
+            }
+            if (!solved) {
+                continue;
+            }
+            std::vector<double> intermediate(freeCount, 0.0);
+            for (std::size_t row = 0; row < freeCount; ++row) {
+                double value = rightHand[row];
+                for (std::size_t inner = 0; inner < row; ++inner) {
+                    value -= normal[row * freeCount + inner] * intermediate[inner];
+                }
+                intermediate[row] = value / normal[row * freeCount + row];
+            }
+            for (std::size_t row = freeCount; row-- > 0;) {
+                double value = intermediate[row];
+                for (std::size_t inner = row + 1; inner < freeCount; ++inner) {
+                    value -= normal[inner * freeCount + row] * solution[inner];
+                }
+                solution[row] = value / normal[row * freeCount + row];
+            }
+            for (const std::uint32_t chart : members) {
+                if (chart == anchor) {
+                    // The anchor holds no variable of its own; leaving a value from
+                    // an earlier pass here would be added on top of the solve.
+                    logGains[chart] = 0.0;
+                    continue;
+                }
+                logGains[chart] = solution[freeIndex[chart]];
+            }
+
+            // Re-centre: only the differences are observable, so the absolute level
+            // is set to the pair-weighted mean of zero.
+            double weightSum = 0.0;
+            double valueSum = 0.0;
+            for (const std::uint32_t chart : members) {
+                weightSum += chartWeight[chart];
+                valueSum += chartWeight[chart] * logGains[chart];
+            }
+            const double shift = weightSum > 0.0 ? -valueSum / weightSum : 0.0;
+            for (const std::uint32_t chart : members) {
+                logGains[chart] =
+                    std::clamp(logGains[chart] + shift, minLogGain, maxLogGain);
+            }
+        }
+
+        if (pass + 1 < totalPasses) {
+            // Robust reweighting: a pair further than one stop from what the fit
+            // predicts is a mis-measurement more often than it is a real colour
+            // difference, so it loses influence instead of steering its charts.
+            for (std::size_t index = 0; index < pairs.size(); ++index) {
+                const SeamPair& pair = pairs[index];
+                if (pair.chartA >= chartCount || pair.chartB >= chartCount ||
+                    pair.chartA == pair.chartB) {
+                    continue;
+                }
+                const double residual =
+                    logGains[pair.chartA] - logGains[pair.chartB] -
+                    pairDelta(index, std::min(pair.chartA, pair.chartB));
+                const double magnitude = std::fabs(residual);
+                pairWeight[index] =
+                    magnitude > kSeamRobustScale ? kSeamRobustScale / magnitude : 1.0;
+            }
+        }
+    }
+
+    for (std::size_t chart = 0; chart < gains.size(); ++chart) {
+        gains[chart] = std::exp(logGains[chart]);
+    }
+    return gains;
+}
+
+// One pair's contribution: |gA A - gB B| relative to the mean of the two, which
+// is the measure a viewer sees at a chart boundary.
+[[nodiscard]] double seamPairCost(const float* pixelA, const float* pixelB, double gainA,
+                                 double gainB)
+{
+    double sumA = 0.0;
+    double sumB = 0.0;
+    double difference = 0.0;
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+        const double valueA = pixelA[channel] * gainA;
+        const double valueB = pixelB[channel] * gainB;
+        sumA += valueA;
+        sumB += valueB;
+        difference += std::fabs(valueA - valueB);
+    }
+    return difference / (0.5 * (sumA + sumB) + 1e-6);
+}
+
+[[nodiscard]] double seamPairCost(const std::vector<SeamPair>& pairs, const Texture& texture,
+                                  const std::vector<double>& gains, std::size_t index)
+{
+    const SeamPair& pair = pairs[index];
+    const double gainA = pair.chartA < gains.size() ? gains[pair.chartA] : 1.0;
+    const double gainB = pair.chartB < gains.size() ? gains[pair.chartB] : 1.0;
+    return seamPairCost(texture.rgb.data() + pair.texelA * 3,
+                        texture.rgb.data() + pair.texelB * 3, gainA, gainB);
+}
 
 // Mean relative L1 colour difference across the seam pairs, gain applied per
 // chart. Unit-free so it can be compared before and after levelling.
@@ -294,24 +611,96 @@ struct SeamTerm {
         return 0.0;
     }
     double total = 0.0;
-    for (const auto& pair : pairs) {
-        const float* pixelA = texture.rgb.data() + pair.texelA * 3;
-        const float* pixelB = texture.rgb.data() + pair.texelB * 3;
-        const double gainA = pair.chartA < gains.size() ? gains[pair.chartA] : 1.0;
-        const double gainB = pair.chartB < gains.size() ? gains[pair.chartB] : 1.0;
-        double sumA = 0.0;
-        double sumB = 0.0;
-        double difference = 0.0;
-        for (std::size_t channel = 0; channel < 3; ++channel) {
-            const double valueA = pixelA[channel] * gainA;
-            const double valueB = pixelB[channel] * gainB;
-            sumA += valueA;
-            sumB += valueB;
-            difference += std::fabs(valueA - valueB);
-        }
-        total += difference / (0.5 * (sumA + sumB) + 1e-6);
+    for (std::size_t index = 0; index < pairs.size(); ++index) {
+        total += seamPairCost(pairs, texture, gains, index);
     }
     return total / static_cast<double>(pairs.size());
+}
+
+// Coordinate descent on the error the bake reports, starting from `gains`.
+//
+// The least-squares fit minimises squared log residuals, which is not the measure
+// a viewer sees at a chart boundary: on a real atlas whose pairs disagree it can
+// leave the reported error worse than unit gains. One chart at a time, over a
+// grid that covers the whole allowed gain range on the first pass and refines
+// around the current value after that, is enough to make the descent monotone in
+// the reported measure -- a candidate is kept only when it strictly lowers the sum
+// of the pairs that touch the chart, and every other pair is unaffected.
+[[nodiscard]] std::vector<double> refineSeamGains(const std::vector<SeamPair>& pairs,
+                                                  const Texture& texture,
+                                                  std::vector<double> gains,
+                                                  std::uint32_t passes)
+{
+    if (pairs.empty() || gains.empty()) {
+        return gains;
+    }
+    const double minLogGain = std::log(kMinSeamGain);
+    const double maxLogGain = std::log(kMaxSeamGain);
+    // Starting from unit gains when the fit is not better than them keeps the
+    // descent from spending its passes walking back out of a worse basin.
+    if (!(seamColourError(pairs, texture, gains) <
+          seamColourError(pairs, texture, std::vector<double>(gains.size(), 1.0)))) {
+        gains.assign(gains.size(), 1.0);
+    }
+
+    std::vector<std::vector<std::size_t>> chartPairs(gains.size());
+    for (std::size_t index = 0; index < pairs.size(); ++index) {
+        const SeamPair& pair = pairs[index];
+        if (pair.chartA >= gains.size() || pair.chartB >= gains.size() ||
+            pair.chartA == pair.chartB) {
+            continue;
+        }
+        chartPairs[pair.chartA].push_back(index);
+        chartPairs[pair.chartB].push_back(index);
+    }
+
+    const auto costFor = [&pairs, &texture, &gains, &chartPairs](std::size_t chart,
+                                                                 double trial) {
+        double total = 0.0;
+        for (const std::size_t index : chartPairs[chart]) {
+            const SeamPair& pair = pairs[index];
+            const double gainA = pair.chartA == chart ? trial : gains[pair.chartA];
+            const double gainB = pair.chartB == chart ? trial : gains[pair.chartB];
+            total += seamPairCost(texture.rgb.data() + pair.texelA * 3,
+                                  texture.rgb.data() + pair.texelB * 3, gainA, gainB);
+        }
+        return total;
+    };
+
+    const std::uint32_t totalPasses = std::max<std::uint32_t>(passes, 1);
+    const double span = maxLogGain - minLogGain;
+    const double coarseStep = span / static_cast<double>(kSeamRefineSteps);
+    const double fineStep = span / static_cast<double>(kSeamRefineGrid * kSeamRefineSteps);
+    for (std::uint32_t pass = 0; pass < totalPasses; ++pass) {
+        for (std::size_t chart = 0; chart < gains.size(); ++chart) {
+            if (chartPairs[chart].empty()) {
+                continue;
+            }
+            const double current = std::clamp(std::log(gains[chart]), minLogGain, maxLogGain);
+            double bestLog = current;
+            double bestCost = costFor(chart, gains[chart]);
+            const auto consider = [&](double candidate) {
+                const double clamped = std::clamp(candidate, minLogGain, maxLogGain);
+                const double cost = costFor(chart, std::exp(clamped));
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    bestLog = clamped;
+                }
+            };
+            if (pass == 0) {
+                // The whole allowed range, so a chart is not limited by the fit.
+                for (std::int32_t index = 0; index <= kSeamRefineSteps; ++index) {
+                    consider(minLogGain + static_cast<double>(index) * coarseStep);
+                }
+            } else {
+                for (std::int32_t index = -kSeamRefineGrid; index <= kSeamRefineGrid; ++index) {
+                    consider(current + static_cast<double>(index) * fineStep);
+                }
+            }
+            gains[chart] = std::exp(bestLog);
+        }
+    }
+    return gains;
 }
 
 // Distance in texels from a point to a chart rectangle, zero inside it.
@@ -645,6 +1034,26 @@ Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourc
         local.meanTexelFootprint = footprintTotal / static_cast<double>(local.validTexels);
     }
 
+    // Chart of every atlas vertex, resolved from the layout: a vertex belongs to
+    // the chart of the first triangle slot that uses it. Seam levelling and the
+    // gutter pass both need it, and neither depends on the other.
+    std::vector<std::uint32_t> vertexChart(layout.vertices.size(), kNoChart);
+    for (std::size_t slot = 0; slot < layout.triangles.size(); ++slot) {
+        if (slot >= layout.chartTriangles.size()) {
+            break;
+        }
+        const std::uint32_t sourceTriangle = layout.chartTriangles[slot];
+        if (sourceTriangle >= layout.sourceChart.size()) {
+            continue;
+        }
+        const std::uint32_t chart = layout.sourceChart[sourceTriangle];
+        for (const std::uint32_t index : layout.triangles[slot]) {
+            if (index < vertexChart.size() && vertexChart[index] == kNoChart) {
+                vertexChart[index] = chart;
+            }
+        }
+    }
+
     // Seam leveling: the two atlas copies of one source vertex observe the same
     // surface point through different charts, so their colours must agree once
     // each chart carries its own linear gain. The correspondence is exact
@@ -657,23 +1066,7 @@ Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourc
     // gains that have already been applied must not be applied a second time.
     const std::vector<double> unityGains(layout.charts.size(), 1.0);
     if (layout.charts.size() > 1) {
-        std::vector<std::uint32_t> vertexChart(layout.vertices.size(), kNoChart);
-        for (std::size_t slot = 0; slot < layout.triangles.size(); ++slot) {
-            if (slot >= layout.chartTriangles.size()) {
-                break;
-            }
-            const std::uint32_t sourceTriangle = layout.chartTriangles[slot];
-            if (sourceTriangle >= layout.sourceChart.size()) {
-                continue;
-            }
-            const std::uint32_t chart = layout.sourceChart[sourceTriangle];
-            for (const std::uint32_t index : layout.triangles[slot]) {
-                if (index < vertexChart.size() && vertexChart[index] == kNoChart) {
-                    vertexChart[index] = chart;
-                }
-            }
-        }
-
+        std::size_t skippedPairs = 0;
         std::vector<std::pair<std::uint32_t, std::uint32_t>> copies; // source, atlas
         copies.reserve(layout.vertices.size());
         for (std::size_t index = 0; index < layout.vertices.size(); ++index) {
@@ -724,7 +1117,12 @@ Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourc
                 const std::size_t texelLeft =
                     texelOfUv(layout.vertices[atlasLeft].uv.u, layout.vertices[atlasLeft].uv.v,
                               chartLeft);
-                if (texture.valid[texelLeft] == 0 || texelChart[texelLeft] != chartLeft) {
+                if (texture.valid[texelLeft] == 0 || texture.gutter[texelLeft] != 0 ||
+                    texelChart[texelLeft] != chartLeft) {
+                    // An unobserved or padding-only side is not a colour
+                    // observation; levelling towards it is how a levelling pass
+                    // makes a seam worse.
+                    ++skippedPairs;
                     continue;
                 }
                 for (std::size_t right = left + 1; right < end; ++right) {
@@ -736,7 +1134,9 @@ Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourc
                     const std::size_t texelRight =
                         texelOfUv(layout.vertices[atlasRight].uv.u,
                                   layout.vertices[atlasRight].uv.v, chartRight);
-                    if (texture.valid[texelRight] == 0 || texelChart[texelRight] != chartRight) {
+                    if (texture.valid[texelRight] == 0 || texture.gutter[texelRight] != 0 ||
+                        texelChart[texelRight] != chartRight) {
+                        ++skippedPairs;
                         continue;
                     }
                     seamPairs.push_back({chartLeft, chartRight, texelLeft, texelRight});
@@ -756,71 +1156,48 @@ Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourc
                                     }),
                         seamPairs.end());
 
+        local.seamPairs = seamPairs.size();
+        local.seamPairsSkipped = skippedPairs;
         local.seamColourErrorBefore = seamColourError(seamPairs, texture, unityGains);
+        local.seamColourError = local.seamColourErrorBefore;
         if (options.levelSeams && !seamPairs.empty() && options.seamLevelIterations > 0) {
-            // The gain equations are linear in log space: x_a - x_b = log(L_b /
-            // L_a). Gauss-Seidel over the charts in index order converges fast
-            // for the small, sparse graph a chart adjacency is, and it needs no
-            // matrix storage.
-            std::vector<std::vector<SeamTerm>> terms(layout.charts.size());
-            for (const auto& pair : seamPairs) {
-                if (pair.chartA >= terms.size() || pair.chartB >= terms.size()) {
-                    continue;
-                }
-                const float* pixelA = texture.rgb.data() + pair.texelA * 3;
-                const float* pixelB = texture.rgb.data() + pair.texelB * 3;
-                const double luminanceA =
-                    std::max(kLuminanceR * pixelA[0] + kLuminanceG * pixelA[1] +
-                                 kLuminanceB * pixelA[2],
-                             kMinLogLuminance);
-                const double luminanceB =
-                    std::max(kLuminanceR * pixelB[0] + kLuminanceG * pixelB[1] +
-                                 kLuminanceB * pixelB[2],
-                             kMinLogLuminance);
-                const double delta = std::log(luminanceB) - std::log(luminanceA);
-                terms[pair.chartA].push_back({pair.chartB, delta});
-                terms[pair.chartB].push_back({pair.chartA, -delta});
-            }
-            std::vector<double> logGains(layout.charts.size(), 0.0);
-            const double minLog = std::log(kMinSeamGain);
-            const double maxLog = std::log(kMaxSeamGain);
-            for (std::uint32_t iteration = 0; iteration < options.seamLevelIterations;
-                 ++iteration) {
-                for (std::size_t chart = 0; chart < terms.size(); ++chart) {
-                    if (terms[chart].empty()) {
+            seamGains = solveSeamGains(seamPairs, texture, layout.charts.size(),
+                                       options.seamLevelIterations);
+            seamGains = refineSeamGains(seamPairs, texture, seamGains,
+                                        options.seamLevelIterations);
+            // A gain field is only worth keeping when it is measurably better: the
+            // error the fit predicts is the same measure that is reported, so an
+            // estimate that would leave the seam as bad or worse is dropped and the
+            // charts keep unit gains. Levelling must never make the thing it
+            // measures worse.
+            const double predicted = seamColourError(seamPairs, texture, seamGains);
+            if (predicted < local.seamColourErrorBefore) {
+                for (std::size_t texel = 0; texel < texelCount; ++texel) {
+                    if (texture.valid[texel] == 0) {
                         continue;
                     }
-                    double sum = 0.0;
-                    for (const auto& term : terms[chart]) {
-                        sum += logGains[term.other] + term.delta;
+                    const std::uint32_t chart = texelChart[texel];
+                    if (chart >= seamGains.size()) {
+                        continue;
                     }
-                    logGains[chart] =
-                        std::clamp(sum / static_cast<double>(terms[chart].size()), minLog,
-                                   maxLog);
+                    const double gain = seamGains[chart];
+                    if (gain == 1.0) {
+                        continue;
+                    }
+                    float* pixel = texture.rgb.data() + texel * 3;
+                    for (std::size_t channel = 0; channel < 3; ++channel) {
+                        pixel[channel] =
+                            static_cast<float>(static_cast<double>(pixel[channel]) * gain);
+                    }
                 }
-            }
-            for (std::size_t chart = 0; chart < seamGains.size(); ++chart) {
-                seamGains[chart] = std::exp(logGains[chart]);
-            }
-            for (std::size_t texel = 0; texel < texelCount; ++texel) {
-                if (texture.valid[texel] == 0) {
-                    continue;
-                }
-                const std::uint32_t chart = texelChart[texel];
-                if (chart >= seamGains.size()) {
-                    continue;
-                }
-                const double gain = seamGains[chart];
-                if (gain == 1.0) {
-                    continue;
-                }
-                float* pixel = texture.rgb.data() + texel * 3;
-                for (std::size_t channel = 0; channel < 3; ++channel) {
-                    pixel[channel] = static_cast<float>(static_cast<double>(pixel[channel]) * gain);
-                }
+                // Measured on the stored colours rather than on the prediction, so
+                // the reported number is the seam the texture carries, not the one
+                // float rounding was expected to leave.
+                local.seamColourError = seamColourError(seamPairs, texture, unityGains);
+            } else {
+                seamGains.assign(seamGains.size(), 1.0);
             }
         }
-        local.seamColourError = seamColourError(seamPairs, texture, unityGains);
     }
 
     // Gutter: dilate observed colours outwards, one texel ring per round, always
@@ -944,6 +1321,90 @@ Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourc
                 filledChart[fill.texel] = fill.chart;
                 ++local.gutterTexels;
             }
+        }
+
+        // Every texel a mesh vertex UV samples has to carry a colour, because a
+        // consumer reads one texel per vertex and a boundary vertex samples the
+        // first texel on or just outside its chart rectangle, where the centre is
+        // outside every UV triangle and no view ever wrote one. The ring above
+        // usually reaches those; this pass guarantees it, copying the nearest
+        // coloured texel of the vertex's own chart and never writing a texel a
+        // chart triangle covers, so a hole inside a chart stays a hole.
+        std::vector<Fill> pending;
+        const auto texelUnderUv = [&layout](const Uv& uv) {
+            // The consumer convention: scale, truncate, clamp to the atlas.
+            const auto x = std::clamp<std::int64_t>(
+                static_cast<std::int64_t>(uv.u * static_cast<float>(layout.width)), 0,
+                static_cast<std::int64_t>(layout.width) - 1);
+            const auto y = std::clamp<std::int64_t>(
+                static_cast<std::int64_t>(uv.v * static_cast<float>(layout.height)), 0,
+                static_cast<std::int64_t>(layout.height) - 1);
+            return static_cast<std::size_t>(y) * layout.width + static_cast<std::size_t>(x);
+        };
+        for (std::size_t index = 0; index < layout.vertices.size(); ++index) {
+            const std::uint32_t chart = vertexChart[index];
+            if (chart == kNoChart) {
+                continue;
+            }
+            const std::size_t texel = texelUnderUv(layout.vertices[index].uv);
+            if (texture.valid[texel] != 0 || texture.gutter[texel] != 0 || covered[texel] != 0) {
+                continue;
+            }
+            const auto x = static_cast<std::int64_t>(texel % layout.width);
+            const auto y = static_cast<std::int64_t>(texel / layout.width);
+            const float* source = nullptr;
+            std::int64_t bestDistance = std::numeric_limits<std::int64_t>::max();
+            for (std::int64_t dy = -kVertexPadReach; dy <= kVertexPadReach; ++dy) {
+                for (std::int64_t dx = -kVertexPadReach; dx <= kVertexPadReach; ++dx) {
+                    const std::int64_t nx = x + dx;
+                    const std::int64_t ny = y + dy;
+                    if (nx < 0 || ny < 0 || nx >= static_cast<std::int64_t>(layout.width) ||
+                        ny >= static_cast<std::int64_t>(layout.height)) {
+                        continue;
+                    }
+                    const std::int64_t distance = dx * dx + dy * dy;
+                    if (distance >= bestDistance) {
+                        continue;
+                    }
+                    const std::size_t neighbour =
+                        static_cast<std::size_t>(ny) * layout.width + static_cast<std::size_t>(nx);
+                    // Only a texel this chart owns: padding may never take colour
+                    // from a chart it does not belong to.
+                    if (texture.valid[neighbour] != 0) {
+                        if (texelChart[neighbour] != chart) {
+                            continue;
+                        }
+                    } else if (filled[neighbour] != 0) {
+                        if (filledChart[neighbour] != chart) {
+                            continue;
+                        }
+                    } else {
+                        continue;
+                    }
+                    const float* candidate = texture.rgb.data() + neighbour * 3;
+                    source = candidate;
+                    bestDistance = distance;
+                }
+            }
+            if (source == nullptr) {
+                // Nothing of this chart is close enough to be its padding; the
+                // vertex stays uncoloured rather than taking a stranger's colour.
+                continue;
+            }
+            pending.push_back({texel, {source[0], source[1], source[2]}, chart});
+        }
+        for (const auto& fill : pending) {
+            // A texel two vertices share is written once, from the first vertex in
+            // layout order, so the padding does not depend on traversal state.
+            if (texture.gutter[fill.texel] != 0 || texture.valid[fill.texel] != 0) {
+                continue;
+            }
+            float* pixel = texture.rgb.data() + fill.texel * 3;
+            pixel[0] = static_cast<float>(fill.colour.x);
+            pixel[1] = static_cast<float>(fill.colour.y);
+            pixel[2] = static_cast<float>(fill.colour.z);
+            texture.gutter[fill.texel] = 1;
+            ++local.gutterTexels;
         }
     }
 

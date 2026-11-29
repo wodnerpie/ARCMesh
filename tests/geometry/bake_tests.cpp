@@ -1090,7 +1090,7 @@ void testCurvedSurface()
 }
 
 // ---------------------------------------------------------------------------
-// Determinism
+// Real layouts: many charts, unobserved seam sides, seam vertices
 
 void requireIdenticalTextures(const Texture& a, const Texture& b, std::string_view message)
 {
@@ -1101,6 +1101,185 @@ void requireIdenticalTextures(const Texture& a, const Texture& b, std::string_vi
     require(std::memcmp(a.rgb.data(), b.rgb.data(), a.rgb.size() * sizeof(float)) == 0,
             std::string(message));
 }
+
+// Mean luminance of the chart's observed texels: the visible effect of the per
+// chart gain, which is the only thing a caller can see of the seam fit.
+[[nodiscard]] double chartMeanLuminance(const Texture& texture, const AtlasChart& chart)
+{
+    double sum = 0.0;
+    std::size_t count = 0;
+    for (std::uint32_t y = chart.rect[1]; y < chart.rect[1] + chart.rect[3]; ++y) {
+        for (std::uint32_t x = chart.rect[0]; x < chart.rect[0] + chart.rect[2]; ++x) {
+            const std::size_t index = texture.index(x, y);
+            if (texture.valid[index] == 0) {
+                continue;
+            }
+            sum += luminanceOf(texture.rgb.data() + index * 3);
+            ++count;
+        }
+    }
+    return count > 0 ? sum / static_cast<double>(count) : 0.0;
+}
+
+// Seam levelling on a real many-chart atlas. The two-chart case above can be
+// levelled by two Gauss-Seidel passes because its graph is a single edge; a
+// sphere charted into dozens of charts is a graph with cycles, and a fit that is
+// not solved properly leaves the atlas worse than it found it. The assertion is
+// the rule the defect broke: levelling must measurably lower the error it reports,
+// and no chart may move outside a defensible gain range.
+void testManyChartSeams()
+{
+    const Mesh mesh = analyticSphere(24);
+    auto scene = makeAtlasScene(mesh, 512, 8, 256, 2.5);
+    require(scene.layout.charts.size() >= 8, "The real charting must produce many charts.");
+    require(scene.views.size() == 8, "Eight calibrated views.");
+
+    BakeOptions plain;
+    plain.levelSeams = false;
+    BakeStats plainStats;
+    const Texture plainTexture = bakeTexture(scene.mesh, scene.layout, scene.views.data(),
+                                             scene.views.size(), plain, &plainStats);
+
+    BakeOptions levelled;
+    levelled.levelSeams = true;
+    BakeStats levelledStats;
+    const Texture levelledTexture =
+        bakeTexture(scene.mesh, scene.layout, scene.views.data(), scene.views.size(), levelled,
+                    &levelledStats);
+
+    std::cout << "  charts " << scene.layout.charts.size() << ", duplicates "
+              << scene.layout.duplicateVertices << ", triangles " << scene.mesh.triangles.size()
+              << ", texels " << levelledStats.texels << ", valid " << levelledStats.validTexels
+              << ", gutter " << levelledStats.gutterTexels << '\n';
+    std::cout << "  seam pairs " << levelledStats.seamPairs << " used, "
+              << levelledStats.seamPairsSkipped << " skipped, before "
+              << levelledStats.seamColourErrorBefore << ", after "
+              << levelledStats.seamColourError << '\n';
+
+    require(levelledStats.validTexels > 20000, "Most of the sphere must be observed.");
+    require(levelledStats.seamPairs > 50, "A real atlas must give a usable number of seam pairs.");
+    requireNear(plainStats.seamColourErrorBefore, levelledStats.seamColourErrorBefore, 1e-12,
+                "The seam error before levelling must not depend on whether levelling runs.");
+    require(levelledStats.seamColourErrorBefore > 0.0, "A real atlas has a measurable seam.");
+    require(levelledStats.seamColourError <= levelledStats.seamColourErrorBefore * 0.99,
+            "Levelling must never leave a real many-chart atlas as bad as it found it.");
+
+    // Every chart gain the bake applied, measured on the texture: the ratio of the
+    // chart's mean luminance with levelling to the same chart without it.
+    double lowest = std::numeric_limits<double>::infinity();
+    double highest = 0.0;
+    std::size_t comparedCharts = 0;
+    for (const auto& chart : scene.layout.charts) {
+        const double before = chartMeanLuminance(plainTexture, chart);
+        const double after = chartMeanLuminance(levelledTexture, chart);
+        if (!(before > 0.0) || !(after > 0.0)) {
+            continue;
+        }
+        const double gain = after / before;
+        lowest = std::min(lowest, gain);
+        highest = std::max(highest, gain);
+        ++comparedCharts;
+    }
+    std::cout << "  chart gains " << comparedCharts << " measured, range " << lowest << " .. "
+              << highest << '\n';
+    require(comparedCharts > 8, "Most charts must be observed on both bakes.");
+    require(lowest >= 0.5 && highest <= 2.0,
+            "Every chart gain must stay inside the physically defensible range.");
+}
+
+// The rule the defect needed: a seam pair whose either side is unobserved, or only
+// padding, is not a colour observation. Levelling towards it would darken a
+// correctly exposed chart towards black, which is exactly how a levelling pass
+// makes a real atlas worse.
+void testUnobservedSeamSide()
+{
+    const auto scene = makeSeamScene();
+    // Only the left camera: the right chart then has no observation at all, so
+    // every seam pair has an unobserved side.
+    std::vector<BakeSourceView> views{{scene.camera0, &scene.pyramid0, scene.depth0.data()}};
+
+    BakeOptions plain;
+    plain.levelSeams = false;
+    BakeStats plainStats;
+    const Texture plainTexture = bakeTexture(scene.mesh, scene.layout, views.data(), views.size(),
+                                             plain, &plainStats);
+
+    BakeOptions levelled;
+    levelled.levelSeams = true;
+    BakeStats levelledStats;
+    const Texture levelledTexture = bakeTexture(scene.mesh, scene.layout, views.data(),
+                                                views.size(), levelled, &levelledStats);
+
+    const double plainLeft = meanChartLuminance(plainTexture, 4, 4, 56, 48);
+    const double levelledLeft = meanChartLuminance(levelledTexture, 4, 4, 56, 48);
+    std::cout << "  pairs used " << levelledStats.seamPairs << ", skipped "
+              << levelledStats.seamPairsSkipped << ", before "
+              << levelledStats.seamColourErrorBefore << ", after "
+              << levelledStats.seamColourError << ", observed chart luminance " << plainLeft
+              << " -> " << levelledLeft << '\n';
+
+    require(plainStats.rejectedFrustum == 56 * 48,
+            "The right chart must be outside the only camera.");
+    require(plainStats.validTexels == 56 * 48, "Only the left chart may be observed.");
+    require(levelledStats.seamPairs == 0, "A pair with an unobserved side must be skipped.");
+    require(levelledStats.seamPairsSkipped > 0,
+            "The skipped pairs must be counted, not silently dropped.");
+    requireNear(levelledStats.seamColourErrorBefore, 0.0, 0.0,
+                "No pair has two colours, so there is no seam error to report.");
+    requireNear(levelledStats.seamColourError, 0.0, 0.0,
+                "Levelling must not invent a seam error out of unobserved texels.");
+    // The sharp assertion: an unobserved side is not black, so the observed chart
+    // keeps its colour and no gain is applied anywhere.
+    requireNear(levelledLeft, plainLeft, 0.0,
+                "An unobserved seam side must not rescale the chart that was observed.");
+    requireIdenticalTextures(plainTexture, levelledTexture,
+                             "With every pair skipped the texture must be unchanged.");
+}
+
+// The texel a mesh vertex samples has to carry a colour, including the duplicated
+// vertices on chart boundaries: their UVs sit where the texel centre is outside
+// every UV triangle, so the texel is padding rather than an observation. A
+// consumer that tests Texture::valid alone throws that colour away and exports a
+// black vertex, so the bake has to colour those texels at every atlas size.
+void testSeamVertexColour()
+{
+    const Mesh mesh = analyticSphere(24);
+    for (const std::uint32_t atlasSize : {256u, 1024u}) {
+        auto scene = makeAtlasScene(mesh, atlasSize, 8, 128, 2.5);
+        BakeStats stats;
+        const Texture texture = bakeTexture(scene.mesh, scene.layout, scene.views.data(),
+                                            scene.views.size(), BakeOptions{}, &stats);
+        const std::vector<std::uint32_t> copies = vertexCopyCounts(scene.layout, scene.mesh);
+
+        std::size_t duplicates = 0;
+        std::size_t observed = 0;
+        std::size_t padded = 0;
+        for (const auto& vertex : scene.layout.vertices) {
+            if (vertex.sourceVertex >= copies.size() || copies[vertex.sourceVertex] < 2) {
+                continue;
+            }
+            ++duplicates;
+            const std::size_t texel = consumerTexel(texture, vertex.uv);
+            if (texture.valid[texel] != 0) {
+                ++observed;
+            } else if (texture.gutter[texel] != 0) {
+                ++padded;
+            }
+        }
+        std::cout << "  atlas " << atlasSize << ": duplicate vertices " << duplicates
+                  << ", observed " << observed << ", padded " << padded << ", uncoloured "
+                  << (duplicates - observed - padded) << ", gutter texels "
+                  << stats.gutterTexels << '\n';
+        require(duplicates > 100, "A real atlas has a duplicated vertex per chart boundary.");
+        require(observed + padded == duplicates,
+                "Every duplicate vertex must sample an observed or padded texel.");
+        require(padded > 0,
+                "Boundary vertices must sample padding, which is why valid alone is not enough.");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Determinism
 
 void testDeterminism()
 {
@@ -1163,6 +1342,9 @@ int main()
         run("depth map occlusion", testDepthMapOcclusion);
         run("mesh ray occlusion", testMeshRayOcclusion);
         run("seam levelling", testSeamLevelling);
+        run("many chart seams", testManyChartSeams);
+        run("unobserved seam side", testUnobservedSeamSide);
+        run("seam vertex colour", testSeamVertexColour);
         run("gutter", testGutter);
         run("footprint chooses coarse level", testFootprintChoosesCoarseLevel);
         run("three view blend", testThreeViewBlend);
