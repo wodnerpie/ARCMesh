@@ -80,11 +80,12 @@ GLB for Blender. Qualified CPU defaults (`photos-v6`,
 
 ### Active work at snapshot time
 
-- Nothing forced in flight at snapshot time. Next moves are parent-owned
-  decisions (probe re-baseline controls, K-pair yield funding, any future
-  T6 attempt protocol) or commissioning the leased align-attribution /
-  memory cells. Everything else accepted-and-waiting, or NO-GO above.
-- Everything else accepted-and-waiting-on-quiet-window, or NO-GO above.
+- BF5 segmented-resume lease, leased align-attribution measurement, and
+  sampler re-baseline controls: all three missions cancelled before
+  terminal results; no partial outcomes claimed. Relaunch only on explicit
+  parent/user direction, max 3 concurrent, one large mission each.
+- Parent-owned decisions still open: K-pair yield funding, any future T6
+  attempt protocol. Everything else accepted-and-waiting, or NO-GO above.
 
 ## Update discipline
 
