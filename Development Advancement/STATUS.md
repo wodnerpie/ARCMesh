@@ -40,8 +40,9 @@ GLB for Blender. Qualified CPU defaults (`photos-v6`,
 1. **Host responsiveness kills long runs.** Single >200 ms graphics samples
    (or whole-machine stalls) fail ext5 mid-arm despite clean prechecks.
    Forensics: two distinct mechanisms; no idle witness can certify survival.
-   T6 NO-GO on this host/sampler until attribution-grade instrumentation and
-   a funded protocol exist.
+   T6 NO-GO on this host/sampler until a funded protocol exists
+   (attribution-grade instrumentation is now live-proven, but attributes
+   only — it cannot certify survival).
 2. **Alignment dominates and scales superlinearly.** ~67% of CPU wall,
    ~86% of GPU-arm wall; 12 focal candidates retained until ranking
    (est. 110–170 MB at 64 views, inference-labelled). Wall 215 s → 1093 s
@@ -68,16 +69,20 @@ GLB for Blender. Qualified CPU defaults (`photos-v6`,
 - Group-wall comparator semantics (v12.4) + audited lineage pairs (v12.5).
 - Memory probe v2.1: compiles, overhead ~0% on baseline A/B; 48 B/pixel
   accounting corrections applied.
-- Responsiveness probe tranche: stage-1 debts discharged (compile,
-  CensusSelfTest, unit proofs); live stage-B package ready verbatim
-  (allowances amended incl. ALLOW-MEMORY HOLD) awaiting a quiet window.
+- Responsiveness probe tranche: stage-1 debts discharged and live stage-B
+  executed + audited ACCEPT (passive telemetry counts, QPC markers, monitor
+  census proven live under per-build sampler self-pins; yield decomposition
+  closes — mean actual sleep 12.24 ms vs 1.5 ms nominal). Integration into
+  the shared tree is the next step; any pacer/yield change itself remains
+  NO-GO pending a funded K-pair protocol.
 - Ext5 responsiveness envelope ratified and governing; historical G3
   verdicts segregated, never pooled.
 
 ### Active work at snapshot time
 
-- Monitor live probe-tranche execution (passive instrumentation A/B on a
-  granted quiet window; all runs timeout-bounded).
+- Passive-probe integration into the shared tree (isolated build proven;
+  integration + staging next). Everything else accepted-and-waiting, or
+  NO-GO above.
 - Everything else accepted-and-waiting-on-quiet-window, or NO-GO above.
 
 ## Update discipline
