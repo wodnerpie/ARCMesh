@@ -35,7 +35,7 @@ Revision 0.2 — 27 November 2026. Companion to [dataset strategy](datasets.md),
 
 | Benchmark | Purpose / acquisition |
 |---|---|
-| [Martine](https://martine-benchmark.github.io/), [official downloader](https://github.com/martine-benchmark/martine-dataset), [Dataverse](https://doi.org/10.7910/DVN/2BEPEH) | Controlled high-resolution multi-view and lighting benchmark; 28 objects, reference meshes for 26, material/geometry property masks. Use resolution tiers and object subsets for early validation; keep final test objects locked. Especially useful for specular, transparent, textureless and thin regions. |
+| [Martine](https://martine-benchmark.github.io/), [official downloader](https://github.com/martine-benchmark/martine-dataset), [Dataverse](https://doi.org/10.7910/DVN/2BEPEH) | Controlled high-resolution multi-view and lighting benchmark; 28 objects, reference meshes for 26, material/geometry property masks. Use resolution tiers and object subsets for early validation; keep final test objects locked. Especially useful for specular, transparent, textureless and thin regions. See [Martine measured-capture admission](martine_capture_admission.md): `surgery_scissors` is the admitted untouched object; `rock`, `wood` and `sneakers` are closed. |
 | [DTU Robot Image Dataset](https://roboimagedata.compute.dtu.dk/) | Controlled object MVS, calibrated viewpoints and reference scans; follow official split, masks and alignment. |
 | [ETH3D](https://eth3d.ethz.ch/datasets) | Real indoor/outdoor high-resolution scenes and laser-based reference geometry. Use official evaluation and test submission rules. |
 | [Tanks and Temples](https://www.tanksandtemples.org/download/) | Large and complex scenes; laser-scanned benchmark; obey official evaluation protocol. |

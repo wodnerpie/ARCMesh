@@ -91,6 +91,24 @@ std::uint64_t subtractFloor(std::uint64_t amount, std::uint64_t used)
     return amount > used ? amount - used : 0;
 }
 
+// Wall nanoseconds since `start`, clamped at zero. Only called on the
+// measured (telemetry sink attached / waitRecorded) paths.
+std::uint64_t elapsedNanoseconds(std::chrono::steady_clock::time_point start) noexcept
+{
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - start);
+    return elapsed.count() > 0 ? static_cast<std::uint64_t>(elapsed.count()) : 0;
+}
+
+std::optional<std::uint64_t> toNanoseconds(
+    const std::optional<std::chrono::nanoseconds>& duration) noexcept
+{
+    if (!duration || duration->count() <= 0) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint64_t>(duration->count());
+}
+
 [[noreturn]] void throwDeviceFailure(const std::exception_ptr& error)
 {
     try {
@@ -303,6 +321,41 @@ sycl::event DeviceContext::enqueue(std::span<detail::DeviceAllocation* const> al
     }
 }
 
+sycl::queue DeviceContext::interopQueue() const
+{
+    return state_->queue;
+}
+
+sycl::event DeviceContext::enqueueInterop(std::span<detail::DeviceAllocation* const> allocations,
+                                          std::span<const sycl::event> dependencies,
+                                          const std::function<sycl::event(sycl::queue&,
+                                                                          std::span<const sycl::event>)>& op)
+{
+    const std::lock_guard lock(state_->mutex);
+    state_->checkpoint();
+    for (const auto* allocation : allocations) {
+        if (!allocation || allocation->state != state_) {
+            throw std::invalid_argument("GPU interop command received an empty or foreign buffer.");
+        }
+    }
+
+    try {
+        // The op submits on this in-order queue itself and returns the event
+        // marking its work; `dependencies` are forwarded to it (oneDNN attaches
+        // them explicitly), and queue order covers them regardless.
+        auto event = op(state_->queue, dependencies);
+        for (auto* allocation : allocations) {
+            allocation->lastUse = event;
+        }
+        return event;
+    } catch (...) {
+        state_->submissionUncertain = true;
+        const auto error = std::current_exception();
+        state_->failure->record(error);
+        throwDeviceFailure(error);
+    }
+}
+
 void DeviceContext::wait(sycl::event event) const
 {
     try {
@@ -311,6 +364,34 @@ void DeviceContext::wait(sycl::event event) const
         state_->failure->record(std::current_exception());
     }
     checkpoint();
+}
+
+std::optional<std::chrono::nanoseconds> DeviceContext::eventDuration(
+    const sycl::event& event) const
+{
+    try {
+        const auto start = event.get_profiling_info<sycl::info::event_profiling::command_start>();
+        const auto finish = event.get_profiling_info<sycl::info::event_profiling::command_end>();
+        const auto duration = measuredDurationNs(
+            true, static_cast<std::uint64_t>(start), static_cast<std::uint64_t>(finish));
+        if (!duration) {
+            return std::nullopt;
+        }
+        return std::chrono::nanoseconds(static_cast<std::chrono::nanoseconds::rep>(*duration));
+    } catch (const sycl::exception&) {
+        // Profiling is unavailable for this event; report it unmeasured
+        // rather than failing work that already completed successfully.
+        return std::nullopt;
+    }
+}
+
+void DeviceContext::waitRecorded(sycl::event event, KernelTelemetry& telemetry,
+                                 TransferDirection direction) const
+{
+    const auto waitStart = std::chrono::steady_clock::now();
+    wait(event);
+    telemetry.addHostWaitNs(elapsedNanoseconds(waitStart));
+    telemetry.recordTransfer(direction, toNanoseconds(eventDuration(event)));
 }
 
 void DeviceContext::checkpoint() const
@@ -342,17 +423,32 @@ void DeviceContext::resetPacingStats() const
     state_->pacing = LaunchPacingStats{};
 }
 
-LaunchPacer::LaunchPacer(std::size_t totalItems, LaunchPacing pacing)
+std::size_t DeviceContext::workspaceSlotBytes(std::uint64_t slot) const
+{
+    const std::lock_guard lock(workspaceMutex_);
+    const auto it = workspaceSlots_.find(slot);
+    return it == workspaceSlots_.end() ? 0 : it->second.bytes;
+}
+
+LaunchPacer::LaunchPacer(std::size_t totalItems, LaunchPacing pacing, std::size_t seedSlice)
     : total_(totalItems), batch_(std::max<std::size_t>(1, pacing.maxInflight)),
-      yield_(pacing.yieldPerBatch), target_(pacing.target)
+      yield_(pacing.yieldPerBatch), target_(pacing.target),
+      subtractFloor_(pacing.subtractLaunchFloor)
 {
     const std::size_t wantedSlices = std::max<std::size_t>(1, pacing.maximumSlices);
     const std::size_t sliceFloor = std::max<std::size_t>(1, pacing.minimumSlice);
     floorSlice_ = std::min(total_, std::max(sliceFloor, total_ / wantedSlices));
     floorSlice_ = std::max<std::size_t>(floorSlice_, 1);
     // Start at the floor so the first launch cannot stall the display, then grow
-    // towards the target from the measured duration.
+    // towards the target from the measured duration. A learned seed replaces
+    // the floor start (still clamped to the floor/total bounds): it was sized
+    // by measured device time for this same pass shape moments earlier, and
+    // the first batch still drains fully and recalibrates before the pass
+    // trusts it further.
     slice_ = total_ == 0 ? 0 : floorSlice_;
+    if (seedSlice > 0 && total_ > 0) {
+        slice_ = std::clamp(seedSlice, floorSlice_, std::max<std::size_t>(floorSlice_, total_));
+    }
     pending_.reserve(batch_);
 }
 
@@ -371,18 +467,40 @@ std::optional<LaunchSlice> LaunchPacer::next() noexcept
     return slice;
 }
 
-std::chrono::nanoseconds LaunchPacer::measure(const sycl::event& event) const
+std::optional<std::chrono::nanoseconds> LaunchPacer::measureDetailed(
+    const sycl::event& event) const
 {
     try {
         const auto start = event.get_profiling_info<sycl::info::event_profiling::command_start>();
         const auto finish = event.get_profiling_info<sycl::info::event_profiling::command_end>();
-        if (finish > start) {
-            return std::chrono::nanoseconds(finish - start);
+        const auto duration = measuredDurationNs(
+            true, static_cast<std::uint64_t>(start), static_cast<std::uint64_t>(finish));
+        if (!duration) {
+            return std::nullopt;
         }
+        return std::chrono::nanoseconds(static_cast<std::chrono::nanoseconds::rep>(*duration));
     } catch (const sycl::exception&) {
         // Profiling is unavailable for this launch; keep the current slice size.
+        return std::nullopt;
     }
-    return std::chrono::nanoseconds{0};
+}
+
+std::chrono::nanoseconds LaunchPacer::measure(const sycl::event& event) const
+{
+    return measureDetailed(event).value_or(std::chrono::nanoseconds{0});
+}
+
+// Device time with the fixed per-launch cost removed: when a launch is
+// overhead-dominated (small matching slices), the variable part is what should
+// drive slice growth, otherwise the pacer mistakes the floor for real work and
+// never grows past it.
+std::chrono::nanoseconds variablePart(std::chrono::nanoseconds duration,
+                                       std::chrono::nanoseconds floor)
+{
+    if (floor.count() > 0 && duration > floor) {
+        return duration - floor;
+    }
+    return duration;
 }
 
 void LaunchPacer::complete(const DeviceContext& context, sycl::event event)
@@ -396,11 +514,20 @@ void LaunchPacer::complete(const DeviceContext& context, sycl::event event)
         // queued work can overlap the next submission.
         const PendingSlice oldest = std::move(pending_.front());
         pending_.erase(pending_.begin());
-        const auto measured = measure(oldest.event);
+        const auto measuredDetailed = measureDetailed(oldest.event);
+        const auto measured = measuredDetailed.value_or(std::chrono::nanoseconds{0});
+        const auto waitStart =
+            telemetry_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         context.wait(oldest.event);
+        if (telemetry_) {
+            telemetry_->addHostWaitNs(elapsedNanoseconds(waitStart));
+            telemetry_->recordCompute(toNanoseconds(measuredDetailed));
+        }
         context.recordLaunch(measured);
         if (measured.count() > 0) {
-            advance(measured, oldest.items);
+            advance(subtractFloor_ ? variablePart(measured, context.pacingStats().launchFloor)
+                                   : measured,
+                    oldest.items);
         }
         return;
     }
@@ -414,15 +541,25 @@ void LaunchPacer::drain(const DeviceContext& context)
     if (pending_.empty()) {
         return;
     }
+    const auto waitStart =
+        telemetry_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     context.wait(pending_.back().event);
+    if (telemetry_) {
+        telemetry_->addHostWaitNs(elapsedNanoseconds(waitStart));
+    }
+    const auto floor = context.pacingStats().launchFloor;
     std::chrono::nanoseconds total{0};
     std::size_t items = 0;
     std::size_t measured = 0;
     for (const auto& slice : pending_) {
-        const auto duration = measure(slice.event);
+        const auto durationDetailed = measureDetailed(slice.event);
+        const auto duration = durationDetailed.value_or(std::chrono::nanoseconds{0});
         context.recordLaunch(duration);
+        if (telemetry_) {
+            telemetry_->recordCompute(toNanoseconds(durationDetailed));
+        }
         if (duration.count() > 0) {
-            total += duration;
+            total += subtractFloor_ ? variablePart(duration, floor) : duration;
             items += slice.items;
             ++measured;
         }
@@ -434,7 +571,12 @@ void LaunchPacer::drain(const DeviceContext& context)
     }
     calibrated_ = true;
     if (yield_.count() > 0) {
+        const auto yieldStart = telemetry_ ? std::chrono::steady_clock::now()
+                                           : std::chrono::steady_clock::time_point{};
         std::this_thread::sleep_for(yield_);
+        if (telemetry_) {
+            telemetry_->addPacedYieldNs(elapsedNanoseconds(yieldStart));
+        }
     }
 }
 

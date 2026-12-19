@@ -1,0 +1,55 @@
+{
+  "run": "runs/w2-dtu-scan1-1606",
+  "mesh": "runs/w2-dtu-scan1-1606\\mesh.ply",
+  "truth": "data/dtu-mvs-scan1-w2dev/truth/stl001_total.ply (DTU scan1 stl001_total, 2880879 pts, mm, stl frame)",
+  "units": "mm",
+  "alignment": "identity (poses exported in the stl/left-camera frame)",
+  "proxy": "predeclared NON-OFFICIAL dev proxy; official protocol = PointCompareMain/ComputeStat (ObsMask + plane + 20 mm clip)",
+  "completeness": {
+    "n": 3000,
+    "source": "stl points above Plane1 ground plane",
+    "mean": 1.3551461184098776,
+    "median": 0.9681155363094494,
+    "p90": 2.7358899462007678,
+    "p95": 3.8287631733459,
+    "max": 18.167306414978405,
+    "censored_over_60mm": 0,
+    "total": 3000
+  },
+  "accuracy": {
+    "n": 3000,
+    "source": "area-weighted mesh samples to nearest stl point",
+    "mean": 18.490360089837726,
+    "median": 2.9295501167470537,
+    "p90": 58.673012921284204,
+    "p95": 123.40998858801238,
+    "max": 242.9675819970352
+  },
+  "fscore_mm": {
+    "1.0": {
+      "tau_mm": 1.0,
+      "precision": 0.2806666666666667,
+      "recall_all_samples": 0.5123333333333333,
+      "f": 0.3626605016113213
+    },
+    "2.0": {
+      "tau_mm": 2.0,
+      "precision": 0.41833333333333333,
+      "recall_all_samples": 0.8176666666666667,
+      "f": 0.5534906508450198
+    },
+    "5.0": {
+      "tau_mm": 5.0,
+      "precision": 0.6543333333333333,
+      "recall_all_samples": 0.9716666666666667,
+      "f": 0.7820343036763702
+    },
+    "20.0": {
+      "tau_mm": 20.0,
+      "precision": 0.8176666666666667,
+      "recall_all_samples": 1.0,
+      "f": 0.8996882450027507
+    }
+  },
+  "seed": 12345
+}

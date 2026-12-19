@@ -30,6 +30,12 @@ struct FusionOptions {
     double surfaceBand = 0.5;      // |T| <= surfaceBand classifies surface
     std::uint32_t minFreeCount = 1; // free-space votes needed to classify free
     std::uint32_t pixelStride = 1; // integrate every stride-th depth pixel
+    // Hard cap on host bytes this call may allocate for the sparse block census and
+    // the fused field. 0 keeps the historical unbounded behavior (existing callers
+    // and <=32-view defaults unchanged). The census is stopped before it crosses
+    // this cap, so an over-budget job never allocates a prefix larger than the cap
+    // and never reaches field allocation.
+    std::uint64_t budgetBytes = 0;
 };
 
 // Per-voxel fused state. tsdf is the truncated signed distance in units of mu
@@ -87,6 +93,11 @@ struct FusionStats {
     std::size_t integratedSamples = 0; // view-voxel band integrations
     std::size_t freeSpaceSamples = 0;  // view-voxel free-space votes
     std::size_t depthPixelsUsed = 0;
+    // Exact host accounting for this call. requiredHostBytes is the field footprint
+    // (keys + block containers + voxels); peakHostBytes is the larger of that and
+    // the transient sparse census. Both are 0 for legacy calls that never measured.
+    std::uint64_t requiredHostBytes = 0;
+    std::uint64_t peakHostBytes = 0;
     double bytesPerBlock = 0.0;
     double seconds = 0.0;
 };
@@ -101,12 +112,47 @@ struct FusionResult {
 
 // Sparse block allocation shared by the CPU and GPU fusion paths: every valid
 // depth point (at pixelStride) allocates its block and the 26 neighbors,
-// covering the truncation band for blockSize >= truncationVoxels. Returns the
-// key-sorted block list; depthPixelsUsed reports the valid points consumed.
-// Voxel coordinates are range-checked to int32 (the GPU path requires it).
+// covering the truncation band for blockSize >= truncationVoxels. Voxel
+// coordinates are range-checked to int32 (the GPU path requires it).
+//
+// The census carries its own measured peak, before any field exists.
+// `peakBytes` accounts for the std::map nodes and the key vector's capacity, so
+// a caller can report or enforce the real census cost rather than only the final
+// key payload. An options.budgetBytes cap stops the census before it exceeds the
+// budget; this is the first allocation production fusion makes.
+struct SurfaceBlockCensus {
+    std::vector<FusionBlockKey> keys;
+    std::size_t depthPixelsUsed = 0;
+    std::uint64_t peakBytes = 0;
+};
+
+[[nodiscard]] SurfaceBlockCensus censusSurfaceBlocks(const std::vector<FusionView>& views,
+                                                     const FusionOptions& options);
+
+// Key-sorted block list; depthPixelsUsed reports the valid points consumed.
 [[nodiscard]] std::vector<FusionBlockKey> allocateSurfaceBlocks(const std::vector<FusionView>& views,
                                                                 const FusionOptions& options,
                                                                 std::size_t& depthPixelsUsed);
+
+// Host-memory estimates shared by the CPU/GPU fusion preflight and the production
+// fuse stage. They are deliberately conservative: a budget is a stop line, not a
+// prediction, so allocator headers and container growth are charged rather than
+// ignored. `blocks` is the allocator's sparse block count.
+[[nodiscard]] std::uint64_t fusionCensusBytes(std::uint64_t blocks);
+[[nodiscard]] std::uint64_t fusionFieldBytes(std::uint64_t blocks, std::uint32_t blockSize);
+// The field the GPU flat result is regrouped into: block containers, one
+// allocation header per block's voxel vector and the voxels themselves. This is
+// the allocation `blocksFromGpu` performs, not the larger publication copy.
+[[nodiscard]] std::uint64_t fusionConvertedFieldBytes(std::uint64_t blocks,
+                                                      std::uint64_t voxels,
+                                                      std::uint32_t blockSize);
+[[nodiscard]] std::uint64_t fusionSerializedBytes(std::uint64_t blocks, std::uint32_t blockSize);
+// Field allocation + the writeField payload and its vector growth headroom: the
+// peak while a fused field is being published. This is the number the fuse stage
+// records as its peak and the number a run-level budget must cover before it lets
+// fusion start.
+[[nodiscard]] std::uint64_t fusionPublicationPeakBytes(std::uint64_t blocks,
+                                                       std::uint32_t blockSize);
 
 // Fuses the given views into a sparse block grid. Every allocated voxel
 // center X is projected into every view: s = D(u) - z(X); |s| <= mu integrates
@@ -114,8 +160,13 @@ struct FusionResult {
 // minIncidence, 1) via the running update T' = (W T + w t) / min(W + w, Wmax),
 // W' = min(W + w, Wmax); s > mu records free-space evidence. Voxels are
 // visited in deterministic (block, voxel, view) order.
+// A caller that already performed the budgeted census (the production fuse
+// stage does) can pass it here to avoid scanning the depth maps twice. The
+// census must have been produced from the same views/options; a null pointer
+// keeps the historical self-contained behavior.
 [[nodiscard]] FusionResult fuseViews(const std::vector<FusionView>& views,
-                                     const FusionOptions& options);
+                                     const FusionOptions& options,
+                                     const SurfaceBlockCensus* census = nullptr);
 
 // World-space lookup of a voxel center's fused state; nullopt when the block
 // was never allocated.

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -407,6 +408,124 @@ void testDecode()
     expectThrow<std::runtime_error>(
         [&] { (void)arcmesh::decodeImage(temp.path() / "broken.png"); },
         "Truncated PNG must be rejected.");
+
+    // A PNG cut mid-IDAT (the shipped-workflow failure: a 1,000-byte copy of
+    // a 15,114-byte capture published a GLB) must be rejected by both decode
+    // and probe. WIC alone tolerates this and fills the missing rows, so the
+    // container itself has to prove completeness before decoding.
+    const auto writeBytes = [&](const char* name, const std::vector<std::uint8_t>& data) {
+        std::ofstream out(temp.path() / name, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(data.data()),
+                  static_cast<std::streamsize>(data.size()));
+        out.close();
+        return temp.path() / name;
+    };
+    const std::vector<std::uint8_t> oddBytes(bytes.begin(), bytes.end());
+    const std::vector<std::uint8_t> midCut(oddBytes.begin(), oddBytes.begin() + 48);
+    expectThrow<std::runtime_error>(
+        [&] { (void)arcmesh::decodeImage(writeBytes("midcut.png", midCut)); },
+        "Mid-IDAT truncated PNG must be rejected by decode.");
+    expectThrow<std::runtime_error>(
+        [&] { (void)arcmesh::probeImage(writeBytes("midcut.png", midCut)); },
+        "Mid-IDAT truncated PNG must be rejected by probe (the preflight seam).");
+
+    // One flipped byte inside IDAT data breaks the chunk CRC (and the zlib
+    // Adler-32): the file must be refused, not decoded with wrong pixels.
+    std::size_t idatPayload = 8;
+    std::uint32_t idatLength = 0;
+    bool foundIdat = false;
+    for (std::size_t at = 8; at + 12 <= oddBytes.size();) {
+        const std::uint32_t length = (static_cast<std::uint32_t>(oddBytes[at]) << 24) |
+                                     (static_cast<std::uint32_t>(oddBytes[at + 1]) << 16) |
+                                     (static_cast<std::uint32_t>(oddBytes[at + 2]) << 8) |
+                                     oddBytes[at + 3];
+        if (std::memcmp(oddBytes.data() + at + 4, "IDAT", 4) == 0) {
+            idatPayload = at + 8;
+            idatLength = length;
+            foundIdat = true;
+            break;
+        }
+        at += 12 + length;
+    }
+    require(foundIdat && idatLength > 4, "The odd.png fixture has a usable IDAT chunk.");
+    std::vector<std::uint8_t> flipped = oddBytes;
+    flipped[idatPayload + 2] = static_cast<std::uint8_t>(flipped[idatPayload + 2] ^ 0xFFu);
+    expectThrow<std::runtime_error>(
+        [&] { (void)arcmesh::decodeImage(writeBytes("flip.png", flipped)); },
+        "CRC-corrupt PNG must be rejected.");
+
+    // A crafted PNG whose chunks are structurally complete (lengths and CRCs
+    // repaired, IEND present) but whose zlib stream ends early must also be
+    // refused: completeness of the pixel stream is the contract, not just
+    // container bookkeeping. The test rebuilds the fixture with a truncated
+    // IDAT payload and a correct CRC32 (ISO 3309, reflected 0xEDB88320).
+    const auto crc32 = [](const std::uint8_t* data, std::size_t size) {
+        std::uint32_t crc = 0xFFFFFFFFu;
+        for (std::size_t index = 0; index < size; ++index) {
+            crc ^= data[index];
+            for (int bit = 0; bit < 8; ++bit) {
+                crc = (crc & 1u) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+            }
+        }
+        return crc ^ 0xFFFFFFFFu;
+    };
+    const auto chunk = [&](const char* type, const std::uint8_t* data, std::size_t size) {
+        std::vector<std::uint8_t> out;
+        const auto length = static_cast<std::uint32_t>(size);
+        out.push_back(static_cast<std::uint8_t>(length >> 24));
+        out.push_back(static_cast<std::uint8_t>(length >> 16));
+        out.push_back(static_cast<std::uint8_t>(length >> 8));
+        out.push_back(static_cast<std::uint8_t>(length));
+        const std::size_t crcStart = out.size();
+        for (int index = 0; index < 4; ++index) {
+            out.push_back(static_cast<std::uint8_t>(type[index]));
+        }
+        out.insert(out.end(), data, data + size);
+        const std::uint32_t crc = crc32(out.data() + crcStart, 4 + size);
+        out.push_back(static_cast<std::uint8_t>(crc >> 24));
+        out.push_back(static_cast<std::uint8_t>(crc >> 16));
+        out.push_back(static_cast<std::uint8_t>(crc >> 8));
+        out.push_back(static_cast<std::uint8_t>(crc));
+        return out;
+    };
+    {
+        std::vector<std::uint8_t> crafted(oddBytes.begin(), oddBytes.begin() + 8);
+        // IHDR copied verbatim from the fixture (first chunk after signature).
+        const std::uint32_t ihdrLength = (static_cast<std::uint32_t>(oddBytes[8]) << 24) |
+                                         (static_cast<std::uint32_t>(oddBytes[9]) << 16) |
+                                         (static_cast<std::uint32_t>(oddBytes[10]) << 8) |
+                                         oddBytes[11];
+        require(std::memcmp(oddBytes.data() + 12, "IHDR", 4) == 0 && ihdrLength == 13,
+                "The odd.png fixture starts with a 13-byte IHDR.");
+        const std::vector<std::uint8_t> ihdr =
+            chunk("IHDR", oddBytes.data() + 16, ihdrLength);
+        crafted.insert(crafted.end(), ihdr.begin(), ihdr.end());
+        const std::vector<std::uint8_t> shortIdat =
+            chunk("IDAT", oddBytes.data() + idatPayload, idatLength / 2);
+        crafted.insert(crafted.end(), shortIdat.begin(), shortIdat.end());
+        const std::vector<std::uint8_t> iend = chunk("IEND", nullptr, 0);
+        crafted.insert(crafted.end(), iend.begin(), iend.end());
+        expectThrow<std::runtime_error>(
+            [&] { (void)arcmesh::decodeImage(writeBytes("shortstream.png", crafted)); },
+            "PNG with an incomplete zlib stream must be rejected even with valid CRCs.");
+    }
+
+    // A JPEG cut in half reaches EOF inside a segment or entropy scan with
+    // no EOI: it must be refused rather than decoded with filled rows.
+    {
+        std::ifstream jpegIn(fixture("orientation6.jpg"), std::ios::binary);
+        const std::vector<std::uint8_t> jpeg((std::istreambuf_iterator<char>(jpegIn)),
+                                             std::istreambuf_iterator<char>());
+        require(jpeg.size() > 100, "The JPEG fixture is unexpectedly small.");
+        // Cut at 90%, inside the entropy scan, past the SOS header: WIC
+        // tolerates this ("premature end of data segment") and fills the
+        // missing block rows, so only the missing EOI proves truncation.
+        const std::vector<std::uint8_t> cutJpeg(jpeg.begin(),
+                                                jpeg.begin() + jpeg.size() * 9 / 10);
+        expectThrow<std::runtime_error>(
+            [&] { (void)arcmesh::decodeImage(writeBytes("cut.jpg", cutJpeg)); },
+            "Truncated JPEG must be rejected.");
+    }
     std::ofstream empty(temp.path() / "empty.png", std::ios::binary);
     empty.close();
     expectThrow<std::runtime_error>(

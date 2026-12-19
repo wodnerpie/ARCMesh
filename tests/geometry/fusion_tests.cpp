@@ -19,6 +19,7 @@ using arcmesh::FusionOptions;
 using arcmesh::FusionResult;
 using arcmesh::FusionView;
 using arcmesh::FusionVoxel;
+using arcmesh::SweepPixel;
 using arcmesh::VoxelClass;
 using arcmesh::Vec3;
 using namespace arcmesh::testkit;
@@ -215,6 +216,169 @@ void testDeterminism()
         }
     }
     std::cout << "  determinism: " << a.blocks.size() << " blocks bit-identical\n";
+}
+
+// Capacity: the CPU reference path (which the GPU parity tests compare against)
+// must integrate 32, 33 and 64 views and must actually consume the last view.
+void testManyViewCapacity()
+{
+    auto options = baseOptions();
+    options.voxelSize = 0.05;
+    const std::vector<Surface> surfaces{{{0.0, 0.0, 1.0}, 2.0}};
+    for (const std::size_t count : {std::size_t{32}, std::size_t{33}, std::size_t{64}}) {
+        std::vector<Camera> cameras;
+        std::vector<std::vector<SweepPixel>> maps;
+        std::vector<FusionView> views;
+        cameras.reserve(count);
+        maps.reserve(count);
+        views.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const double t = count > 1 ? static_cast<double>(i) /
+                                             static_cast<double>(count - 1)
+                                       : 0.0;
+            cameras.push_back(testCamera(i + 1, -0.30 + 0.60 * t,
+                                         0.08 * std::sin(0.7 * static_cast<double>(i)),
+                                         32, 24, 26.0, 16.0, 12.0));
+            maps.push_back(analyticDepthMap(cameras.back(), surfaces));
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            views.push_back(fusionView(cameras[i], maps[i]));
+        }
+        const FusionResult baseline = arcmesh::fuseViews(views, options);
+        require(baseline.stats.totalVoxels > 0, "Many-view CPU fusion allocates voxels.");
+        require(baseline.stats.integratedSamples > 0, "Many-view CPU fusion integrates samples.");
+
+        // Vary the last view: a silent 32-view cap/mask must not pass.
+        for (SweepPixel& pixel : maps.back()) {
+            if (pixel.valid) {
+                pixel.depth += 0.15;
+                pixel.inverseDepth = 1.0 / pixel.depth;
+            }
+        }
+        const FusionResult varied = arcmesh::fuseViews(views, options);
+        require(varied.stats.integratedSamples != baseline.stats.integratedSamples ||
+                    varied.stats.totalVoxels != baseline.stats.totalVoxels,
+                "The last stage view must change the CPU fusion result.");
+        std::cout << "  capacity " << count << " views: " << baseline.stats.totalVoxels
+                  << " voxels, " << baseline.stats.integratedSamples
+                  << " samples; last-view variation changes the result\n";
+    }
+}
+
+// Budget admission: the census is capped before it allocates past the budget,
+// the field is checked before it is built, and a successful call reports a peak
+// that covers the field containers and keys rather than only the voxel payload.
+void testBudgetAdmission()
+{
+    const Camera cam0 = testCamera(0, 0.0);
+    const Camera cam1 = testCamera(1, 0.4);
+    const std::vector<Surface> surfaces{{{0.0, 0.0, 1.0}, 2.0}};
+    const auto map0 = analyticDepthMap(cam0, surfaces);
+    const auto map1 = analyticDepthMap(cam1, surfaces);
+    const std::vector<FusionView> views{fusionView(cam0, map0), fusionView(cam1, map1)};
+    auto options = baseOptions();
+
+    const FusionResult baseline = arcmesh::fuseViews(views, options);
+    require(baseline.stats.activeBlocks > 0, "Baseline allocates blocks.");
+
+    // The production admission census is shared with the backend instead of
+    // being scanned twice; the fused field must be identical.
+    {
+        const arcmesh::SurfaceBlockCensus sharedCensus =
+            arcmesh::censusSurfaceBlocks(views, options);
+        const FusionResult shared = arcmesh::fuseViews(views, options, &sharedCensus);
+        require(shared.stats.activeBlocks == baseline.stats.activeBlocks &&
+                    shared.stats.totalVoxels == baseline.stats.totalVoxels &&
+                    shared.stats.integratedSamples == baseline.stats.integratedSamples,
+                "A shared census produces the same field without a second scan.");
+    }
+    require(baseline.stats.requiredHostBytes >=
+                baseline.stats.activeBlocks * sizeof(arcmesh::FusionBlockKey) +
+                    baseline.stats.totalVoxels * sizeof(FusionVoxel),
+            "Required host bytes cover keys and voxels.");
+    require(baseline.stats.peakHostBytes >= baseline.stats.requiredHostBytes,
+            "Peak host bytes cover the required field footprint.");
+
+    const std::uint64_t fieldBytes = baseline.stats.requiredHostBytes;
+    require(arcmesh::fusionFieldBytes(baseline.stats.activeBlocks, baseline.blockSize) >=
+                fieldBytes,
+            "The admission field charges key-vector growth headroom.");
+    require(arcmesh::fusionPublicationPeakBytes(baseline.stats.activeBlocks, baseline.blockSize) >
+                fieldBytes,
+            "Publication peak includes the serialization copy.");
+
+    options.budgetBytes = fieldBytes + 4096;
+    const FusionResult admitted = arcmesh::fuseViews(views, options);
+    require(admitted.stats.activeBlocks == baseline.stats.activeBlocks,
+            "A budget above the measured field footprint admits the same field.");
+    require(admitted.stats.peakHostBytes <= fieldBytes,
+            "An admitted call's measured peak fits the actual field.");
+
+    // The voxel payload plus the nominal key payload is strictly below the real
+    // field (block containers, allocation headers and key capacity are missing),
+    // so this budget must refuse before building it.
+    const std::uint64_t minimumField =
+        baseline.stats.totalVoxels * sizeof(FusionVoxel) +
+        baseline.stats.activeBlocks * sizeof(arcmesh::FusionBlockKey);
+    options.budgetBytes = minimumField;
+    expectThrow<std::length_error>(
+        [&] { (void)arcmesh::fuseViews(views, options); },
+        "A field budget below the real field footprint must be refused.");
+
+    options.budgetBytes = 1;
+    expectThrow<std::length_error>(
+        [&] { (void)arcmesh::fuseViews(views, options); },
+        "A one-byte budget must stop the census immediately.");
+
+    // The census API itself is bounded: the budget can be set just for the key
+    // pass, and one byte less refuses without reaching the field.
+    options.budgetBytes = 0;
+    std::size_t pixels = 0;
+    const auto keys = arcmesh::allocateSurfaceBlocks(views, options, pixels);
+    const std::uint64_t census = arcmesh::fusionCensusBytes(keys.size());
+    options.budgetBytes = census;
+    std::size_t admittedPixels = 0;
+    const auto same = arcmesh::allocateSurfaceBlocks(views, options, admittedPixels);
+    require(same.size() == keys.size(), "A census budget at the measured size admits the census.");
+    options.budgetBytes = census - 1;
+    expectThrow<std::length_error>(
+        [&] {
+            std::size_t refusedPixels = 0;
+            (void)arcmesh::allocateSurfaceBlocks(views, options, refusedPixels);
+        },
+        "A census one byte over budget must be refused while keys are built.");
+    std::cout << "  budget: " << baseline.stats.activeBlocks << " blocks, field "
+              << baseline.stats.requiredHostBytes << " B, peak "
+              << baseline.stats.peakHostBytes << " B, publication "
+              << arcmesh::fusionPublicationPeakBytes(baseline.stats.activeBlocks,
+                                                     baseline.blockSize)
+              << " B; over-budget refusal is clean\n";
+}
+
+// The converted GPU field is the field blocksFromGpu actually allocates. Its
+// overlap with the still-resident flat result is larger than one serialized
+// publication copy for a voxel-heavy field, which is why conversion needs its
+// own preflight rather than reusing the historical fusion peak.
+void testConversionFootprint()
+{
+    constexpr std::uint64_t blocks = 100;
+    constexpr std::uint32_t blockSize = 8;
+    constexpr std::uint64_t voxels =
+        blocks * static_cast<std::uint64_t>(blockSize) * blockSize * blockSize;
+    const std::uint64_t field = arcmesh::fusionConvertedFieldBytes(blocks, voxels, blockSize);
+    const std::uint64_t payload = arcmesh::fusionSerializedBytes(blocks, blockSize);
+    const std::uint64_t resident = voxels * 24; // coords, tsdf, weight, free count
+    const std::uint64_t conversion = resident + field;
+    const std::uint64_t publicationCopy = field + payload;
+    require(field > 0 && payload > 0, "Conversion and serialization footprints are positive.");
+    require(conversion > publicationCopy,
+            "The resident-result + converted-field overlap exceeds one publication copy.");
+    expectThrow<std::invalid_argument>(
+        [&] { (void)arcmesh::fusionConvertedFieldBytes(blocks, voxels + 1, blockSize); },
+        "A converted field with an inconsistent voxel count must be refused.");
+    std::cout << "  conversion footprint: resident " << resident << " B + field " << field
+              << " B = " << conversion << " B vs one publication copy " << publicationCopy
+              << " B\n";
 }
 
 // Input validation.
@@ -434,6 +598,9 @@ int main()
         run("thin rod survives", testThinRodSurvives);
         run("two-view occlusion", testTwoViewOcclusion);
         run("T011 synthetic fixture", testSyntheticSceneFixture);
+        run("many-view capacity", testManyViewCapacity);
+        run("budget admission", testBudgetAdmission);
+        run("conversion footprint", testConversionFootprint);
         run("invalid inputs", testInvalidInputs);
         std::cout << "All fusion tests passed.\n";
         return 0;

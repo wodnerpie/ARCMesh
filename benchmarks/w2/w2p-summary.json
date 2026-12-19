@@ -1,0 +1,1155 @@
+{
+  "schema_version": 1,
+  "milestone": "W2 photos-only geometry (native W1 models, no reference inputs to inference)",
+  "recorded_utc": "2026-11-30T16:02Z",
+  "arms": {
+    "dtu1-auto": {
+      "run": "runs/w2p-dtu1-auto-1450",
+      "worker_exit": 0,
+      "worker_timed_out": false,
+      "load_wall_s": 18.21,
+      "load_lanes": [
+        [
+          "ui",
+          182,
+          0,
+          0,
+          true
+        ],
+        [
+          "graphics",
+          182,
+          0,
+          0,
+          true
+        ]
+      ],
+      "totals": {
+        "stages": 16,
+        "succeeded": 16,
+        "skipped": 0,
+        "failed": 0,
+        "not_started": 0,
+        "pending": 0,
+        "peak_bytes": 130086912
+      },
+      "mesh_sha256_16": "27f523a462539976",
+      "audit": {
+        "vertices": 317723,
+        "triangles": 506660,
+        "components": 23989,
+        "signed_volume": -0.108760284825
+      },
+      "voxel": 0.005097498784498492,
+      "score": {
+        "alignment": "sim3 camera-center fit native->reference (Umeyama/Horn, positive scale, det(R)=+1), mesh vertices transformed after inference only",
+        "sim3_scale": 335.0088912337148,
+        "sim3_center_residual_max": 7.784450844241621,
+        "accuracy": {
+          "median": 10.331013138250803,
+          "p90": 78.31560859627703,
+          "max": 144.5719879764009,
+          "censored_over_cap": 0
+        },
+        "completeness": {
+          "median": 2.201744140693369,
+          "p90": 6.528143717847147,
+          "max": 57.32788658248932,
+          "censored_over_cap": 2
+        },
+        "fscore_mm": {
+          "1.0": {
+            "tau_mm": 1.0,
+            "precision": 0.063,
+            "recall_all_samples": 0.243,
+            "f": 0.10005882352941177
+          },
+          "2.0": {
+            "tau_mm": 2.0,
+            "precision": 0.103,
+            "recall_all_samples": 0.465,
+            "f": 0.1686443661971831
+          },
+          "5.0": {
+            "tau_mm": 5.0,
+            "precision": 0.25366666666666665,
+            "recall_all_samples": 0.8213333333333334,
+            "f": 0.38761839793281655
+          },
+          "20.0": {
+            "tau_mm": 20.0,
+            "precision": 0.6023333333333334,
+            "recall_all_samples": 0.988,
+            "f": 0.7484032697547685
+          }
+        },
+        "seed": 12345
+      },
+      "native_model": "runs/w1-supervisor-wait-guard-dtu1",
+      "reference_model_eval_only": "data/dtu-mvs-scan1-rect-w2dev/model",
+      "truth": "data/dtu-mvs-scan1-rect-w2dev/truth"
+    },
+    "dtu1-r3c": {
+      "run": "runs/w2p-dtu1-r3c-1452",
+      "worker_exit": 0,
+      "worker_timed_out": false,
+      "load_wall_s": 30.34,
+      "load_lanes": [
+        [
+          "ui",
+          304,
+          0,
+          0,
+          true
+        ],
+        [
+          "graphics",
+          303,
+          0,
+          0,
+          true
+        ]
+      ],
+      "totals": {
+        "stages": 29,
+        "succeeded": 29,
+        "skipped": 0,
+        "failed": 0,
+        "not_started": 0,
+        "pending": 0,
+        "peak_bytes": 69120000
+      },
+      "mesh_sha256_16": "a54339c991344d50",
+      "audit": {
+        "vertices": 45070,
+        "triangles": 77149,
+        "components": 730,
+        "signed_volume": -0.245343652313
+      },
+      "voxel": 0.005097498784498492,
+      "consistency": {
+        "mode": "hard",
+        "totals": {
+          "valid_before": 1325642,
+          "kept": 432720,
+          "rejected_insufficient_agree": 856464,
+          "rejected_visible_mismatch": 36458,
+          "rejected_unproject_invalid": 0,
+          "seconds": 2.5683662
+        },
+        "votes": {
+          "agreement": 2563169,
+          "possible_occlusion": 2069176,
+          "visible_mismatch": 1822346,
+          "no_observation": 8127371
+        }
+      },
+      "score": {
+        "alignment": "sim3 camera-center fit native->reference (Umeyama/Horn, positive scale, det(R)=+1), mesh vertices transformed after inference only",
+        "sim3_scale": 335.0088912337148,
+        "sim3_center_residual_max": 7.784450844241621,
+        "accuracy": {
+          "median": 3.8753959227184884,
+          "p90": 9.812792022476096,
+          "max": 71.76479055886553,
+          "censored_over_cap": 0
+        },
+        "completeness": {
+          "median": 4.265770437387134,
+          "p90": 11.640437029251824,
+          "max": 58.925328041778634,
+          "censored_over_cap": 7
+        },
+        "fscore_mm": {
+          "1.0": {
+            "tau_mm": 1.0,
+            "precision": 0.255,
+            "recall_all_samples": 0.211,
+            "f": 0.23092274678111588
+          },
+          "2.0": {
+            "tau_mm": 2.0,
+            "precision": 0.382,
+            "recall_all_samples": 0.37066666666666664,
+            "f": 0.37624800708591677
+          },
+          "5.0": {
+            "tau_mm": 5.0,
+            "precision": 0.556,
+            "recall_all_samples": 0.5323333333333333,
+            "f": 0.5439093415007658
+          },
+          "20.0": {
+            "tau_mm": 20.0,
+            "precision": 0.9916666666666667,
+            "recall_all_samples": 0.9556666666666667,
+            "f": 0.9733339039141846
+          }
+        },
+        "seed": 12345
+      },
+      "native_model": "runs/w1-supervisor-wait-guard-dtu1",
+      "reference_model_eval_only": "data/dtu-mvs-scan1-rect-w2dev/model",
+      "truth": "data/dtu-mvs-scan1-rect-w2dev/truth"
+    },
+    "dtu1-c1": {
+      "run": "runs/w2p-dtu1-c1-1516",
+      "worker_exit": 0,
+      "worker_timed_out": false,
+      "load_wall_s": 26.27,
+      "load_lanes": [
+        [
+          "ui",
+          263,
+          0,
+          0,
+          true
+        ],
+        [
+          "graphics",
+          263,
+          0,
+          0,
+          true
+        ]
+      ],
+      "totals": {
+        "stages": 29,
+        "succeeded": 29,
+        "skipped": 0,
+        "failed": 0,
+        "not_started": 0,
+        "pending": 0,
+        "peak_bytes": 70477824
+      },
+      "mesh_sha256_16": "b7fd461b4e8d1490",
+      "audit": {
+        "vertices": 68254,
+        "triangles": 106369,
+        "components": 2437,
+        "signed_volume": -0.284915314089
+      },
+      "voxel": 0.005097498784498492,
+      "consistency": {
+        "mode": "hard",
+        "totals": {
+          "valid_before": 1325642,
+          "kept": 478971,
+          "rejected_insufficient_agree": 755871,
+          "rejected_visible_mismatch": 90800,
+          "rejected_unproject_invalid": 0,
+          "seconds": 2.536359
+        },
+        "votes": {
+          "agreement": 2563169,
+          "possible_occlusion": 2069176,
+          "visible_mismatch": 1822346,
+          "no_observation": 8127371
+        }
+      },
+      "score": {
+        "alignment": "sim3 camera-center fit native->reference (Umeyama/Horn, positive scale, det(R)=+1), mesh vertices transformed after inference only",
+        "sim3_scale": 335.0088912337148,
+        "sim3_center_residual_max": 7.784450844241621,
+        "accuracy": {
+          "median": 5.449965476854011,
+          "p90": 10.881184952244553,
+          "max": 138.28658035875338,
+          "censored_over_cap": 0
+        },
+        "completeness": {
+          "median": 3.8495609738605365,
+          "p90": 10.310250985863401,
+          "max": 59.970966921004646,
+          "censored_over_cap": 1
+        },
+        "fscore_mm": {
+          "1.0": {
+            "tau_mm": 1.0,
+            "precision": 0.19533333333333333,
+            "recall_all_samples": 0.21933333333333332,
+            "f": 0.20663879957127546
+          },
+          "2.0": {
+            "tau_mm": 2.0,
+            "precision": 0.2936666666666667,
+            "recall_all_samples": 0.37733333333333335,
+            "f": 0.3302838218248055
+          },
+          "5.0": {
+            "tau_mm": 5.0,
+            "precision": 0.4726666666666667,
+            "recall_all_samples": 0.563,
+            "f": 0.513893788220148
+          },
+          "20.0": {
+            "tau_mm": 20.0,
+            "precision": 0.9543333333333334,
+            "recall_all_samples": 0.9866666666666667,
+            "f": 0.9702306943728891
+          }
+        },
+        "seed": 12345
+      },
+      "native_model": "runs/w1-supervisor-wait-guard-dtu1",
+      "reference_model_eval_only": "data/dtu-mvs-scan1-rect-w2dev/model",
+      "truth": "data/dtu-mvs-scan1-rect-w2dev/truth"
+    },
+    "dtu1-s4": {
+      "run": "runs/w2p-dtu1-s4-1521",
+      "worker_exit": 0,
+      "worker_timed_out": false,
+      "load_wall_s": 34.35,
+      "load_lanes": [
+        [
+          "ui",
+          344,
+          0,
+          0,
+          true
+        ],
+        [
+          "graphics",
+          343,
+          0,
+          0,
+          true
+        ]
+      ],
+      "totals": {
+        "stages": 29,
+        "succeeded": 29,
+        "skipped": 0,
+        "failed": 0,
+        "not_started": 0,
+        "pending": 0,
+        "peak_bytes": 69120000
+      },
+      "mesh_sha256_16": "2fad0b97967270d7",
+      "audit": {
+        "vertices": 47797,
+        "triangles": 80342,
+        "components": 854,
+        "signed_volume": -0.245308973149
+      },
+      "voxel": 0.005097498784498492,
+      "consistency": {
+        "mode": "hard",
+        "totals": {
+          "valid_before": 1352775,
+          "kept": 443654,
+          "rejected_insufficient_agree": 874542,
+          "rejected_visible_mismatch": 34579,
+          "rejected_unproject_invalid": 0,
+          "seconds": 2.4379546
+        },
+        "votes": {
+          "agreement": 2724339,
+          "possible_occlusion": 2031271,
+          "visible_mismatch": 1666684,
+          "no_observation": 8458231
+        }
+      },
+      "native_model": "runs/w1-supervisor-wait-guard-dtu1",
+      "reference_model_eval_only": "data/dtu-mvs-scan1-rect-w2dev/model",
+      "truth": "data/dtu-mvs-scan1-rect-w2dev/truth"
+    },
+    "dtu1-soft": {
+      "run": "runs/w2p-dtu1-soft-1533",
+      "worker_exit": 0,
+      "worker_timed_out": false,
+      "load_wall_s": 36.36,
+      "load_lanes": [
+        [
+          "ui",
+          364,
+          0,
+          0,
+          true
+        ],
+        [
+          "graphics",
+          364,
+          0,
+          0,
+          true
+        ]
+      ],
+      "totals": {
+        "stages": 29,
+        "succeeded": 0,
+        "skipped": 29,
+        "failed": 0,
+        "not_started": 0,
+        "pending": 0,
+        "peak_bytes": 127911936
+      },
+      "mesh_sha256_16": "093525c3deebf138",
+      "audit": {
+        "vertices": 68274,
+        "triangles": 124578,
+        "components": 956,
+        "signed_volume": -0.138211259495
+      },
+      "voxel": 0.005097498784498492,
+      "consistency": {
+        "mode": "soft",
+        "totals": {
+          "valid_before": 1325642,
+          "kept": 432720,
+          "rejected_insufficient_agree": 856464,
+          "rejected_visible_mismatch": 36458,
+          "rejected_unproject_invalid": 0,
+          "weight_mean": 0.354403891665,
+          "weight_zero": 755871,
+          "seconds": 2.4266046
+        },
+        "votes": {
+          "agreement": 2563169,
+          "possible_occlusion": 2069176,
+          "visible_mismatch": 1822346,
+          "no_observation": 8127371
+        }
+      },
+      "score": {
+        "alignment": "sim3 camera-center fit native->reference (Umeyama/Horn, positive scale, det(R)=+1), mesh vertices transformed after inference only",
+        "sim3_scale": 335.0088912337148,
+        "sim3_center_residual_max": 7.784450844241621,
+        "accuracy": {
+          "median": 4.013516128441502,
+          "p90": 9.3816225999471,
+          "max": 99.31723516404125,
+          "censored_over_cap": 0
+        },
+        "completeness": {
+          "median": 3.7557049676104506,
+          "p90": 11.071725977265725,
+          "max": 53.784593931460826,
+          "censored_over_cap": 4
+        },
+        "fscore_mm": {
+          "1.0": {
+            "tau_mm": 1.0,
+            "precision": 0.16166666666666665,
+            "recall_all_samples": 0.212,
+            "f": 0.18344335414808205
+          },
+          "2.0": {
+            "tau_mm": 2.0,
+            "precision": 0.2683333333333333,
+            "recall_all_samples": 0.364,
+            "f": 0.308929889298893
+          },
+          "5.0": {
+            "tau_mm": 5.0,
+            "precision": 0.591,
+            "recall_all_samples": 0.6063333333333333,
+            "f": 0.5985684855233853
+          },
+          "20.0": {
+            "tau_mm": 20.0,
+            "precision": 0.99,
+            "recall_all_samples": 0.9696666666666667,
+            "f": 0.9797278448715768
+          }
+        },
+        "seed": 12345
+      },
+      "native_model": "runs/w1-supervisor-wait-guard-dtu1",
+      "reference_model_eval_only": "data/dtu-mvs-scan1-rect-w2dev/model",
+      "truth": "data/dtu-mvs-scan1-rect-w2dev/truth"
+    },
+    "dtu6-auto": {
+      "run": "runs/w2p-dtu6-auto-1454",
+      "worker_exit": 0,
+      "worker_timed_out": false,
+      "load_wall_s": 18.21,
+      "load_lanes": [
+        [
+          "ui",
+          182,
+          0,
+          0,
+          true
+        ],
+        [
+          "graphics",
+          183,
+          0,
+          0,
+          true
+        ]
+      ],
+      "totals": {
+        "stages": 16,
+        "succeeded": 16,
+        "skipped": 0,
+        "failed": 0,
+        "not_started": 0,
+        "pending": 0,
+        "peak_bytes": 124157952
+      },
+      "mesh_sha256_16": "ea4c747582b07863",
+      "audit": {
+        "vertices": 325489,
+        "triangles": 526436,
+        "components": 23235,
+        "signed_volume": -0.211623481074
+      },
+      "voxel": 0.006369782708598897,
+      "score": {
+        "alignment": "sim3 camera-center fit native->reference (Umeyama/Horn, positive scale, det(R)=+1), mesh vertices transformed after inference only",
+        "sim3_scale": 270.1507616770911,
+        "sim3_center_residual_max": 5.792086914367982,
+        "accuracy": {
+          "median": 7.386247742974911,
+          "p90": 56.89056444244075,
+          "max": 156.69543246941447,
+          "censored_over_cap": 0
+        },
+        "completeness": {
+          "median": 1.9354700495391488,
+          "p90": 5.391470132514728,
+          "max": 58.66097239264502,
+          "censored_over_cap": 1
+        },
+        "fscore_mm": {
+          "1.0": {
+            "tau_mm": 1.0,
+            "precision": 0.09033333333333333,
+            "recall_all_samples": 0.24033333333333334,
+            "f": 0.13131115591397852
+          },
+          "2.0": {
+            "tau_mm": 2.0,
+            "precision": 0.18266666666666667,
+            "recall_all_samples": 0.5173333333333333,
+            "f": 0.26999873015873016
+          },
+          "5.0": {
+            "tau_mm": 5.0,
+            "precision": 0.393,
+            "recall_all_samples": 0.888,
+            "f": 0.5448618266978923
+          },
+          "20.0": {
+            "tau_mm": 20.0,
+            "precision": 0.698,
+            "recall_all_samples": 0.9923333333333333,
+            "f": 0.8195409189508972
+          }
+        },
+        "seed": 12345
+      },
+      "native_model": "runs/w1-supervisor-final-dtu6-gpu1",
+      "reference_model_eval_only": "data/dtu-mvs-scan6-rect-w2dev/model",
+      "truth": "data/dtu-mvs-scan6-rect-w2dev/truth"
+    },
+    "dtu6-r3c": {
+      "run": "runs/w2p-dtu6-r3c-1456",
+      "worker_exit": 0,
+      "worker_timed_out": false,
+      "load_wall_s": 26.29,
+      "load_lanes": [
+        [
+          "ui",
+          263,
+          0,
+          0,
+          true
+        ],
+        [
+          "graphics",
+          263,
+          0,
+          0,
+          true
+        ]
+      ],
+      "totals": {
+        "stages": 29,
+        "succeeded": 29,
+        "skipped": 0,
+        "failed": 0,
+        "not_started": 0,
+        "pending": 0,
+        "peak_bytes": 69120000
+      },
+      "mesh_sha256_16": "b262ed234b7feb2b",
+      "audit": {
+        "vertices": 49158,
+        "triangles": 86202,
+        "components": 570,
+        "signed_volume": -0.539629098096
+      },
+      "voxel": 0.006369782708598897,
+      "consistency": {
+        "mode": "hard",
+        "totals": {
+          "valid_before": 1324420,
+          "kept": 501522,
+          "rejected_insufficient_agree": 785577,
+          "rejected_visible_mismatch": 37321,
+          "rejected_unproject_invalid": 0,
+          "seconds": 2.836525
+        },
+        "votes": {
+          "agreement": 3031100,
+          "possible_occlusion": 2137484,
+          "visible_mismatch": 1922731,
+          "no_observation": 7477305
+        }
+      },
+      "score": {
+        "alignment": "sim3 camera-center fit native->reference (Umeyama/Horn, positive scale, det(R)=+1), mesh vertices transformed after inference only",
+        "sim3_scale": 270.1507616770911,
+        "sim3_center_residual_max": 5.792086914367982,
+        "accuracy": {
+          "median": 2.85154239130738,
+          "p90": 8.587328090078191,
+          "max": 32.14445564151169,
+          "censored_over_cap": 0
+        },
+        "completeness": {
+          "median": 3.727887708635771,
+          "p90": 9.725228602920517,
+          "max": 55.174885882900945,
+          "censored_over_cap": 7
+        },
+        "fscore_mm": {
+          "1.0": {
+            "tau_mm": 1.0,
+            "precision": 0.19533333333333333,
+            "recall_all_samples": 0.14033333333333334,
+            "f": 0.16332737504137704
+          },
+          "2.0": {
+            "tau_mm": 2.0,
+            "precision": 0.39966666666666667,
+            "recall_all_samples": 0.30566666666666664,
+            "f": 0.3464029615626969
+          },
+          "5.0": {
+            "tau_mm": 5.0,
+            "precision": 0.6156666666666667,
+            "recall_all_samples": 0.559,
+            "f": 0.5859665153234961
+          },
+          "20.0": {
+            "tau_mm": 20.0,
+            "precision": 0.994,
+            "recall_all_samples": 0.9666666666666667,
+            "f": 0.9801428085685141
+          }
+        },
+        "seed": 12345
+      },
+      "native_model": "runs/w1-supervisor-final-dtu6-gpu1",
+      "reference_model_eval_only": "data/dtu-mvs-scan6-rect-w2dev/model",
+      "truth": "data/dtu-mvs-scan6-rect-w2dev/truth"
+    },
+    "dtu6-soft": {
+      "run": "runs/w2p-dtu6-soft-1535",
+      "worker_exit": 0,
+      "worker_timed_out": false,
+      "load_wall_s": 30.31,
+      "load_lanes": [
+        [
+          "ui",
+          303,
+          0,
+          0,
+          true
+        ],
+        [
+          "graphics",
+          303,
+          0,
+          0,
+          true
+        ]
+      ],
+      "totals": {
+        "stages": 29,
+        "succeeded": 29,
+        "skipped": 0,
+        "failed": 0,
+        "not_started": 0,
+        "pending": 0,
+        "peak_bytes": 121620480
+      },
+      "mesh_sha256_16": "d1d44d175e576c37",
+      "audit": {
+        "vertices": 78185,
+        "triangles": 145728,
+        "components": 704,
+        "signed_volume": -0.271328626607
+      },
+      "voxel": 0.006369782708598897,
+      "consistency": {
+        "mode": "soft",
+        "totals": {
+          "valid_before": 1324420,
+          "kept": 501522,
+          "rejected_insufficient_agree": 785577,
+          "rejected_visible_mismatch": 37321,
+          "rejected_unproject_invalid": 0,
+          "weight_mean": 0.399591692339,
+          "weight_zero": 691691,
+          "seconds": 2.5888131
+        },
+        "votes": {
+          "agreement": 3031100,
+          "possible_occlusion": 2137484,
+          "visible_mismatch": 1922731,
+          "no_observation": 7477305
+        }
+      },
+      "score": {
+        "alignment": "sim3 camera-center fit native->reference (Umeyama/Horn, positive scale, det(R)=+1), mesh vertices transformed after inference only",
+        "sim3_scale": 270.1507616770911,
+        "sim3_center_residual_max": 5.792086914367982,
+        "accuracy": {
+          "median": 2.7479969713737233,
+          "p90": 7.996529931229867,
+          "max": 70.26512373010596,
+          "censored_over_cap": 0
+        },
+        "completeness": {
+          "median": 2.697820846302985,
+          "p90": 9.273162430101653,
+          "max": 55.28530443723793,
+          "censored_over_cap": 7
+        },
+        "fscore_mm": {
+          "1.0": {
+            "tau_mm": 1.0,
+            "precision": 0.205,
+            "recall_all_samples": 0.215,
+            "f": 0.20988095238095236
+          },
+          "2.0": {
+            "tau_mm": 2.0,
+            "precision": 0.39766666666666667,
+            "recall_all_samples": 0.4176666666666667,
+            "f": 0.40742136822022346
+          },
+          "5.0": {
+            "tau_mm": 5.0,
+            "precision": 0.701,
+            "recall_all_samples": 0.7363333333333333,
+            "f": 0.7182323747680891
+          },
+          "20.0": {
+            "tau_mm": 20.0,
+            "precision": 0.9926666666666667,
+            "recall_all_samples": 0.9723333333333334,
+            "f": 0.9823947978512865
+          }
+        },
+        "seed": 12345
+      },
+      "native_model": "runs/w1-supervisor-final-dtu6-gpu1",
+      "reference_model_eval_only": "data/dtu-mvs-scan6-rect-w2dev/model",
+      "truth": "data/dtu-mvs-scan6-rect-w2dev/truth"
+    },
+    "bh-auto": {
+      "run": "runs/w2p-bh-auto-1458",
+      "worker_exit": 0,
+      "worker_timed_out": false,
+      "load_wall_s": 16.18,
+      "load_lanes": [
+        [
+          "ui",
+          162,
+          0,
+          0,
+          true
+        ],
+        [
+          "graphics",
+          162,
+          0,
+          0,
+          true
+        ]
+      ],
+      "totals": {
+        "stages": 28,
+        "succeeded": 28,
+        "skipped": 0,
+        "failed": 0,
+        "not_started": 0,
+        "pending": 0,
+        "peak_bytes": 129220608
+      },
+      "mesh_sha256_16": "90340e22d6561a9b",
+      "audit": {
+        "vertices": 450767,
+        "triangles": 629645,
+        "components": 40073,
+        "signed_volume": -77912.6940012
+      },
+      "voxel": 0.532180163077041
+    }
+  },
+  "sim3_seam": {
+    "note": "Sim(3) evaluation seam: python fit in tools/score_dtu_mesh.py replicates tools/sfm_score.cpp Umeyama/Horn fit exactly (scale identical to printed precision); self-test PASS; reference poses are offline evaluation only",
+    "fits": {
+      "scan1": {
+        "python_fit": {
+          "scale": 335.0088912337148,
+          "center_residual_max": 7.784450844241621,
+          "n_cameras": 12
+        },
+        "w1_scorer_sfm_score": {
+          "scale": 335.0088912,
+          "pass": true,
+          "center_err_rel_max": 0.008809202412
+        },
+        "scale_abs_diff": 3.371479806446587e-08
+      },
+      "scan6": {
+        "python_fit": {
+          "scale": 270.1507616770911,
+          "center_residual_max": 5.792086914367982,
+          "n_cameras": 12
+        },
+        "w1_scorer_sfm_score": {
+          "scale": 270.1507617,
+          "pass": true,
+          "center_err_rel_max": 0.006554562042
+        },
+        "scale_abs_diff": 2.2908864139026264e-08
+      }
+    }
+  },
+  "coverage_loss_checkpoint": {
+    "recorded_utc": "2026-12-01T01:15Z",
+    "report": "runs/w2-coverage-diagnostic/REPORT.md",
+    "diagnostic": "runs/w2-coverage-diagnostic/diagnostic.py -> diag-scan1.json, diag-scan6.json",
+    "finding": "D1: native-model inter-view pixel disagreement on identical truth points median ~37px vs consistency tolerance ~20px (vote camera-z 15-33mm vs tol 4.4-5.3mm) - cameras dominate; D2: raw maps hit 1.0; D3: hard rule keeps 32.6%/37.9%; D4: recall@5 auto .806/.891, r3c .522/.571, soft .592/.746, calibrated control .965/.970",
+    "control_scale0.5_equal_voxel": {
+      "scan1": "runs/w2p-dtu1-soft-s5-0053 (voxel pinned 0.00509749878) p90 8.882 r5 .589 F5 .609 vs soft-s.25 p90 9.38 r5 .606 F5 .599 - mixed/small",
+      "scan6": "runs/w2p-dtu6-soft-s5-0054 (voxel pinned 0.00636978271) p90 7.713 r5 .758 F5 .737 vs soft-s.25 p90 8.00 r5 .736 F5 .718 - small gain",
+      "probe": "benchmarks/w2/w2p-dtu1-soft-s5-probe-summary.json, w2p-dtu6-soft-s5-probe-summary.json (worker exit 0, 0 timeouts/errors both lanes)",
+      "scores": "benchmarks/w2/w2p-dtu1-soft-s5-score.json, w2p-dtu6-soft-s5-score.json"
+    },
+    "verdict": "measured blocker: W1 per-camera pose error (rot <=0.86deg, center residual <=7.8mm) drives consistency rejections and surface displacement; stereo resolution and fusion excluded by controls. No W2 correction clears the gates without a W1 change; soft arm remains best unpromoted candidate; defaults unchanged",
+    "v1_report_preserved_at": "runs/w2-coverage-diagnostic/REPORT-v1.md (REPORT.md now holds v2)",
+    "v1_attribution_status": "SUPERSEDED by coverage_loss_checkpoint_v2: the v1 'cameras dominate via 37px > 20px tolerance / vote camera-z 15-33mm' attribution mixed px with a camera-z tolerance and mixed stereo depth into the pose vote; corrected pure-pose vote term is 0.000 mm. v1 scale-0.5 control results and the W1-pose blocker verdict are retained."
+  },
+  "coverage_loss_checkpoint_v2": {
+    "recorded_utc": "2026-12-02T01:19Z",
+    "report": "runs/w2-coverage-diagnostic/REPORT.md",
+    "diagnostic": "runs/w2-coverage-diagnostic/diagnostic2.py -> diag2-scan1.json, diag2-scan6.json; runs/w2-coverage-diagnostic/pose_vs_dz.py -> pose-vs-dz-scan1.json, pose-vs-dz-scan6.json; summarize2.py",
+    "v1_preserved": [
+      "runs/w2-coverage-diagnostic/REPORT-v1.md",
+      "runs/w2-coverage-diagnostic/diagnostic-v1.py",
+      "runs/w2-coverage-diagnostic/diag-scan1-v1.json",
+      "runs/w2-coverage-diagnostic/diag-scan6-v1.json",
+      "runs/w2-coverage-diagnostic/diagnostic_v1.py"
+    ],
+    "fixes": [
+      "F1 px-vs-camera-z unit mismatch fixed (tolerance 4.40/4.23 mm in camera-z)",
+      "F2 proxy vote no longer mixes stereo depth into the pose term",
+      "F3 near-surface support uses any <=tol observation, not first valid in 5x5",
+      "F4 scorer-identical 3000 samples via fresh random.Random(12345); D4 recall@5 reproduces scorer exactly (auto .8213/.8880, r3c .5323/.5590, soft .6063/.7363, cal_base .9707/.9670, cal_r3c .9833/.9783)"
+    ],
+    "scan1": {
+      "pose_vote_term_mm": 0.0,
+      "map_vote_z_med_mm": 37.3,
+      "raw_hit": 0.993,
+      "refined_near_tol_native_vs_cal": [
+        0.276,
+        0.594
+      ],
+      "refined_dz_med_native_vs_cal_mm": [
+        25.6,
+        4.97
+      ],
+      "consistent_dz_med_native_vs_cal_mm": [
+        6.44,
+        1.14
+      ],
+      "hard_kept_native_vs_cal": [
+        0.326,
+        0.383
+      ],
+      "near_tol_any_view_native_vs_cal": [
+        0.528,
+        0.847
+      ],
+      "recall5_auto_r3c_soft_cal": [
+        0.821,
+        0.532,
+        0.606,
+        0.971
+      ],
+      "pearson_dz_vs_center_rot": [
+        0.59,
+        0.24
+      ]
+    },
+    "scan6": {
+      "pose_vote_term_mm": 0.0,
+      "map_vote_z_med_mm": 32.4,
+      "raw_hit": 0.994,
+      "refined_near_tol_native_vs_cal": [
+        0.228,
+        0.62
+      ],
+      "refined_dz_med_native_vs_cal_mm": [
+        19.6,
+        4.07
+      ],
+      "consistent_dz_med_native_vs_cal_mm": [
+        8.19,
+        1.22
+      ],
+      "hard_kept_native_vs_cal": [
+        0.379,
+        0.42
+      ],
+      "near_tol_any_view_native_vs_cal": [
+        0.531,
+        0.835
+      ],
+      "recall5_auto_r3c_soft_cal": [
+        0.888,
+        0.559,
+        0.736,
+        0.967
+      ],
+      "pearson_dz_vs_center_rot": [
+        0.27,
+        0.1
+      ]
+    },
+    "conclusion": "QUALIFIED: raw maps cover 98.6-99.3% of truth samples in every arm (raw coverage is not the loss); native per-view depth support is weaker (near-tol any-view 52.8-53.1% vs 83.5-84.7% calibrated; refined-feed dz median 19.6-25.6 mm vs 4.1-5.0 mm) under approximate scan visibility, and mesh recall follows (.53-.74 native vs .97-.98 cal). This shows weaker pre-fusion depth support under native cameras but does NOT isolate extrinsics vs intrinsics vs search vs fusion (calibrated arms change all of them); see supervisor_qualification and runs/w2-camera-depth-control/.",
+    "blocker": "W1 per-camera pose error degrading depth maps; no W2 correction clears the gates without a W1 change; --consistency-soft remains best unpromoted candidate; defaults unchanged",
+    "next_experiment": "offline per-pixel sweep-cost/dz decomposition on the same pixels with native poses vs Sim(3)-to-rig-aligned poses as an evaluation-only perturbation, to split pose-driven vs appearance-driven dz; plus per-view Pearson on refined feeds with denser visibility buffer",
+    "offline_cpu_only": true,
+    "supervisor_qualification": "2026-12-02 supervisor review: (1) the pure-pose vote term 0.000 mm is algebraic (same-model round-trip is self-consistent for any cameras) and cannot attribute the loss; (2) the calibrated-vs-native contrast changes intrinsics, depth-search window and voxel together with extrinsics, so it does not prove W1 pose dominance nor exclude stereo search or fusion. The ten v2 mesh recall rows were independently checked against the frozen scores; the W2 baseline doc carries the replaced causal claim. Discriminating follow-up: controlled native/rig extrinsics x intrinsics factor experiment in runs/w2-camera-depth-control/ (see spec 'Controlled camera and depth search experiment')."
+  },
+  "camera_depth_control": {
+    "recorded_utc": "2026-12-02T02:05Z",
+    "plan": "runs/w2-camera-depth-control/PLAN.md",
+    "report": "runs/w2-camera-depth-control/REPORT.md",
+    "raw": [
+      "runs/w2-camera-depth-control/raw-scan1.json",
+      "runs/w2-camera-depth-control/raw-scan6.json"
+    ],
+    "results": "runs/w2-camera-depth-control/results.json",
+    "seam": "tools/camdepth_control.cpp (EXCLUDE_FROM_ALL target arcmesh_camdepth_control) reusing production arcmesh::sweepPlanes + loadLevelView; CPU-only; no product command received rig/scan data; self-test RUN_EXIT_0 (known geometry 97.1% valid median dz 0.0066, gauge-invariance exact, 1-deg single-source perturbation changes 87.6% of pixels, fixed-camera 0.2 depth error resolved); build CMAKE_EXIT_0; both scan runs RUN_EXIT_0",
+    "arms": "nn=native-ext(sim3-mapped)x native-RADIAL, nr=native-ext x rig-PINHOLE, rn=rig-ext x native-RADIAL, rr=rig-ext x rig-PINHOLE; frozen: same RGB/views/sources(2 nearest by native centers)/scale 0.25/64 planes/patch 2/min-support 1, window = native sparse-quantile interval x sim3 scale for ALL arms, N=3000 scorer-identical samples (seed 12345)",
+    "scan1": {
+      "nn": {
+        "valid_rate": 0.9906963542323703,
+        "within5_all": 0.2564337075816829,
+        "within5_inwindow": 0.3432720065491835,
+        "dz_median_mm": 20.747477028230378,
+        "dz_inwindow_median_mm": 11.988939721847657,
+        "window_misses": 8499,
+        "missing_predictions": 295,
+        "n_inbounds": 31708,
+        "sweep_seconds": 65.3872333
+      },
+      "nr": {
+        "valid_rate": 0.993383885683212,
+        "within5_all": 0.28062596296184406,
+        "within5_inwindow": 0.37279123036649214,
+        "dz_median_mm": 19.97440369563111,
+        "dz_inwindow_median_mm": 8.285257320495703,
+        "window_misses": 8653,
+        "missing_predictions": 219,
+        "n_inbounds": 33101,
+        "sweep_seconds": 59.544529200000014
+      },
+      "rn": {
+        "valid_rate": 0.9902498667586294,
+        "within5_all": 0.19650750854312318,
+        "within5_inwindow": 0.2640054822682885,
+        "dz_median_mm": 27.555047420293135,
+        "dz_inwindow_median_mm": 15.34056936236658,
+        "window_misses": 8549,
+        "missing_predictions": 311,
+        "n_inbounds": 31897,
+        "sweep_seconds": 65.1099829
+      },
+      "rr": {
+        "valid_rate": 0.9944113935460609,
+        "within5_all": 0.47878733249203775,
+        "within5_inwindow": 0.6360968451944241,
+        "dz_median_mm": 6.2726655770491675,
+        "dz_inwindow_median_mm": 2.1477308686218066,
+        "window_misses": 8748,
+        "missing_predictions": 186,
+        "n_inbounds": 33282,
+        "sweep_seconds": 59.484678800000005
+      }
+    },
+    "scan6": {
+      "nn": {
+        "valid_rate": 0.9929677819083024,
+        "within5_all": 0.2367100371747212,
+        "within5_inwindow": 0.3011664043265932,
+        "dz_median_mm": 15.447784223183135,
+        "dz_inwindow_median_mm": 10.461675788363323,
+        "window_misses": 7503,
+        "missing_predictions": 227,
+        "n_inbounds": 32280,
+        "sweep_seconds": 66.302699
+      },
+      "nr": {
+        "valid_rate": 0.9946262240267495,
+        "within5_all": 0.2891091473608789,
+        "within5_inwindow": 0.367437894818432,
+        "dz_median_mm": 15.850159655982509,
+        "dz_inwindow_median_mm": 8.306588103068862,
+        "window_misses": 7693,
+        "missing_predictions": 180,
+        "n_inbounds": 33496,
+        "sweep_seconds": 60.372138500000005
+      },
+      "rn": {
+        "valid_rate": 0.9939078797575459,
+        "within5_all": 0.1761484262022707,
+        "within5_inwindow": 0.22555066079295155,
+        "dz_median_mm": 20.00970199935182,
+        "dz_inwindow_median_mm": 13.426440567217242,
+        "window_misses": 7531,
+        "missing_predictions": 198,
+        "n_inbounds": 32501,
+        "sweep_seconds": 66.05341580000001
+      },
+      "rr": {
+        "valid_rate": 0.9950993495500312,
+        "within5_all": 0.5148356054530874,
+        "within5_inwindow": 0.6549940156750704,
+        "dz_median_mm": 4.255887792285932,
+        "dz_inwindow_median_mm": 2.1591509281173558,
+        "window_misses": 7768,
+        "missing_predictions": 165,
+        "n_inbounds": 33669,
+        "sweep_seconds": 59.9207247
+      }
+    },
+    "finding": "Strong interaction, consistent across both scans: only the joint camera-set swap nn->rr improves paired depth (within5_inwindow .343->.636 scan1, .301->.655 scan6; dz median 20.7->6.3 / 15.4->4.3 mm). Single-factor swaps do not (nr ~ nn; rn worse than nn). Window misses (~27% of in-bounds, disclosed) and valid rates (~.99) are arm-invariant, so the search window and raw coverage are not the gap. The gap is carried by the JOINT native camera set (W1 per-camera pose+distortion quality), not separable into extrinsics-only vs intrinsics-only at this seam. Depth-only result; no mesh/release claim.",
+    "next": "W1-side joint per-camera calibration polish (rotation/center/distortion) on these objects; no W2 sweep/window change justified; --consistency-soft remains best unpromoted candidate; defaults unchanged"
+  },
+  "w1pp_soft_preset_checkpoint": {
+    "recorded_utc": "2026-12-02T03:40Z",
+    "report": "runs/w1-dense-calibration-soft/REPORT.md",
+    "bulky_artifacts": "D:/ARCMesh-w2-w1pp-soft/ (E: was 100% full mid-checkpoint; first attempt failed on disk-full, retained as failed-attempt-E-full-* in the report dir)",
+    "runs": {
+      "recon-scan1-pp-soft": {
+        "dir": "D:/ARCMesh-w2-w1pp-soft/recon-scan1-pp-soft",
+        "mesh_sha256": "a7c42efc9a41b68a645bbe53115592e66a4dc31fbb3af59d2cdecc78ca4b2577",
+        "wall_s": 27.23,
+        "ok": true,
+        "voxel_derived": 0.005682514284379039,
+        "voxel_mm_eval": 1.911220032164126,
+        "probe": "desktop-probe-20261202T032706Z-7b202e54 exit 0, load 303/304 per lane 0/0"
+      },
+      "recon-scan6-pp-soft": {
+        "dir": "D:/ARCMesh-w2-w1pp-soft/recon-scan6-pp-soft",
+        "mesh_sha256": "d5cc1c49a83cbdd621147f6a995c0983dd39068904e46ae121d30b8594b20790",
+        "wall_s": 27.31,
+        "ok": true,
+        "voxel_derived": 0.007057787039617052,
+        "voxel_mm_eval": 1.9131209059623682,
+        "probe": "desktop-probe-20261202T032758Z-46065298 exit 0, 303/303, 0/0"
+      },
+      "recon-scan1-pp-soft-vmatch": {
+        "voxel_mm_eval": 1.7077074158599734,
+        "mesh_sha256": "6e1e303d3ef37011e02d27187eb9ab19371d484ed3cfa03ff339d2e8ea714bd7",
+        "probe_exit": 0,
+        "load": "323/323 0/0"
+      },
+      "recon-scan6-pp-soft-vmatch": {
+        "voxel_mm_eval": 1.720801650445613,
+        "mesh_sha256": "c5b0ae4bf7fb4f62270991b78477d07aaa48683ea5c232d39dc402c9720bc2f7",
+        "probe_exit": 0,
+        "load": "324/323 0/0"
+      }
+    },
+    "scores_frozen_proxy_sim3_aligned": {
+      "scan1": {
+        "native_soft": {
+          "acc_p90": 9.382,
+          "comp_med": 3.756,
+          "p5": 0.591,
+          "r5": 0.6063,
+          "f5": 0.5986
+        },
+        "pp_soft_auto_voxel": {
+          "acc_med": 1.788,
+          "acc_p90": 6.326,
+          "comp_med": 1.296,
+          "p5": 0.7587,
+          "r5": 0.951,
+          "f5": 0.844,
+          "cens": 0
+        },
+        "pp_soft_vmatch": {
+          "acc_p90": 5.728,
+          "comp_med": 1.271,
+          "p5": 0.8173,
+          "r5": 0.9533,
+          "f5": 0.8801,
+          "cens": 0
+        },
+        "pp_automatic_W1": {
+          "acc_p90": 82.858,
+          "r5": 0.9917,
+          "f5": 0.5207
+        },
+        "native_automatic": {
+          "acc_p90": 78.32,
+          "r5": 0.821,
+          "f5": 0.388
+        }
+      },
+      "scan6": {
+        "native_soft": {
+          "acc_p90": 7.997,
+          "comp_med": 2.698,
+          "p5": 0.701,
+          "r5": 0.7363,
+          "f5": 0.7182
+        },
+        "pp_soft_auto_voxel": {
+          "acc_med": 1.728,
+          "acc_p90": 4.853,
+          "comp_med": 1.294,
+          "p5": 0.911,
+          "r5": 0.9543,
+          "f5": 0.9322,
+          "cens": 1
+        },
+        "pp_soft_vmatch": {
+          "acc_p90": 4.36,
+          "comp_med": 1.225,
+          "p5": 0.932,
+          "r5": 0.9567,
+          "f5": 0.9442,
+          "cens": 1
+        },
+        "pp_automatic_W1": {
+          "acc_p90": 63.069,
+          "r5": 0.9867,
+          "f5": 0.6089
+        },
+        "native_automatic": {
+          "acc_p90": 56.89,
+          "r5": 0.888,
+          "f5": 0.545
+        }
+      }
+    },
+    "gates": "pp-soft passes frozen dev target on both scans (p90<=10mm: 6.33/4.85; rec@5>=0.95: 0.951/0.954) and the correction criteria vs native automatic; matched-voxel diagnostics also pass (5.73/4.36, 0.953/0.957) so the ~11% eval-frame voxel disparity is not the cause",
+    "outcome": "NOT a promotion: pp models are opt-in W1 dev evidence; wide30/dense18 rotation-gate regressions from runs/w1-dense-calibration/REPORT.md stand and a DTU gain cannot override them; defaults unchanged; T034 paused",
+    "side_effects": "scan1 view 10 sources changed 1,3 -> 1,8 (11/12 identical); automatic windows shifted slightly; derived voxels 0.0056825/0.0070578 native (1.911/1.913 mm eval) vs baseline 1.708/1.721 mm"
+  }
+}

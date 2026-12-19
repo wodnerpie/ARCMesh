@@ -1,0 +1,808 @@
+diff --git a/src/geometry/marching_cubes.h b/tools/w53_conflict_local/overlay/geometry/marching_cubes.h
+index c904755..d8c62f0 100644
+--- a/src/geometry/marching_cubes.h
++++ b/tools/w53_conflict_local/overlay/geometry/marching_cubes.h
+@@ -64,6 +64,16 @@ struct MeshStats {
+     std::size_t sharedFaceFallbacks = 0; // loops triangulated by fallback fan (flag on only)
+     std::size_t diagonalInfeasibleLoops = 0; // loops with no legal triangulation at all (DP)
+     std::size_t diagonalFanSplits = 0; // edges where two opposite supported cells were separated
++    // W53 conflict-local candidate telemetry (zero unless conflictLocalTriangulation is on).
++    std::size_t conflictLoops = 0;          // DP-infeasible loops entering joint resolution
++    std::size_t conflictResolvedLoops = 0;  // conflict loops assigned a joint triangulation
++    std::size_t conflictClusters = 0;       // joint-resolution clusters (see report)
++    std::size_t conflictMaxClusterLoops = 0;
++    std::size_t conflictSharedFaceDiagonals = 0; // SF diagonals chosen in conflict loops
++    std::size_t conflictWindingLoops = 0;   // feasible loops retriangulated for winding/degenerate gain
++    std::size_t conflictChangedLoops = 0;   // loops whose chosen triangles differ from the guarded baseline
++    std::size_t conflictChangedTriangles = 0; // chosen triangles absent from the guarded baseline
++    std::size_t conflictSearchNodes = 0;    // joint backtracking node visits
+     std::size_t degenerateTriangles = 0;
+     double seconds = 0.0;
+ };
+@@ -107,6 +117,18 @@ struct MarchingCubesOptions {
+     // takes the lower offset. Default off preserves historical output exactly.
+     bool splitDiagonalEdgeFans = false;
+     double diagonalFanOffset = 0.02; // fraction of one voxel edge, (0, 0.25]
++    // W53 candidate (default off = untouched legacy/guarded behaviour). When on, every
++    // loop is first triangulated as in guarded mode (shared-face diagonals forbidden).
++    // A feasible loop keeps that triangulation unless it is winding-incoherent or
++    // degenerate, in which case the best shared-face-free triangulation (same cost
++    // tuple) replaces it. A DP-infeasible loop never falls back to the fan: infeasible
++    // loops that could contend for a shared-face diagonal are clustered and resolved
++    // jointly (deterministic backtracking minimising degenerate, shared-face-diagonal,
++    // and winding-incoherence costs; no shared-face diagonal may be used by two loops).
++    // If no joint assignment exists within conflictSearchBudget node visits, extraction
++    // throws with per-loop telemetry (fail closed) instead of emitting a fan.
++    bool conflictLocalTriangulation = false;
++    std::size_t conflictSearchBudget = 4000000; // joint-search node visits; 0 fails any cluster
+ };
+ 
+ // Asymptotic decider (Nielson and Hamann 1991) for one bilinear face: the value
+diff --git a/src/geometry/marching_cubes.cpp b/tools/w53_conflict_local/overlay/geometry/marching_cubes.cpp
+index d18d540..7fff6f0 100644
+--- a/src/geometry/marching_cubes.cpp
++++ b/tools/w53_conflict_local/overlay/geometry/marching_cubes.cpp
+@@ -163,6 +163,55 @@ private:
+     [[nodiscard]] std::uint32_t vertexFor(const EdgeKey& key, FanSide fan);
+     void emitTriangle(std::uint32_t a, std::uint32_t b, std::uint32_t c);
+ 
++    // W53 conflict-local candidate: deferred loop records and joint resolution.
++public:
++    struct TriChoice {
++        std::array<std::array<int, 3>, 10> tris{};
++        int triCount = 0;
++        void add(int a, int b, int c) { tris[static_cast<std::size_t>(triCount++)] = {a, b, c}; }
++    };
++    struct LoopRecord {
++        std::array<std::int64_t, 3> cell{};
++        std::vector<int> loopEdges;
++        std::vector<std::uint32_t> verts;
++        std::vector<EdgeKey> keys;
++        TriChoice baseline;
++        TriChoice chosen;
++        bool conflict = false;
++    };
++    struct ScoredTri {
++        TriChoice choice;
++        int degenerate = 0;
++        int sfCount = 0;
++        int signBoundary = 0;
++        int minorityFlips = 0;
++        double minorityWeighted = 0.0;
++        std::vector<std::pair<int, int>> diagPos;
++        std::vector<std::pair<EdgeKey, EdgeKey>> sfKeys;
++    };
++private:
++    [[nodiscard]] ScoredTri scoreChoice(const LoopRecord& record, const TriChoice& choice) const;
++    [[nodiscard]] std::vector<ScoredTri> enumerateTriangulations(const LoopRecord& record,
++                                                                   bool sfFreeOnly) const;
++    [[nodiscard]] TriChoice baselineChoice(const std::vector<int>& loopEdges,
++                                           bool& feasible) const;
++    [[nodiscard]] static std::size_t changedTriangleCount(const LoopRecord& record,
++                                                          const TriChoice& chosen,
++                                                          const TriChoice& baseline);
++    struct LoopEdgeOwner {
++        int recordIdx = -1;
++        int posA = -1;
++        int posB = -1;
++    };
++    using LoopEdgeOwnerMap =
++        std::map<std::pair<EdgeKey, EdgeKey>, std::vector<LoopEdgeOwner>>;
++    [[nodiscard]] bool triangleFlip(const LoopRecord& record,
++                                    const std::array<int, 3>& tri) const;
++    [[nodiscard]] int incidentMisorientedCount(int recordIdx, const TriChoice& choice,
++                                               const LoopEdgeOwnerMap& owners) const;
++    void resolveStoredLoops();
++    void emitStoredLoops();
++
+     const FusionResult& field_;
+     MarchingCubesOptions options_;
+     std::int64_t blockSize_ = 1;
+@@ -170,6 +219,7 @@ private:
+     MeshStats stats_;
+     std::map<std::pair<EdgeKey, std::uint8_t>, std::uint32_t> vertexIds_;
+     std::set<std::array<std::int64_t, 3>> extractedCells_;
++    std::vector<LoopRecord> storedLoops_;
+     std::vector<MeshVertex> vertices_;
+     std::vector<std::array<std::uint32_t, 3>> triangles_;
+ };
+@@ -504,12 +554,19 @@ void Extractor::extractCell(const CellRecord& cell)
+         int length = 0;
+         int current = first;
+         int previous = -1;
++        std::vector<int> loopEdgeVec;
++        std::vector<std::uint32_t> loopVertVec;
++        std::vector<EdgeKey> loopKeyVec;
+         do {
+             visited[static_cast<std::size_t>(current)] = true;
+             loopEdges[static_cast<std::size_t>(length)] = current;
+-            loop[static_cast<std::size_t>(length++)] =
++            loopVertVec.push_back(
+                 vertexFor(keys[current], edgeFanSide(cell, keys[current],
+-                                                     kCubeEdges[static_cast<std::size_t>(current)].axis));
++                                                     kCubeEdges[static_cast<std::size_t>(current)].axis)));
++            loop[static_cast<std::size_t>(length)] = loopVertVec.back();
++            loopEdgeVec.push_back(current);
++            loopKeyVec.push_back(keys[current]);
++            ++length;
+             const int a = partner[static_cast<std::size_t>(current)][0];
+             const int b = partner[static_cast<std::size_t>(current)][1];
+             int next = -1;
+@@ -525,6 +582,23 @@ void Extractor::extractCell(const CellRecord& cell)
+             current = next;
+         } while (current != first && length < 12);
+         ++stats_.crossingLoops;
++        if (options_.conflictLocalTriangulation) {
++            LoopRecord record;
++            record.cell = {cell.x, cell.y, cell.z};
++            record.loopEdges = loopEdgeVec;
++            record.verts = loopVertVec;
++            record.keys = loopKeyVec;
++            bool feasible = true;
++            record.baseline = baselineChoice(loopEdgeVec, feasible);
++            record.chosen = record.baseline;
++            record.conflict = !feasible && length > 3;
++            if (record.conflict) {
++                ++stats_.diagonalInfeasibleLoops;
++                ++stats_.conflictLoops;
++            }
++            storedLoops_.push_back(std::move(record));
++            continue;
++        }
+         if ((options_.forbidSharedFaceDiagonals || options_.strictNoSharedFaceDiagonals) &&
+             length > 3) {
+             // Complete bounded triangulation search. A loop diagonal joining two
+@@ -627,6 +701,631 @@ void Extractor::extractCell(const CellRecord& cell)
+     }
+ }
+ 
++Extractor::ScoredTri Extractor::scoreChoice(const LoopRecord& record,
++                                            const TriChoice& choice) const
++{
++    ScoredTri scored;
++    scored.choice = choice;
++    const int n = static_cast<int>(record.verts.size());
++    std::vector<int> flip(static_cast<std::size_t>(choice.triCount), 0);
++    std::vector<double> weight(static_cast<std::size_t>(choice.triCount), 0.0);
++    int flipCount = 0;
++    double flipWeight = 0.0;
++    double nonFlipWeight = 0.0;
++    for (int t = 0; t < choice.triCount; ++t) {
++        const auto& tri = choice.tris[static_cast<std::size_t>(t)];
++        const Vec3& pa = vertices_[record.verts[static_cast<std::size_t>(tri[0])]].position;
++        const Vec3& pb = vertices_[record.verts[static_cast<std::size_t>(tri[1])]].position;
++        const Vec3& pc = vertices_[record.verts[static_cast<std::size_t>(tri[2])]].position;
++        const Vec3 geometric = cross(pb - pa, pc - pa);
++        const Vec3 reference = vertices_[record.verts[static_cast<std::size_t>(tri[0])]].normal +
++                               vertices_[record.verts[static_cast<std::size_t>(tri[1])]].normal +
++                               vertices_[record.verts[static_cast<std::size_t>(tri[2])]].normal;
++        if (norm(geometric) <= kDegenerateAreaFactor * voxelSize_ * voxelSize_) {
++            ++scored.degenerate;
++        }
++        const double alignment = dot(geometric, reference);
++        flip[static_cast<std::size_t>(t)] = alignment < 0.0 ? 1 : 0;
++        const double denom = norm(geometric) * norm(reference);
++        weight[static_cast<std::size_t>(t)] = denom > 0.0 ? std::fabs(alignment) / denom : 1.0;
++        if (flip[static_cast<std::size_t>(t)]) {
++            ++flipCount;
++            flipWeight += weight[static_cast<std::size_t>(t)];
++        } else {
++            nonFlipWeight += weight[static_cast<std::size_t>(t)];
++        }
++    }
++    scored.minorityFlips = std::min(flipCount, choice.triCount - flipCount);
++    if (flipCount < choice.triCount - flipCount) {
++        scored.minorityWeighted = flipWeight;
++    } else if (flipCount > choice.triCount - flipCount) {
++        scored.minorityWeighted = nonFlipWeight;
++    } else {
++        scored.minorityWeighted = std::min(flipWeight, nonFlipWeight);
++    }
++    std::map<std::pair<int, int>, int> diagFirstTri;
++    std::set<std::pair<int, int>> diagonals;
++    for (int t = 0; t < choice.triCount; ++t) {
++        const auto& tri = choice.tris[static_cast<std::size_t>(t)];
++        for (int e = 0; e < 3; ++e) {
++            int a = tri[static_cast<std::size_t>(e)];
++            int b = tri[static_cast<std::size_t>((e + 1) % 3)];
++            if (a > b) std::swap(a, b);
++            const bool loopEdge = (b - a == 1) || (a == 0 && b == n - 1);
++            if (loopEdge) continue;
++            diagonals.insert({a, b});
++            const auto found = diagFirstTri.find({a, b});
++            if (found == diagFirstTri.end()) {
++                diagFirstTri[{a, b}] = t;
++            } else if (flip[static_cast<std::size_t>(t)] !=
++                       flip[static_cast<std::size_t>(found->second)]) {
++                ++scored.signBoundary;
++            }
++        }
++    }
++    scored.diagPos.assign(diagonals.begin(), diagonals.end());
++    for (const auto& diag : diagonals) {
++        const int ea = record.loopEdges[static_cast<std::size_t>(diag.first)];
++        const int eb = record.loopEdges[static_cast<std::size_t>(diag.second)];
++        if ((kEdgeFaceMask[static_cast<std::size_t>(ea)] &
++             kEdgeFaceMask[static_cast<std::size_t>(eb)]) == 0) {
++            continue;
++        }
++        ++scored.sfCount;
++        EdgeKey k1 = record.keys[static_cast<std::size_t>(diag.first)];
++        EdgeKey k2 = record.keys[static_cast<std::size_t>(diag.second)];
++        if (k2 < k1) std::swap(k1, k2);
++        scored.sfKeys.push_back({k1, k2});
++    }
++    return scored;
++}
++
++namespace {
++bool scoredTupleLess(const Extractor::ScoredTri& a, const Extractor::ScoredTri& b)
++{
++    if (a.degenerate != b.degenerate) return a.degenerate < b.degenerate;
++    if (a.sfCount != b.sfCount) return a.sfCount < b.sfCount;
++    if (a.signBoundary != b.signBoundary) return a.signBoundary < b.signBoundary;
++    if (a.minorityFlips != b.minorityFlips) return a.minorityFlips < b.minorityFlips;
++    if (std::fabs(a.minorityWeighted - b.minorityWeighted) > 1e-12) {
++        return a.minorityWeighted < b.minorityWeighted;
++    }
++    return false;
++}
++
++bool scoredLessFull(const Extractor::ScoredTri& a, const Extractor::ScoredTri& b)
++{
++    if (scoredTupleLess(a, b)) return true;
++    if (scoredTupleLess(b, a)) return false;
++    if (a.diagPos != b.diagPos) return a.diagPos < b.diagPos;
++    return a.choice.tris < b.choice.tris;
++}
++
++struct CostTuple {
++    int degenerate = 0;
++    int sf = 0;
++    int signBoundary = 0;
++    int minority = 0;
++    double weighted = 0.0;
++};
++
++bool costLess(const CostTuple& a, const CostTuple& b)
++{
++    if (a.degenerate != b.degenerate) return a.degenerate < b.degenerate;
++    if (a.sf != b.sf) return a.sf < b.sf;
++    if (a.signBoundary != b.signBoundary) return a.signBoundary < b.signBoundary;
++    if (a.minority != b.minority) return a.minority < b.minority;
++    if (std::fabs(a.weighted - b.weighted) > 1e-12) return a.weighted < b.weighted;
++    return false;
++}
++} // namespace
++
++std::vector<Extractor::ScoredTri> Extractor::enumerateTriangulations(
++    const LoopRecord& record, bool sfFreeOnly) const
++{
++    std::vector<ScoredTri> results;
++    const int n = static_cast<int>(record.verts.size());
++    if (n < 3) return results;
++    std::function<std::vector<TriChoice>(int, int)> gen =
++        [&](int i, int j) -> std::vector<TriChoice> {
++        std::vector<TriChoice> out;
++        if (j - i < 2) {
++            out.push_back(TriChoice{});
++            return out;
++        }
++        if (j - i == 2) {
++            TriChoice choice;
++            choice.add(i, i + 1, j);
++            out.push_back(choice);
++            return out;
++        }
++        for (int k = i + 1; k < j; ++k) {
++            const auto left = gen(i, k);
++            const auto right = gen(k, j);
++            for (const auto& l : left) {
++                for (const auto& r : right) {
++                    TriChoice choice;
++                    choice.add(i, k, j);
++                    for (int t = 0; t < l.triCount; ++t) {
++                        const auto& tri = l.tris[static_cast<std::size_t>(t)];
++                        choice.add(tri[0], tri[1], tri[2]);
++                    }
++                    for (int t = 0; t < r.triCount; ++t) {
++                        const auto& tri = r.tris[static_cast<std::size_t>(t)];
++                        choice.add(tri[0], tri[1], tri[2]);
++                    }
++                    out.push_back(choice);
++                }
++            }
++        }
++        return out;
++    };
++    for (const auto& choice : gen(0, n - 1)) {
++        ScoredTri scored = scoreChoice(record, choice);
++        if (sfFreeOnly && scored.sfCount > 0) continue;
++        results.push_back(std::move(scored));
++    }
++    std::sort(results.begin(), results.end(), scoredLessFull);
++    return results;
++}
++
++Extractor::TriChoice Extractor::baselineChoice(const std::vector<int>& loopEdges,
++                                               bool& feasible) const
++{
++    TriChoice choice;
++    const int length = static_cast<int>(loopEdges.size());
++    feasible = true;
++    if (length < 3) return choice;
++    if (length == 3) {
++        choice.add(0, 1, 2);
++        return choice;
++    }
++    const auto legalDiag = [&](int a, int b) {
++        return (kEdgeFaceMask[static_cast<std::size_t>(a)] &
++                kEdgeFaceMask[static_cast<std::size_t>(b)]) == 0;
++    };
++    std::array<std::array<bool, 12>, 12> memo{};
++    std::array<std::array<bool, 12>, 12> seen{};
++    const auto ok = [&](int i, int j) {
++        const int d = j - i;
++        if (d <= 1 || d == length - 1) return true;
++        return legalDiag(loopEdges[static_cast<std::size_t>(i)],
++                         loopEdges[static_cast<std::size_t>(j)]);
++    };
++    std::function<bool(int, int)> feas = [&](int i, int j) -> bool {
++        if (seen[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)]) {
++            return memo[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
++        }
++        seen[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] = true;
++        bool result = false;
++        if (j - i <= 2) {
++            result = true;
++        } else {
++            for (int k = i + 1; k < j; ++k) {
++                if (ok(i, k) && ok(k, j) && feas(i, k) && feas(k, j)) {
++                    result = true;
++                    break;
++                }
++            }
++        }
++        memo[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] = result;
++        return result;
++    };
++    feasible = feas(0, length - 1);
++    if (feasible) {
++        std::function<void(int, int)> collect = [&](int i, int j) {
++            if (j - i < 2) return;
++            if (j - i == 2) {
++                choice.add(i, i + 1, j);
++                return;
++            }
++            for (int k = i + 1; k < j; ++k) {
++                if (ok(i, k) && ok(k, j) && feas(i, k) && feas(k, j)) {
++                    choice.add(i, k, j);
++                    collect(i, k);
++                    collect(k, j);
++                    return;
++                }
++            }
++            for (int k = 1; k + 1 < length; ++k) choice.add(0, k, k + 1);
++        };
++        collect(0, length - 1);
++        return choice;
++    }
++    for (int k = 1; k + 1 < length; ++k) choice.add(0, k, k + 1);
++    return choice;
++}
++
++std::size_t Extractor::changedTriangleCount(const LoopRecord& record, const TriChoice& chosen,
++                                            const TriChoice& baseline)
++{
++    std::set<std::array<std::uint32_t, 3>> base;
++    for (int t = 0; t < baseline.triCount; ++t) {
++        std::array<std::uint32_t, 3> tri;
++        for (int e = 0; e < 3; ++e) {
++            tri[static_cast<std::size_t>(e)] =
++                record.verts[static_cast<std::size_t>(baseline.tris[static_cast<std::size_t>(t)][static_cast<std::size_t>(e)])];
++        }
++        std::sort(tri.begin(), tri.end());
++        base.insert(tri);
++    }
++    std::size_t changed = 0;
++    for (int t = 0; t < chosen.triCount; ++t) {
++        std::array<std::uint32_t, 3> tri;
++        for (int e = 0; e < 3; ++e) {
++            tri[static_cast<std::size_t>(e)] =
++                record.verts[static_cast<std::size_t>(chosen.tris[static_cast<std::size_t>(t)][static_cast<std::size_t>(e)])];
++        }
++        std::sort(tri.begin(), tri.end());
++        if (!base.count(tri)) ++changed;
++    }
++    return changed;
++}
++
++bool Extractor::triangleFlip(const LoopRecord& record,
++                             const std::array<int, 3>& tri) const
++{
++    const Vec3& pa = vertices_[record.verts[static_cast<std::size_t>(tri[0])]].position;
++    const Vec3& pb = vertices_[record.verts[static_cast<std::size_t>(tri[1])]].position;
++    const Vec3& pc = vertices_[record.verts[static_cast<std::size_t>(tri[2])]].position;
++    const Vec3 geometric = cross(pb - pa, pc - pa);
++    const Vec3 reference = vertices_[record.verts[static_cast<std::size_t>(tri[0])]].normal +
++                           vertices_[record.verts[static_cast<std::size_t>(tri[1])]].normal +
++                           vertices_[record.verts[static_cast<std::size_t>(tri[2])]].normal;
++    return dot(geometric, reference) < 0.0;
++}
++
++int Extractor::incidentMisorientedCount(int recordIdx, const TriChoice& choice,
++                                        const LoopEdgeOwnerMap& owners) const
++{
++    const LoopRecord& record = storedLoops_[static_cast<std::size_t>(recordIdx)];
++    const int n = static_cast<int>(record.verts.size());
++    int mis = scoreChoice(record, choice).signBoundary;
++    const auto findIncident = [&choice](int a, int b) {
++        for (int t = 0; t < choice.triCount; ++t) {
++            const auto& tri = choice.tris[static_cast<std::size_t>(t)];
++            bool hasA = false, hasB = false;
++            for (int e = 0; e < 3; ++e) {
++                hasA = hasA || tri[static_cast<std::size_t>(e)] == a;
++                hasB = hasB || tri[static_cast<std::size_t>(e)] == b;
++            }
++            if (hasA && hasB) return t;
++        }
++        return -1;
++    };
++    for (int i = 0; i < n; ++i) {
++        const int a = i;
++        const int b = (i + 1) % n;
++        const int t = findIncident(a, b);
++        if (t < 0) continue;
++        EdgeKey k1 = record.keys[static_cast<std::size_t>(a)];
++        EdgeKey k2 = record.keys[static_cast<std::size_t>(b)];
++        if (k2 < k1) std::swap(k1, k2);
++        const auto found = owners.find({k1, k2});
++        if (found == owners.end()) continue;
++        const LoopEdgeOwner* other = nullptr;
++        for (const auto& owner : found->second) {
++            if (owner.recordIdx != recordIdx) { other = &owner; break; }
++        }
++        if (!other) continue;
++        const LoopRecord& neighbour = storedLoops_[static_cast<std::size_t>(other->recordIdx)];
++        const std::uint32_t va = record.verts[static_cast<std::size_t>(a)];
++        const std::uint32_t vb = record.verts[static_cast<std::size_t>(b)];
++        const std::uint32_t na = neighbour.verts[static_cast<std::size_t>(other->posA)];
++        const std::uint32_t nb = neighbour.verts[static_cast<std::size_t>(other->posB)];
++        if (!((va == na && vb == nb) || (va == nb && vb == na))) continue; // split fans: no shared mesh edge
++        bool neighbourFound = false;
++        bool neighbourFlip = false;
++        for (int t2 = 0; t2 < neighbour.chosen.triCount; ++t2) {
++            const auto& tri = neighbour.chosen.tris[static_cast<std::size_t>(t2)];
++            bool hasA = false, hasB = false;
++            for (int e = 0; e < 3; ++e) {
++                hasA = hasA || tri[static_cast<std::size_t>(e)] == other->posA;
++                hasB = hasB || tri[static_cast<std::size_t>(e)] == other->posB;
++            }
++            if (hasA && hasB) {
++                neighbourFound = true;
++                neighbourFlip = triangleFlip(neighbour, tri);
++                break;
++            }
++        }
++        if (!neighbourFound) continue;
++        const bool candFlip = triangleFlip(record, choice.tris[static_cast<std::size_t>(t)]);
++        const std::uint32_t candFrom = candFlip ? vb : va;
++        const std::uint32_t candTo = candFlip ? va : vb;
++        const std::uint32_t neighFrom = neighbourFlip ? nb : na;
++        const std::uint32_t neighTo = neighbourFlip ? na : nb;
++        if (candFrom == neighFrom && candTo == neighTo) ++mis;
++    }
++    return mis;
++}
++
++void Extractor::resolveStoredLoops()
++{
++    // Feasible loops: preserve the guarded DP triangulation unless a strictly
++    // better (degenerate, shared-face, sign-boundary, minority) shared-face-free
++    // triangulation exists.
++    std::map<int, std::vector<ScoredTri>> refinementDomains;
++    for (int ri = 0; ri < static_cast<int>(storedLoops_.size()); ++ri) {
++        LoopRecord& record = storedLoops_[static_cast<std::size_t>(ri)];
++        if (record.conflict || record.verts.size() <= 3) continue;
++        const ScoredTri baseScore = scoreChoice(record, record.baseline);
++        if (baseScore.degenerate == 0 && baseScore.signBoundary == 0 &&
++            baseScore.sfCount == 0) {
++            continue;
++        }
++        auto domain = enumerateTriangulations(record, true);
++        if (domain.empty()) continue;
++        if (scoredTupleLess(domain.front(), baseScore)) {
++            record.chosen = domain.front().choice;
++        }
++        refinementDomains[ri] = std::move(domain);
++    }
++
++    // Conflict loops: enumerate every triangulation, cluster loops that can
++    // contend for a shared-face diagonal, and solve each cluster jointly.
++    std::vector<int> conflictIdx;
++    for (int i = 0; i < static_cast<int>(storedLoops_.size()); ++i) {
++        if (storedLoops_[static_cast<std::size_t>(i)].conflict) conflictIdx.push_back(i);
++    }
++    std::map<int, std::vector<ScoredTri>>& domains = refinementDomains;
++    if (!conflictIdx.empty()) {
++    std::map<int, std::set<std::pair<EdgeKey, EdgeKey>>> allSfKeys;
++    for (int idx : conflictIdx) {
++        auto domain = enumerateTriangulations(storedLoops_[static_cast<std::size_t>(idx)], false);
++        std::set<std::pair<EdgeKey, EdgeKey>> keys;
++        for (const auto& scored : domain) {
++            keys.insert(scored.sfKeys.begin(), scored.sfKeys.end());
++        }
++        allSfKeys[idx] = keys;
++        domains[idx] = std::move(domain);
++    }
++    std::map<int, int> parent;
++    for (int idx : conflictIdx) parent[idx] = idx;
++    std::function<int(int)> findRoot = [&](int x) {
++        int root = x;
++        while (parent[root] != root) root = parent[root];
++        while (parent[x] != x) {
++            const int next = parent[x];
++            parent[x] = root;
++            x = next;
++        }
++        return root;
++    };
++    for (std::size_t a = 0; a < conflictIdx.size(); ++a) {
++        for (std::size_t b = a + 1; b < conflictIdx.size(); ++b) {
++            const int ia = conflictIdx[a];
++            const int ib = conflictIdx[b];
++            bool share = false;
++            for (const auto& key : allSfKeys[ia]) {
++                if (allSfKeys[ib].count(key)) { share = true; break; }
++            }
++            if (!share) continue;
++            const int ra = findRoot(ia);
++            const int rb = findRoot(ib);
++            if (ra != rb) parent[rb] = ra;
++        }
++    }
++    std::map<int, std::vector<int>> clusters;
++    std::vector<int> clusterOrder;
++    for (int idx : conflictIdx) {
++        const int root = findRoot(idx);
++        if (!clusters.count(root)) clusterOrder.push_back(root);
++        clusters[root].push_back(idx);
++    }
++    const auto describeRecord = [](const LoopRecord& record) {
++        std::ostringstream message;
++        message << "cell (" << record.cell[0] << ',' << record.cell[1] << ',' << record.cell[2]
++                << ") len=" << record.loopEdges.size() << " cubeEdges:";
++        for (int edge : record.loopEdges) message << ' ' << edge;
++        message << " keys:";
++        for (const auto& key : record.keys) {
++            message << " (" << key.x << ',' << key.y << ',' << key.z << ',' << static_cast<int>(key.axis) << ')';
++        }
++        return message.str();
++    };
++    std::size_t clusterOrdinal = 0;
++    for (int root : clusterOrder) {
++        const auto& members = clusters[root];
++        ++clusterOrdinal;
++        ++stats_.conflictClusters;
++        stats_.conflictMaxClusterLoops =
++            std::max(stats_.conflictMaxClusterLoops, members.size());
++        std::set<std::pair<EdgeKey, EdgeKey>> used;
++        std::vector<TriChoice> current(members.size());
++        CostTuple partial;
++        CostTuple best;
++        bool haveBest = false;
++        bool budgetExceeded = false;
++        std::vector<TriChoice> bestChoices;
++        std::function<void(std::size_t)> dfs = [&](std::size_t pos) {
++            if (budgetExceeded) return;
++            ++stats_.conflictSearchNodes;
++            if (stats_.conflictSearchNodes > options_.conflictSearchBudget) {
++                budgetExceeded = true;
++                return;
++            }
++            if (haveBest && !costLess(partial, best)) return;
++            if (pos == members.size()) {
++                best = partial;
++                bestChoices = current;
++                haveBest = true;
++                return;
++            }
++            const int idx = members[pos];
++            for (const auto& cand : domains[idx]) {
++                bool bad = false;
++                for (const auto& key : cand.sfKeys) {
++                    if (used.count(key)) { bad = true; break; }
++                }
++                if (bad) continue;
++                for (const auto& key : cand.sfKeys) used.insert(key);
++                const CostTuple saved = partial;
++                partial.degenerate += cand.degenerate;
++                partial.sf += cand.sfCount;
++                partial.signBoundary += cand.signBoundary;
++                partial.minority += cand.minorityFlips;
++                partial.weighted += cand.minorityWeighted;
++                current[pos] = cand.choice;
++                dfs(pos + 1);
++                partial = saved;
++                for (const auto& key : cand.sfKeys) used.erase(key);
++                if (budgetExceeded) return;
++            }
++        };
++        dfs(0);
++        if (budgetExceeded || !haveBest) {
++            std::ostringstream message;
++            message << "w53 conflict-local: unresolved cluster " << clusterOrdinal
++                    << " loops=" << members.size()
++                    << (budgetExceeded ? " reason=search-budget-exceeded" : " reason=no-joint-assignment")
++                    << " budget=" << options_.conflictSearchBudget
++                    << " nodes=" << stats_.conflictSearchNodes << "; ";
++            for (int idx : members) {
++                message << describeRecord(storedLoops_[static_cast<std::size_t>(idx)]) << "; ";
++            }
++            message << "contested shared-face diagonals:";
++            std::map<std::pair<EdgeKey, EdgeKey>, int> keyCounts;
++            for (int idx : members) {
++                for (const auto& key : allSfKeys[idx]) ++keyCounts[key];
++            }
++            for (const auto& entry : keyCounts) {
++                if (entry.second < 2) continue;
++                const auto& k1 = entry.first.first;
++                const auto& k2 = entry.first.second;
++                message << " (" << k1.x << ',' << k1.y << ',' << k1.z << ',' << static_cast<int>(k1.axis)
++                        << ")-(" << k2.x << ',' << k2.y << ',' << k2.z << ',' << static_cast<int>(k2.axis) << ')';
++            }
++            throw std::runtime_error(message.str());
++        }
++        stats_.conflictSharedFaceDiagonals += static_cast<std::size_t>(best.sf);
++        for (std::size_t m = 0; m < members.size(); ++m) {
++            LoopRecord& record = storedLoops_[static_cast<std::size_t>(members[m])];
++            record.chosen = bestChoices[m];
++            ++stats_.conflictResolvedLoops;
++        }
++    }
++    } // if (!conflictIdx.empty())
++
++    // Neighbour-aware refinement (changed-candidate loops only): re-choose
++    // each loop's triangulation minimising misoriented edges incident to the
++    // loop (internal sign-boundaries plus shared loop edges against the
++    // neighbours' current choices), subject to the conflict loops' joint
++    // shared-face-diagonal exclusivity. Deterministic canonical order,
++    // at most four passes, stops when a pass changes nothing. Preserved
++    // loops are never touched.
++    {
++        LoopEdgeOwnerMap owners;
++        for (int ri = 0; ri < static_cast<int>(storedLoops_.size()); ++ri) {
++            const LoopRecord& record = storedLoops_[static_cast<std::size_t>(ri)];
++            const int n = static_cast<int>(record.verts.size());
++            for (int i = 0; i < n; ++i) {
++                const int a = i;
++                const int b = (i + 1) % n;
++                EdgeKey k1 = record.keys[static_cast<std::size_t>(a)];
++                EdgeKey k2 = record.keys[static_cast<std::size_t>(b)];
++                if (k2 < k1) std::swap(k1, k2);
++                owners[{k1, k2}].push_back({ri, a, b});
++            }
++        }
++        struct RefineCost {
++            int degenerate = 0;
++            int sf = 0;
++            int incidentMis = 0;
++            int signBoundary = 0;
++            int minority = 0;
++            double weighted = 0.0;
++            std::vector<std::pair<int, int>> diagPos;
++        };
++        const auto refineLess = [](const RefineCost& a, const RefineCost& b) {
++            if (a.degenerate != b.degenerate) return a.degenerate < b.degenerate;
++            if (a.sf != b.sf) return a.sf < b.sf;
++            if (a.incidentMis != b.incidentMis) return a.incidentMis < b.incidentMis;
++            if (a.signBoundary != b.signBoundary) return a.signBoundary < b.signBoundary;
++            if (a.minority != b.minority) return a.minority < b.minority;
++            if (std::fabs(a.weighted - b.weighted) > 1e-12) return a.weighted < b.weighted;
++            return a.diagPos < b.diagPos;
++        };
++        std::vector<int> refineIdx;
++        for (const auto& entry : refinementDomains) refineIdx.push_back(entry.first);
++        for (int pass = 0; pass < 4; ++pass) {
++            bool anyChange = false;
++            for (int ri : refineIdx) {
++                LoopRecord& record = storedLoops_[static_cast<std::size_t>(ri)];
++                std::set<std::pair<EdgeKey, EdgeKey>> otherSf;
++                if (record.conflict) {
++                    for (int oi = 0; oi < static_cast<int>(storedLoops_.size()); ++oi) {
++                        if (oi == ri || !storedLoops_[static_cast<std::size_t>(oi)].conflict) continue;
++                        const auto otherScore = scoreChoice(
++                            storedLoops_[static_cast<std::size_t>(oi)],
++                            storedLoops_[static_cast<std::size_t>(oi)].chosen);
++                        otherSf.insert(otherScore.sfKeys.begin(), otherScore.sfKeys.end());
++                    }
++                }
++                const auto makeCost = [&](const ScoredTri& scored) {
++                    RefineCost cost;
++                    cost.degenerate = scored.degenerate;
++                    cost.sf = scored.sfCount;
++                    cost.incidentMis = incidentMisorientedCount(ri, scored.choice, owners);
++                    cost.signBoundary = scored.signBoundary;
++                    cost.minority = scored.minorityFlips;
++                    cost.weighted = scored.minorityWeighted;
++                    cost.diagPos = scored.diagPos;
++                    return cost;
++                };
++                const ScoredTri currentScore = scoreChoice(record, record.chosen);
++                const RefineCost currentCost = makeCost(currentScore);
++                bool haveBest = false;
++                RefineCost bestCost;
++                TriChoice bestChoice;
++                for (const auto& cand : refinementDomains[ri]) {
++                    bool bad = false;
++                    for (const auto& key : cand.sfKeys) {
++                        if (otherSf.count(key)) { bad = true; break; }
++                    }
++                    if (bad) continue;
++                    const RefineCost cost = makeCost(cand);
++                    if (!haveBest || refineLess(cost, bestCost)) {
++                        bestCost = cost;
++                        bestChoice = cand.choice;
++                        haveBest = true;
++                    }
++                }
++                if (!haveBest) continue;
++                if (refineLess(bestCost, currentCost) &&
++                    changedTriangleCount(record, bestChoice, record.chosen) > 0) {
++                    record.chosen = bestChoice;
++                    anyChange = true;
++                }
++            }
++            if (!anyChange) break;
++        }
++        // Changed-triangle accounting against the guarded baseline, after
++        // all choices are final.
++        for (const auto& record : storedLoops_) {
++            const std::size_t changed =
++                changedTriangleCount(record, record.chosen, record.baseline);
++            stats_.conflictChangedTriangles += changed;
++            if (changed > 0) {
++                ++stats_.conflictChangedLoops;
++                if (!record.conflict) ++stats_.conflictWindingLoops;
++            }
++        }
++    }
++}
++
++void Extractor::emitStoredLoops()
++{
++    for (const auto& record : storedLoops_) {
++        for (int t = 0; t < record.chosen.triCount; ++t) {
++            const auto& tri = record.chosen.tris[static_cast<std::size_t>(t)];
++            emitTriangle(record.verts[static_cast<std::size_t>(tri[0])],
++                         record.verts[static_cast<std::size_t>(tri[1])],
++                         record.verts[static_cast<std::size_t>(tri[2])]);
++        }
++    }
++}
++
+ Mesh Extractor::run()
+ {
+     const auto start = std::chrono::steady_clock::now();
+@@ -698,6 +1397,10 @@ Mesh Extractor::run()
+         ++stats_.cellsExtracted;
+         extractCell(cell);
+     }
++    if (options_.conflictLocalTriangulation) {
++        resolveStoredLoops();
++        emitStoredLoops();
++    }
+ 
+     // Sort/reduce/remap: vertices were created in cell order, so rebuild them in
+     // canonical edge-key order and remap the triangle indices.
+@@ -752,6 +1455,10 @@ Mesh extractSurface(const FusionResult& field, const MarchingCubesOptions& optio
+         throw std::invalid_argument(
+             "diagonalFanOffset must be in (0, 0.25] when splitDiagonalEdgeFans is on.");
+     }
++    if (options.conflictLocalTriangulation && options.strictNoSharedFaceDiagonals) {
++        throw std::invalid_argument(
++            "conflictLocalTriangulation and strictNoSharedFaceDiagonals are mutually exclusive.");
++    }
+     Extractor extractor(field, options);
+     return extractor.run();
+ }

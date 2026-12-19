@@ -1,0 +1,180 @@
+{
+ "source": "https://roboimagedata2.compute.dtu.dk/data/MVS/SampleSet.zip",
+ "zip_total_bytes": 6905656531,
+ "zip_etag": "19b9bf4d3-5652d3a88539d",
+ "zip_last_modified": "2018-02-14",
+ "access": "bounded HTTP range reads (206 verified Content-Range + ETag), central directory 2115 members at offset 6905362731",
+ "attribution": "Jensen, Dahl, Vogiatzis, Tola, Aanaes, 'Large Scale Multi-view Stereopsis Evaluation', CVPR 2014 (citeware per ReadMe.txt; CVPR2014bib.txt); local personal-project evaluation only, no redistribution",
+ "scan": "scan1, light setting 3 (most diffuse, per ReadMe '_3_')",
+ "members_extracted": "49x pos_XXX.txt calibration, 12x clean_XXX_3_r5000.png, ObsMask1_10.mat, Plane1.mat, Points/stl/stl001_total.ply (74 MB, 2880879 points, binary_little_endian float xyz+normals, mm)",
+ "views_pinned": [
+  1,
+  5,
+  9,
+  13,
+  17,
+  21,
+  25,
+  29,
+  33,
+  37,
+  41,
+  45
+ ],
+ "image_size": [
+  1600,
+  1200
+ ],
+ "units": "mm, world frame = structured-light (left camera) frame; pos_*.txt P maps world mm -> 1-based image pixels",
+ "declared_depth_bounds_mm": [
+  345.0597039263788,
+  909.7028558059077
+ ],
+ "obs_region": "predeclared NON-OFFICIAL dev proxy: completeness over stl points above the ground plane (Plane1.mat P, P'*[Q;1]>0, official completeness convention), accuracy over all mesh samples (official accuracy additionally requires the 3D ObsMask from ObsMask1_10.mat, kept in truth/); MaxDist 60 mm search cap, 20 mm outlier clip per ComputeStat_web.m",
+ "verify": {
+  "1": {
+   "n": 29700,
+   "inside": 25850,
+   "u_range": [
+    -440.5022585955349,
+    1376.262375225754
+   ],
+   "v_range": [
+    -91.67972456721667,
+    1823.252840179801
+   ]
+  },
+  "5": {
+   "n": 29700,
+   "inside": 27418,
+   "u_range": [
+    359.78863104306043,
+    2184.1220576807796
+   ],
+   "v_range": [
+    -267.4110305998302,
+    1675.5758522061458
+   ]
+  },
+  "9": {
+   "n": 29700,
+   "inside": 27994,
+   "u_range": [
+    -203.50529550819655,
+    1857.740986564691
+   ],
+   "v_range": [
+    -19.604823568801937,
+    1466.7620871553415
+   ]
+  },
+  "13": {
+   "n": 29700,
+   "inside": 25224,
+   "u_range": [
+    -637.2138063740512,
+    1559.5985055470703
+   ],
+   "v_range": [
+    52.99631059856687,
+    1682.0532900651467
+   ]
+  },
+  "17": {
+   "n": 29700,
+   "inside": 27675,
+   "u_range": [
+    -62.590544244214236,
+    2036.5156917122476
+   ],
+   "v_range": [
+    -8.262139039149282,
+    1527.49801180806
+   ]
+  },
+  "21": {
+   "n": 29700,
+   "inside": 26268,
+   "u_range": [
+    259.090207098551,
+    2316.2446744580875
+   ],
+   "v_range": [
+    25.2671900442324,
+    1740.9613318141928
+   ]
+  },
+  "25": {
+   "n": 29700,
+   "inside": 27109,
+   "u_range": [
+    -313.1217049289781,
+    1866.314008347102
+   ],
+   "v_range": [
+    54.94565235520863,
+    1636.0457842513415
+   ]
+  },
+  "29": {
+   "n": 29700,
+   "inside": 24458,
+   "u_range": [
+    -998.0890746275057,
+    1397.689910883117
+   ],
+   "v_range": [
+    123.99341372614984,
+    1831.6502480854401
+   ]
+  },
+  "33": {
+   "n": 29700,
+   "inside": 26706,
+   "u_range": [
+    -388.4156613497132,
+    1863.7953849585601
+   ],
+   "v_range": [
+    116.53699355632796,
+    1667.5379474667725
+   ]
+  },
+  "37": {
+   "n": 29700,
+   "inside": 26333,
+   "u_range": [
+    147.65825656290363,
+    2301.02954409322
+   ],
+   "v_range": [
+    101.4705902308895,
+    1719.092358702876
+   ]
+  },
+  "41": {
+   "n": 29700,
+   "inside": 26562,
+   "u_range": [
+    114.43695412214105,
+    2341.879041574751
+   ],
+   "v_range": [
+    167.55284268506927,
+    1689.365741608329
+   ]
+  },
+  "45": {
+   "n": 29700,
+   "inside": 26851,
+   "u_range": [
+    -434.84131066096626,
+    1894.9314591691311
+   ],
+   "v_range": [
+    172.34693518386095,
+    1645.9627605511803
+   ]
+  }
+ }
+}

@@ -1,8 +1,10 @@
 # ARC Mesh
 
-ARC Mesh is a planned native Windows photogrammetry engine for the Intel Arc A770. Its goal is to reconstruct textured triangle meshes from RGB photos using C++20 and SYCL, with all computation and model training on local hardware.
+ARC Mesh is a native Windows photogrammetry tool for one Intel Arc A770 16 GB: unordered RGB photographs in, a Blender-ready textured triangle mesh out, with all reconstruction and model training on local hardware in C++20 and SYCL/oneAPI.
 
-The project is in platform bring-up. Run `arcmesh doctor` to verify that the Arc A770 can execute a SYCL kernel on Level Zero.
+**Direction (settled 30 November 2026).** The first release reconstructs **small static objects** well; general-purpose scenes come later. Input is ordinary RGB photography — poses, intrinsics, masks, scale bars and capture metadata are optional, never required — and the product output is a textured GLB that opens in Blender. Object reconstruction quality is compared with RealityCapture under a protocol frozen on development captures before the held-out run; that is a target, not a claim yet. The desktop application comes after the reconstruction core and follows the workbench direction in [requirements](Docs/00_overview/requirements.md#product-and-release-scope), including an explicit choice between preserving measured gaps and exporting a watertight surface whose inferred triangles are flagged. See the [first-release workstreams](Docs/09_roadmap/milestones.md#first-release-object-reconstruction-workstreams).
+
+Platform bring-up and the geometry/learning foundations are verified through T033: `arcmesh doctor`, the checked-in environment lock, the A770 kernel suite, the sparse-TSDF → Marching Cubes → texture → GLB pipeline, the native tensor/autodiff reference and hash-SDF CPU/A770 parity are measured facts with committed evidence. T031–T033 are verified experiments rather than promoted features, and T034 (differentiable renderer) is paused by the owner. Run `arcmesh doctor` to verify that the Arc A770 can execute a SYCL kernel on Level Zero.
 
 ## Build on Windows
 

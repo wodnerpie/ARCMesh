@@ -1,0 +1,62 @@
+{
+  "runs/w2-base-140040/mesh.ply": {
+    "path": "runs/w2-base-140040/mesh.ply",
+    "vertices": 87232,
+    "triangles": 115206,
+    "components": 63170,
+    "largest_component_triangle_share": 0.0001,
+    "top10_components_triangle_share": 0.0011,
+    "components_ge_100_tris": 0,
+    "confidence": {
+      "min": 0.09211602061986923,
+      "p50": 0.3789166808128357,
+      "p95": 0.6405544579029083,
+      "max": 0.885851263999939
+    },
+    "bounds_size": [
+      39.076,
+      35.554,
+      47.048
+    ]
+  },
+  "runs/w2-eqv-143140/mesh.ply": {
+    "path": "runs/w2-eqv-143140/mesh.ply",
+    "vertices": 18155,
+    "triangles": 25053,
+    "components": 12798,
+    "largest_component_triangle_share": 0.0005,
+    "top10_components_triangle_share": 0.0042,
+    "components_ge_100_tris": 0,
+    "confidence": {
+      "min": 0.09190338850021362,
+      "p50": 0.247754767537117,
+      "p95": 0.6423533916473388,
+      "max": 0.8943485021591187
+    },
+    "bounds_size": [
+      11.109,
+      12.077,
+      10.675
+    ]
+  },
+  "runs/w2-obj-141031/mesh.ply": {
+    "path": "runs/w2-obj-141031/mesh.ply",
+    "vertices": 139934,
+    "triangles": 202846,
+    "components": 101163,
+    "largest_component_triangle_share": 0.0001,
+    "top10_components_triangle_share": 0.0006,
+    "components_ge_100_tris": 0,
+    "confidence": {
+      "min": 0.09115738421678543,
+      "p50": 0.24334373325109482,
+      "p95": 0.6091483861207965,
+      "max": 0.9011951088905334
+    },
+    "bounds_size": [
+      12.697,
+      13.704,
+      12.823
+    ]
+  }
+}

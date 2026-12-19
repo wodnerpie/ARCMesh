@@ -1,0 +1,9 @@
+{
+  "symmetric_mean_max": 0.05,
+  "symmetric_p95_max": 0.10,
+  "largest_face_fraction_min": 0.90,
+  "components_max": 20,
+  "volume_rel_max": 0.07,
+  "colour_mae_mean_max": 0.20,
+  "textured_recall_at_0.05_col0.20_min": 0.40
+}

@@ -579,6 +579,32 @@ inline arcmesh::Texture readTexture(const std::filesystem::path& path)
     return hash;
 }
 
+// Identity of a parsed mesh: every vertex (position, normal, confidence) and every triangle.
+// Keyed on the parsed content, not the file bytes, so a result can only be reused for the
+// mesh that was actually loaded — a mesh.ply that changed on disk during the load or the
+// charting cannot be accepted under a key that does not match the parsed vertices.
+[[nodiscard]] inline std::uint64_t meshDigest(const arcmesh::Mesh& mesh)
+{
+    std::uint64_t hash = 14695981039346656037ULL;
+    const auto mix = [&hash](const void* data, std::size_t bytes) {
+        hash = fnv1a(std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(data), bytes),
+                     hash);
+    };
+    for (const arcmesh::MeshVertex& vertex : mesh.vertices) {
+        mix(&vertex.position.x, sizeof(vertex.position.x));
+        mix(&vertex.position.y, sizeof(vertex.position.y));
+        mix(&vertex.position.z, sizeof(vertex.position.z));
+        mix(&vertex.normal.x, sizeof(vertex.normal.x));
+        mix(&vertex.normal.y, sizeof(vertex.normal.y));
+        mix(&vertex.normal.z, sizeof(vertex.normal.z));
+        mix(&vertex.confidence, sizeof(vertex.confidence));
+    }
+    for (const auto& triangle : mesh.triangles) {
+        mix(triangle.data(), sizeof(triangle));
+    }
+    return hash;
+}
+
 [[nodiscard]] inline std::string fileSha256(const std::filesystem::path& path)
 {
     const std::vector<std::uint8_t> bytes = detail::readWhole(path);

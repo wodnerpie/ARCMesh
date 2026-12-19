@@ -35,6 +35,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--render", default="")
     parser.add_argument("--expect-triangles", type=int, default=-1)
     parser.add_argument("--expect-vertices", type=int, default=-1)
+    parser.add_argument("--expect", choices=["any", "open", "closed"], default="any",
+                        help="closure expectation: 'open' requires boundary edges > 0 "
+                             "(Preserve gaps), 'closed' requires a closed, outward mesh "
+                             "(Make watertight)")
     parser.add_argument("--samples", type=int, default=24)
     parser.add_argument("--resolution", default="800x600")
     return parser.parse_args(argv)
@@ -314,6 +318,15 @@ def main() -> int:
     report["normal_mismatch_fraction"] = mismatch_fraction
     checks["normals_consistent"] = mismatch_fraction <= 0.005
     checks["closed_and_outward"] = total_volume > 0.0
+    # Explicit closure expectation: 'closed' means an embedded closed surface
+    # (no welded boundary edges and positive signed volume); 'open' means the
+    # mesh keeps its measured gaps (boundary edges present).
+    if args.expect == "closed":
+        checks["closed_and_outward"] = (
+            report.get("boundary_edges", 1) == 0 and total_volume > 0.0
+        )
+    elif args.expect == "open":
+        checks["closed_and_outward"] = report.get("boundary_edges", 0) > 0
     checks["has_material"] = len(report["materials"]) > 0
     checks["has_base_color_texture"] = any(
         m["base_color_texture"] is not None for m in report["materials"]

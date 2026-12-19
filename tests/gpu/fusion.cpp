@@ -27,6 +27,7 @@ using arcmesh::FusionVoxel;
 using arcmesh::GpuFusionOptions;
 using arcmesh::LaunchPacing;
 using arcmesh::GpuFusionResult;
+using arcmesh::SweepPixel;
 using arcmesh::VoxelClass;
 using namespace arcmesh::testkit;
 
@@ -173,6 +174,233 @@ void printParity(std::string_view label, const FusionParity& p)
               << "mismatch " << p.weightMismatch << " (max " << p.maxWeightDiff << "), free "
               << "mismatch " << p.freeMismatch << ", class mismatch " << p.classMismatch << '\n'
               << std::flush;
+}
+
+// Synthetic multi-view scene used by the capacity/offset tests: small 32x24
+// depth maps, up to 64 independently placed cameras, optional confidence maps.
+// The camera layout varies with the view index so a silent view-count cap or a
+// mask that drops view 33/64 cannot pass the variation checks.
+struct MultiViewScene {
+    std::vector<Camera> cameras;
+    std::vector<std::vector<SweepPixel>> depthMaps;
+    std::vector<std::vector<float>> confidences;
+    std::vector<FusionView> views;
+};
+
+void buildMultiViewScene(MultiViewScene& scene, std::size_t count, bool withConfidence)
+{
+    scene.cameras.clear();
+    scene.depthMaps.clear();
+    scene.confidences.clear();
+    scene.views.clear();
+    scene.cameras.reserve(count);
+    scene.depthMaps.reserve(count);
+    scene.confidences.reserve(count);
+    scene.views.reserve(count);
+    const std::vector<Surface> surfaces{{{0.0, 0.0, 1.0}, 2.0}};
+    for (std::size_t i = 0; i < count; ++i) {
+        const double t = count > 1 ? static_cast<double>(i) /
+                                         static_cast<double>(count - 1)
+                                   : 0.0;
+        const Camera camera = testCamera(i + 1, -0.30 + 0.60 * t,
+                                         0.08 * std::sin(0.7 * static_cast<double>(i)),
+                                         32, 24, 26.0, 16.0, 12.0);
+        scene.cameras.push_back(camera);
+        scene.depthMaps.push_back(analyticDepthMap(camera, surfaces));
+        if (withConfidence) {
+            std::vector<float> confidence(static_cast<std::size_t>(32) * 24);
+            for (std::size_t p = 0; p < confidence.size(); ++p) {
+                confidence[p] = 0.55f + 0.30f * static_cast<float>(
+                    std::sin(0.11 * static_cast<double>(i) +
+                             0.013 * static_cast<double>(p)));
+            }
+            scene.confidences.push_back(std::move(confidence));
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        scene.views.push_back(fusionView(
+            scene.cameras[i], scene.depthMaps[i],
+            withConfidence ? &scene.confidences[i] : nullptr));
+    }
+}
+
+[[nodiscard]] double weightSum(const GpuFusionResult& result)
+{
+    double sum = 0.0;
+    for (const float weight : result.weight) {
+        sum += static_cast<double>(weight);
+    }
+    return sum;
+}
+
+void requireFusionParity(const FusionResult& cpu, const GpuFusionResult& gpu,
+                         const FusionOptions& options, std::string_view label)
+{
+    const FusionParity parity = compareFusion(cpu, gpu, options);
+    printParity(label, parity);
+    require(parity.coordMismatch == 0, "Voxel coordinates must match exactly.");
+    require(parity.voxels > 0, "Fusion must allocate voxels.");
+    require(static_cast<double>(parity.tsdfMismatch) < 0.005 * parity.voxels,
+            "TSDF mismatches must stay under 0.5% at 64 views.");
+    require(static_cast<double>(parity.weightMismatch) < 0.005 * parity.voxels,
+            "Weight mismatches must stay under 0.5% at 64 views.");
+    require(static_cast<double>(parity.freeMismatch) < 0.01 * parity.voxels,
+            "Free-count mismatches must stay under 1% at 64 views.");
+    require(static_cast<double>(parity.classMismatch) < 0.01 * parity.voxels,
+            "Classification mismatches must stay under 1% at 64 views.");
+}
+
+// 32/33/64 views: CPU reference parity, budget/peak stats, and independent
+// variation of the last view of each set (including view 33 and view 64 in the
+// 64-view set) so a silent cap or mask cannot pass.
+void testViewCountsAndPackedOffsets(DeviceContext& context)
+{
+    for (const std::size_t count : {std::size_t{32}, std::size_t{33}, std::size_t{64}}) {
+        MultiViewScene scene;
+        buildMultiViewScene(scene, count, true);
+        auto options = baseOptions(0.05);
+        auto gpuOptions = gpuOptionsFrom(options);
+        const FusionResult cpu = arcmesh::fuseViews(scene.views, options);
+        const GpuFusionResult gpu = arcmesh::fuseViewsGpu(context, scene.views, gpuOptions);
+        requireFusionParity(cpu, gpu, options, std::to_string(count) + "-view baseline");
+        require(gpu.stats.requiredHostBytes > 0, "Host footprint recorded.");
+        require(gpu.stats.peakHostBytes >= gpu.stats.requiredHostBytes,
+                "The recorded host peak covers the exact field arrays and the census.");
+        require(gpu.stats.requiredDeviceBytes > 0, "Device footprint recorded.");
+        require(gpu.stats.deviceBudgetBytes >= gpu.stats.requiredDeviceBytes,
+                "Device budget preflight covers the call.");
+        require(gpu.stats.peakOwnedBytes >= gpu.stats.requiredDeviceBytes,
+                "Peak owned bytes cover the preflighted device footprint.");
+        require(gpu.stats.integratedSamples > 0, "Views integrated.");
+
+        std::vector<std::size_t> targets;
+        if (count == 32) {
+            targets = {31};
+        } else if (count == 33) {
+            targets = {32};
+        } else {
+            targets = {32, 63};
+        }
+        for (const std::size_t target : targets) {
+            MultiViewScene variant;
+            buildMultiViewScene(variant, count, true);
+            for (SweepPixel& pixel : variant.depthMaps[target]) {
+                if (pixel.valid) {
+                    pixel.depth += 0.15;
+                    pixel.inverseDepth = 1.0 / pixel.depth;
+                }
+            }
+            for (float& confidence : variant.confidences[target]) {
+                confidence = 0.0f; // this view must stop contributing weight
+            }
+            const FusionResult variantCpu = arcmesh::fuseViews(variant.views, options);
+            const GpuFusionResult variantGpu =
+                arcmesh::fuseViewsGpu(context, variant.views, gpuOptions);
+            requireFusionParity(variantCpu, variantGpu, options,
+                                std::to_string(count) + "-view variant " +
+                                    std::to_string(target + 1));
+            require(variantGpu.stats.integratedSamples != gpu.stats.integratedSamples ||
+                        std::fabs(weightSum(variantGpu) - weightSum(gpu)) > 1e-6 ||
+                        variantGpu.stats.totalVoxels != gpu.stats.totalVoxels,
+                    "Varying view " + std::to_string(target + 1) +
+                        " must change the fused result.");
+        }
+        std::cout << "  capacity " << count << ": " << gpu.stats.totalVoxels
+                  << " voxels, " << gpu.stats.integratedSamples
+                  << " samples, host " << gpu.stats.requiredHostBytes
+                  << " B (peak " << gpu.stats.peakHostBytes << " B), device "
+                  << gpu.stats.requiredDeviceBytes << " B\n";
+    }
+}
+
+void testCapacityAndBudgetRefusals(DeviceContext& context)
+{
+    const std::uint64_t before = context.memoryStats().ownedBytes;
+
+    // 65 views must be refused before any allocation.
+    MultiViewScene tooMany;
+    buildMultiViewScene(tooMany, 65, false);
+    auto options = gpuOptionsFrom(baseOptions(0.05));
+    expectThrow<std::invalid_argument>(
+        [&] { (void)arcmesh::fuseViewsGpu(context, tooMany.views, options); },
+        "65 views must be refused.");
+    require(context.memoryStats().ownedBytes == before,
+            "A 65-view refusal must not leak device memory.");
+
+    // Packed depth offset overflow: a huge first view fills the 32-bit range and
+    // the second view would start past it. No pixel data is traversed.
+    std::vector<SweepPixel> one(1);
+    one[0].valid = true;
+    one[0].depth = 2.0;
+    one[0].inverseDepth = 0.5;
+    const Camera wide = testCamera(1, 0.0, 0.0,
+                                   std::numeric_limits<std::uint32_t>::max(), 1,
+                                   1.0, 0.0, 0.0);
+    const Camera tiny = testCamera(2, 0.0, 0.0, 1, 1, 1.0, 0.0, 0.0);
+    auto overflowOptions = options;
+    overflowOptions.pixelStride = std::numeric_limits<std::uint32_t>::max();
+    {
+        const std::vector<FusionView> depthViews{
+            {wide, one.data(), nullptr}, {tiny, one.data(), nullptr}};
+        bool threw = false;
+        try {
+            (void)arcmesh::fuseViewsGpu(context, depthViews, overflowOptions);
+        } catch (const std::overflow_error& error) {
+            threw = true;
+            require(std::string(error.what()).find("depth") != std::string::npos,
+                    "Depth offset overflow must name the packed depth range.");
+        }
+        require(threw, "Packed depth offset overflow must throw.");
+        require(context.memoryStats().ownedBytes == before,
+                "Depth offset overflow must not leak device memory.");
+    }
+    {
+        const std::vector<float> confidence(1, 1.0f);
+        const std::vector<FusionView> confidenceViews{
+            {wide, one.data(), confidence.data()},
+            {tiny, one.data(), confidence.data()}};
+        bool threw = false;
+        try {
+            (void)arcmesh::fuseViewsGpu(context, confidenceViews, overflowOptions);
+        } catch (const std::overflow_error& error) {
+            threw = true;
+            require(std::string(error.what()).find("confidence") != std::string::npos ||
+                        std::string(error.what()).find("sentinel") != std::string::npos,
+                    "Confidence sentinel collision must name the sentinel/offset.");
+        }
+        require(threw, "Confidence sentinel collision must throw.");
+        require(context.memoryStats().ownedBytes == before,
+                "Confidence sentinel collision must not leak device memory.");
+    }
+
+    MultiViewScene small;
+    buildMultiViewScene(small, 2, false);
+    {
+        auto host = options;
+        host.hostBudgetBytes = 1;
+        expectThrow<std::length_error>(
+            [&] { (void)arcmesh::fuseViewsGpu(context, small.views, host); },
+            "Host budget refusal must throw before packing.");
+        require(context.memoryStats().ownedBytes == before,
+                "Host budget refusal must not leak device memory.");
+    }
+    {
+        auto device = options;
+        device.deviceBudgetBytes = 1;
+        bool threw = false;
+        try {
+            (void)arcmesh::fuseViewsGpu(context, small.views, device);
+        } catch (const arcmesh::GpuError& error) {
+            threw = true;
+            require(error.code() == arcmesh::GpuErrorCode::outOfBudget,
+                    "Device budget refusal must be an out-of-budget GpuError.");
+        }
+        require(threw, "Device budget refusal must throw.");
+        require(context.memoryStats().ownedBytes == before,
+                "Device budget refusal must not leak device memory.");
+    }
+    std::cout << "  65-view, offset/sentinel and host/device budget refusals clean; "
+                 "no device bytes leaked\n";
 }
 
 // Two-view plane: CPU/GPU fusion parity.
@@ -438,6 +666,61 @@ void testHighResMemory(DeviceContext& context)
 }
 
 // Validation and no-leak.
+// The flat GPU result is still resident when blocksFromGpu allocates the
+// converted field. This targeted case has census, the resident kernel result and
+// one serialized publication copy all under the budget, but the conversion
+// overlap over it; the preflight must refuse before allocating the field.
+void testConversionBudget()
+{
+    constexpr std::uint64_t blocks = 100;
+    constexpr std::uint32_t blockSize = 8;
+    constexpr std::uint64_t voxelsPerBlock =
+        static_cast<std::uint64_t>(blockSize) * blockSize * blockSize;
+    constexpr std::uint64_t voxels = blocks * voxelsPerBlock;
+
+    GpuFusionResult result;
+    result.voxelSize = 0.05;
+    result.blockSize = blockSize;
+    result.truncation = 0.15;
+    result.stats.activeBlocks = blocks;
+    result.stats.totalVoxels = voxels;
+    result.coords.resize(voxels * 3);
+    result.tsdf.resize(voxels);
+    result.weight.resize(voxels);
+    result.freeCount.resize(voxels);
+
+    const arcmesh::GpuHostConversionPlan plan = arcmesh::planGpuHostConversion(result);
+    const std::uint64_t census = arcmesh::fusionCensusBytes(blocks);
+    const std::uint64_t serialized = arcmesh::fusionSerializedBytes(blocks, blockSize);
+    const std::uint64_t publicationCopy = plan.fieldBytes + serialized;
+    const std::uint64_t budget = plan.residentBytes + plan.fieldBytes / 2;
+    require(census < budget, "census alone must fit the targeted conversion budget.");
+    require(plan.residentBytes < budget,
+            "the resident kernel result alone must fit the targeted conversion budget.");
+    require(publicationCopy < budget,
+            "one serialized publication copy must fit the targeted conversion budget.");
+    require(plan.peakBytes > budget,
+            "the actual resident result + converted field must overrun the targeted budget.");
+    require(plan.peakBytes == plan.residentBytes + plan.fieldBytes,
+            "the conversion peak is exactly resident result + converted field.");
+
+    expectThrow<std::length_error>(
+        [&] { arcmesh::enforceGpuHostConversionBudget(result, budget); },
+        "conversion preflight must refuse before allocating the converted field.");
+    arcmesh::enforceGpuHostConversionBudget(result, plan.peakBytes);
+
+    GpuFusionResult malformed = result;
+    malformed.stats.totalVoxels += 1;
+    expectThrow<std::invalid_argument>(
+        [&] { (void)arcmesh::planGpuHostConversion(malformed); },
+        "a result whose voxel count contradicts its block count must be refused.");
+
+    std::cout << "  conversion: resident " << plan.residentBytes << " B + field "
+              << plan.fieldBytes << " B = " << plan.peakBytes
+              << " B; census " << census << " B and one publication copy " << publicationCopy
+              << " B fit the " << budget << " B targeted budget\n";
+}
+
 void testInvalidInputs(DeviceContext& context)
 {
     const Camera cam0 = testCamera(0, 0.0);
@@ -481,9 +764,15 @@ void run(std::string_view name, Action action)
 
 } // namespace
 
-int main()
+int main(int argc, char* argv[])
 {
     try {
+        if (argc > 1 && std::string_view(argv[1]) == "--conversion-only") {
+            // Pure accounting: no Level Zero discovery, no A770 allocation.
+            run("conversion budget preflight", testConversionBudget);
+            std::cout << "GPU conversion accounting passed without device discovery.\n";
+            return 0;
+        }
         const auto discovery = arcmesh::discoverArcDevices();
         require(discovery.selected.has_value(), "No Arc device selected.");
         DeviceContext context(discovery.selected->device);
@@ -491,7 +780,12 @@ int main()
         run("rod fusion parity", [&] { testParityRod(context); });
         run("determinism and tiles", [&] { testDeterminismAndTiles(context); });
         run("launch split determinism", [&] { testLaunchSplitDeterminism(context); });
+        run("32/33/64-view capacity and packed offsets",
+            [&] { testViewCountsAndPackedOffsets(context); });
+        run("65-view, offset and budget refusals",
+            [&] { testCapacityAndBudgetRefusals(context); });
         run("high-res memory", [&] { testHighResMemory(context); });
+        run("conversion budget preflight", testConversionBudget);
         run("invalid inputs and no leak", [&] { testInvalidInputs(context); });
         std::cout << "All GPU fusion tests passed.\n";
         return 0;

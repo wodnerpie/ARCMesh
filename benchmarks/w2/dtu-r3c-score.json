@@ -1,0 +1,58 @@
+{
+  "mesh": "runs/w2-dtu-r3c-1715/mesh.ply",
+  "truth": "data/dtu-mvs-scan1-rect-w2dev/truth",
+  "units": "mm",
+  "alignment": "identity (stl/left-camera frame)",
+  "proxy": "predeclared NON-OFFICIAL dev proxy; ObsMask 3D mask NOT applied (official accuracy requires it); ground-plane filter applied for completeness per official convention; no fit to GT",
+  "mesh_sampled_area_mm2": 119956.00248076608,
+  "completeness": {
+    "n": 3000,
+    "source": "stl points above Plane1 ground plane, exact point-to-triangle (BVH, no cap), censored > cap-mm",
+    "cap_mm": 60.0,
+    "mean": 0.7035807386575735,
+    "median": 0.42183568187127213,
+    "p90": 1.1985670516265114,
+    "p95": 1.7865122076954738,
+    "max": 17.622784929955817,
+    "censored_over_cap": 0,
+    "total": 3000
+  },
+  "accuracy": {
+    "n": 3000,
+    "source": "area-weighted mesh samples to nearest stl point (grid + expanding rings), censored if beyond ring cap",
+    "mean": 2.5809968232386202,
+    "median": 0.34527255802700213,
+    "p90": 5.510535463692783,
+    "p95": 13.098948303772506,
+    "max": 69.5871696202007,
+    "censored_over_cap": 0,
+    "total": 3000
+  },
+  "fscore_mm": {
+    "1.0": {
+      "tau_mm": 1.0,
+      "precision": 0.7473333333333333,
+      "recall_all_samples": 0.8543333333333333,
+      "f": 0.7972592438432189
+    },
+    "2.0": {
+      "tau_mm": 2.0,
+      "precision": 0.7946666666666666,
+      "recall_all_samples": 0.9536666666666667,
+      "f": 0.8669366380680011
+    },
+    "5.0": {
+      "tau_mm": 5.0,
+      "precision": 0.884,
+      "recall_all_samples": 0.983,
+      "f": 0.9308752008569898
+    },
+    "20.0": {
+      "tau_mm": 20.0,
+      "precision": 0.9653333333333334,
+      "recall_all_samples": 1.0,
+      "f": 0.9823609226594301
+    }
+  },
+  "seed": 12345
+}

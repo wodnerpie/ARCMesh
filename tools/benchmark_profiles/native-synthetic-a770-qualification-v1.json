@@ -1,0 +1,362 @@
+{
+  "schema": "arcmesh-native-qualification-profile-v1",
+  "profile_id": "native-a770-synthetic-supervisor-qualification-v1",
+  "kind": "synthetic-native-qualification",
+  "execution": "live-synthetic-qualification",
+  "real_execution_enabled": false,
+  "created_utc": "2026-12-08T18:15:00Z",
+  "description": "One-shot live synthetic qualification of the verified Windows arcmesh_supervisor_launch monitor path and the pinned native RGB align/reconstruct path on the Intel Arc A770. The input is the exact frozen W5 synthetic development control (hull-bandlimited-arc24-v1) RGB tree. Camera admission is evaluated against the synthetic analytic reference; the truth mesh is evaluation-only. This is not a real or held-out benchmark and does not enable benchmark real execution.",
+  "derived_from": {
+    "path": "E:/AI/ARCMesh/tools/benchmark_profiles/cpu-native-supervisor-v1.json",
+    "sha256": "c3b747281bb6c75d8253b8082e5c8b640b4142cc314b1ac5f0b2e7f5db650f78",
+    "note": "Native stage commands, supervisor lease and receipt rules are taken from the closed plan-only profile. The synthetic arm adds only an explicit device/time budget, a freeze checkpoint, the synthetic input binding and evaluation-only truth scoring."
+  },
+  "input": {
+    "images": "images",
+    "frames": "frames.json"
+  },
+  "evaluation": {
+    "reference": "reference-cameras.json",
+    "truth": "truth.ply",
+    "usage": "evaluation only; neither file is passed to the native align or dense worker"
+  },
+  "camera_admission": {
+    "gates": {
+      "registered_images_min": 24,
+      "focal_error_pct_max": 10.0,
+      "principal_point_error_px_max": 80.0,
+      "center_rms_mm_max": 5.0,
+      "rotation_p90_deg_max": 2.0
+    }
+  },
+  "comparator_focal_prior": {
+    "reference_focal_px": 674.2089409077872,
+    "reference_principal_point_px": [256.0, 256.0],
+    "focal_factor_of_max_dimension": 1.316814337710522,
+    "image_max_dimension_px": 512,
+    "usage": "explicit synthetic comparator prior: the analytic reference focal and principal point are used only by camera_report.py and surface_score.py. The native align worker receives images only; its own fixed focal factor prior is 1.2 and its bounded RGB-only bootstrap candidates are the production list. No reference intrinsics, model, mesh, mask or truth data enter native inference."
+  },
+  "tools": {
+    "supervisor": {
+      "path": "E:/AI/ARCMesh/build/windows-relwithdebinfo-opt/arcmesh_supervisor_launch.exe",
+      "sha256": "c74cc2f7ff7f7dfc6540cc1ae067d41010c1dc49d9d4de0280268ef6b1dda019"
+    },
+    "supervisor_fixture": {
+      "path": "E:/AI/ARCMesh/build/windows-relwithdebinfo-opt/arcmesh_supervisor_fixture.exe",
+      "sha256": "e7c6449123fbfa28b414c4d5d840ddd3c147cca70b5d843a3fad59cfd9bb0d0f"
+    },
+    "monitor_script": {
+      "path": "D:/ARCMesh/dev-handoff-20261208T062202Z/tools/run_desktop_probe.ps1",
+      "sha256": "e5c43c4380fe53b96faa0bcdbdfc7f7a0c99e16337324049f9af55ff7bc5f259"
+    },
+    "native_cli": {
+      "path": "D:/ARCMesh/dev-handoff-20261208T062202Z/bin/arcmesh.exe",
+      "sha256": "cfc2f8988e871ecd83a8de95d64e15aa9108b141d73048b98087f436b409c696"
+    },
+    "desktop_probe": {
+      "path": "D:/ARCMesh/dev-handoff-20261208T062202Z/bin/arcmesh_desktop_probe.exe",
+      "sha256": "3ccc8c1a3a88186c9be146504745f5355dfa1566c28042ffe83c6235ddd7c918"
+    },
+    "opencv_runtime": {
+      "path": "D:/ARCMesh/dev-handoff-20261208T062202Z/runtime/opencv_world4100.dll",
+      "sha256": "e6e31e55b9b377b775782c4b27a80b2460dffe3dbee7898e034d25729dca0198"
+    },
+    "oneapi_sycl": {
+      "path": "C:/Program Files (x86)/Intel/oneAPI/2026.1/bin/sycl9.dll",
+      "sha256": "3a498099c4fdaacb460df5a6a60c529c12d68e3b530c4885be053ee21b0d7edb"
+    },
+    "oneapi_svml": {
+      "path": "C:/Program Files (x86)/Intel/oneAPI/2026.1/bin/svml_dispmd.dll",
+      "sha256": "fa4996dd2e161941624386b77cde70b414ffe9d3e7f2009cdc8f6833cea45fbe"
+    },
+    "oneapi_libmmd": {
+      "path": "C:/Program Files (x86)/Intel/oneAPI/2026.1/bin/libmmd.dll",
+      "sha256": "1529f6b0066827fb01137cc37af1f6f5dea0aa203b5491770bbc05e85a61b794"
+    },
+    "camera_report": {
+      "path": "E:/AI/ARCMesh/tools/camera_report.py",
+      "sha256": "c1e692b84248fbf59e00cb54ddc93b59253b6a56fd9ce992c8156824749f1844"
+    },
+    "surface_score": {
+      "path": "E:/AI/ARCMesh/tools/surface_score.py",
+      "sha256": "96155cfd3f0bbc8a9dec55919a2fa6ab236a120df58a266170fdc9a30e730028"
+    },
+    "validate_glb": {
+      "path": "E:/AI/ARCMesh/tools/validate_glb.py",
+      "sha256": "407726b0dcad31e5a6cb5a8c620520e90817683afbaf9fd7da8b709976457de6"
+    },
+    "blender": {
+      "path": "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe",
+      "sha256": "e27fbfea8564aa645d4463cb0949695fd85562b9de6df9561b06859a1074adf7"
+    }
+  },
+  "supervisor": {
+    "tool": "supervisor",
+    "lease": "Global\\ARCMeshW4MonitoredJobLease",
+    "timeout_seconds": 1800,
+    "receipt_schema": "arcmesh-supervisor-launch-v1",
+    "monitor_script_tool": "monitor_script",
+    "build_dir_from": "native_cli",
+    "ownership": "CreateProcessW(CREATE_SUSPENDED) -> CreateJobObject(kill-on-close) -> AssignProcessToJobObject -> IsProcessInJob -> ResumeThread",
+    "owned_before_execution": "assigned_before_resume and is_process_in_job_before_resume in the receipt",
+    "fixture_tool": "supervisor_fixture"
+  },
+  "receipt": {
+    "schema": "arcmesh-supervisor-launch-v1",
+    "lease": "Global\\ARCMeshW4MonitoredJobLease",
+    "timeout_seconds": 1800,
+    "phases": ["idle", "load", "recovery"],
+    "lanes": ["ui", "graphics"],
+    "max_timeouts": 0,
+    "max_errors": 0,
+    "require_owned_zero": true,
+    "require_assigned_before_resume": true,
+    "require_benchmark_disabled": true
+  },
+  "device_budget": {
+    "align": {
+      "source": "native GPU runtime default (doctor memory.limit_bytes)",
+      "min_limit_bytes": 10737418240,
+      "note": "arcmesh align has no explicit memory flag; DeviceContext bounds owned allocations by the runtime limit."
+    },
+    "dense": {
+      "budget_memory_mib": 2048,
+      "budget_seconds": 1200,
+      "note": "Explicit bounds in the fixed reconstruct workload; the supervisor timeout is the outer bound."
+    },
+    "supervisor_timeout_seconds": 1800
+  },
+  "stages": {
+    "native_align": {
+      "side": "inference",
+      "supervised": true,
+      "workload": "Align",
+      "args": [
+        "align",
+        "--images",
+        "{input}/images",
+        "--output",
+        "{align}",
+        "--device",
+        "gpu",
+        "--dense-pacing",
+        "--json"
+      ],
+      "command": [
+        "{tool.supervisor}",
+        "--mode",
+        "monitor",
+        "--monitor-script",
+        "{tool.monitor_script}",
+        "--build-dir",
+        "{build_dir}",
+        "--run-root",
+        "{run}/native-align-monitor",
+        "--workload",
+        "{workload}",
+        "--workload-args",
+        "{native_args}",
+        "--timeout-seconds",
+        "1800",
+        "--lease-name",
+        "{lease}",
+        "--receipt",
+        "{run}/native-align-monitor.receipt.json",
+        "--log",
+        "{run}/native-align-monitor.log"
+      ],
+      "artifact": "{align}",
+      "receipt": "{run}/native-align-monitor.receipt.json",
+      "publication": "{run}/native-align-monitor",
+      "launch_log": "{run}/native-align-monitor.log",
+      "output_must_not_exist": "{align}",
+      "publication_format": "monitor-run-root",
+      "evaluation_receipt": "{align}/points3D.txt"
+    },
+    "native_dense": {
+      "side": "inference",
+      "supervised": true,
+      "workload": "Reconstruct",
+      "args": [
+        "reconstruct",
+        "--model",
+        "{align}",
+        "--images",
+        "{input}/images",
+        "--run",
+        "{dense}",
+        "--device",
+        "gpu",
+        "--scale",
+        "0.25",
+        "--refine",
+        "8",
+        "--consistency",
+        "3",
+        "--consistency-local-tol",
+        "--extract-min-weight",
+        "1.1",
+        "--export-policy",
+        "preserve",
+        "--budget-seconds",
+        "1200",
+        "--budget-memory-mib",
+        "2048",
+        "--freeze",
+        "{dense}/baseline.json",
+        "--json"
+      ],
+      "command": [
+        "{tool.supervisor}",
+        "--mode",
+        "monitor",
+        "--monitor-script",
+        "{tool.monitor_script}",
+        "--build-dir",
+        "{build_dir}",
+        "--run-root",
+        "{run}/native-dense-monitor",
+        "--workload",
+        "{workload}",
+        "--workload-args",
+        "{native_args}",
+        "--timeout-seconds",
+        "1800",
+        "--lease-name",
+        "{lease}",
+        "--receipt",
+        "{run}/native-dense-monitor.receipt.json",
+        "--log",
+        "{run}/native-dense-monitor.log"
+      ],
+      "artifact": "{dense}/mesh.ply",
+      "receipt": "{run}/native-dense-monitor.receipt.json",
+      "publication": "{run}/native-dense-monitor",
+      "launch_log": "{run}/native-dense-monitor.log",
+      "output_must_not_exist": "{dense}",
+      "publication_format": "monitor-run-root",
+      "evaluation_receipt": "{dense}/mesh.ply"
+    },
+    "cpu_preserve": {
+      "side": "inference",
+      "supervised": false,
+      "command": [
+        "{tool.native_cli}",
+        "reconstruct",
+        "--model",
+        "{align}",
+        "--images",
+        "{input}/images",
+        "--run",
+        "{preserve}",
+        "--device",
+        "cpu",
+        "--adopt-geometry",
+        "{dense}",
+        "--export-policy",
+        "preserve",
+        "--texels-per-unit",
+        "1000000",
+        "--atlas",
+        "2048",
+        "--gutter",
+        "4",
+        "--budget-seconds",
+        "1200",
+        "--json"
+      ],
+      "artifact": "{preserve}/model.glb",
+      "receipt": "{preserve}/manifest.json",
+      "output_must_not_exist": "{preserve}",
+      "note": "CPU-only verified geometry-to-texture handoff. The explicit high texels-per-unit request is lowered deterministically by the fixed 2048 atlas packing; the actual density is recorded in atlas.json. No truth or reference data is read."
+    },
+    "blender_native": {
+      "side": "evaluation",
+      "supervised": false,
+      "command": [
+        "{tool.blender}",
+        "--background",
+        "--factory-startup",
+        "--python",
+        "{tool.validate_glb}",
+        "--",
+        "--glb",
+        "{dense}/model.glb",
+        "--json",
+        "{dense}/blender-report.json",
+        "--expect",
+        "any",
+        "--samples",
+        "16",
+        "--resolution",
+        "640x480"
+      ],
+      "artifact": "{dense}/blender-report.json"
+    },
+    "blender_preserve": {
+      "side": "evaluation",
+      "supervised": false,
+      "command": [
+        "{tool.blender}",
+        "--background",
+        "--factory-startup",
+        "--python",
+        "{tool.validate_glb}",
+        "--",
+        "--glb",
+        "{preserve}/model.glb",
+        "--json",
+        "{preserve}/blender-report.json",
+        "--expect",
+        "any",
+        "--samples",
+        "16",
+        "--resolution",
+        "640x480"
+      ],
+      "artifact": "{preserve}/blender-report.json"
+    }
+  },
+  "scoring": {
+    "evaluator": "surface_score",
+    "tau_mm": 5.0,
+    "cap_mm": 30.0,
+    "accuracy_samples": 3000,
+    "completeness_samples": 3000,
+    "seed": 12345,
+    "usage": "evaluation only; the truth mesh and reference cameras are never passed to native inference"
+  },
+  "preserve_justification": {
+    "min_fscore": 0.5,
+    "min_triangles": 100,
+    "require_finite_metrics": true,
+    "note": "Frozen before execution. If the evaluation-only truth score does not meet this floor, CPU Preserve is not run and the measured score is the closing blocker."
+  },
+  "policy": {
+    "attempts": 1,
+    "retries": 0,
+    "tuning": "none",
+    "quality_variants": 1,
+    "stop_on": [
+      "supervisor refusal",
+      "timeout",
+      "fault",
+      "lost coverage",
+      "camera gate failure",
+      "dense receipt failure",
+      "nonzero worker exit",
+      "owned members remaining"
+    ],
+    "dense_requires": "camera admission pass plus independent pre-dense revalidation of the input tree, align tree, camera report, reference and truth",
+    "w5_cpu_control": "terminal: never rerun; its camera prior, model, meshes and reference data are not used in native inference",
+    "real_execution_enabled": false
+  },
+  "live_prerequisites": [
+    "Pinned supervisor, fixture, monitor, native CLI, probe, runtime DLLs, evaluator and Blender hashes verified before the arm.",
+    "A770 present and selected by the pinned native doctor; runtime memory limit at least 10 GiB and at least the dense 2048 MiB budget.",
+    "Supervisor fixture ownership pass (assigned before resume, nested in Job, args round-trip, owned zero) and a live timeout termination proving a running owned child is actively stopped with zero remaining.",
+    "Monitor lane-health self-test (ui/graphics independent timeout, error, never-started and lost-coverage cases) and a direct CPU monitor run that actively kills a running worker on worker timeout.",
+    "Exact frozen synthetic RGB input tree, analytic reference and truth hashes; evaluation data is read only by the camera/truth evaluators.",
+    "The independent truth scorer self-check passes and the one-shot predeclaration binds every command, timeout, budget, gate and identity before the first workload."
+  ]
+}

@@ -1,0 +1,199 @@
+{
+  "schema": "arcmesh-benchmark-fixed-profile-v1",
+  "profile_id": "cpu-colmap-openmvs-synthetic-qualification-v1",
+  "kind": "qualification",
+  "execution": "synthetic-qualification",
+  "description": "Explicitly synthetic qualification profile for the installed CPU COLMAP 4.2.1 + OpenMVS 2.4.0 sequence. The fixture generator is the only caller allowed to run both CPU stages; the real profile remains plan-only and real execution stays disabled.",
+  "input": {
+    "images": "images",
+    "config": "align.json"
+  },
+  "evaluation": {
+    "reference": "reference-cameras.json",
+    "truth": "truth.ply"
+  },
+  "camera_admission": {
+    "gates": {
+      "registered_images_min": 24,
+      "focal_error_pct_max": 10.0,
+      "principal_point_error_px_max": 80.0,
+      "center_rms_mm_max": 5.0,
+      "rotation_p90_deg_max": 2.0
+    }
+  },
+  "tools": {
+    "colmap": {
+      "path": "E:/AI/ARCMesh/.tools/colmap-4.2.1/bin/colmap.exe",
+      "sha256": "cca7acf7618703b5766e456f1b27940bd4a63ee904960bba78c8ea92a35121dd"
+    },
+    "openmvs_interface": {
+      "path": "E:/AI/ARCMesh/.tools/openmvs-2.4.0/vc17/x64/Release/InterfaceCOLMAP.exe",
+      "sha256": "785311ce935b49a5c993570e5daf77b5616fe7fce871b7ddee3b5e5c10c30cc4"
+    },
+    "openmvs_densify": {
+      "path": "E:/AI/ARCMesh/.tools/openmvs-2.4.0/vc17/x64/Release/DensifyPointCloud.exe",
+      "sha256": "baa34151aa66ca5b909645330fdb79c271087f08759872dd2d474717dc901d77"
+    },
+    "openmvs_reconstruct": {
+      "path": "E:/AI/ARCMesh/.tools/openmvs-2.4.0/vc17/x64/Release/ReconstructMesh.exe",
+      "sha256": "bb84317e4881effed587a560a80c574c1e22fc3dd9b1d9655127944f66b8abcc"
+    },
+    "camera_report": {
+      "path": "E:/AI/ARCMesh/tools/camera_report.py",
+      "sha256": "c1e692b84248fbf59e00cb54ddc93b59253b6a56fd9ce992c8156824749f1844"
+    },
+    "surface_score": {
+      "path": "E:/AI/ARCMesh/tools/surface_score.py",
+      "sha256": "96155cfd3f0bbc8a9dec55919a2fa6ab236a120df58a266170fdc9a30e730028"
+    }
+  },
+  "stages": {
+    "cpu_align": {
+      "side": "inference",
+      "commands": [
+        [
+          "{tool.colmap}",
+          "feature_extractor",
+          "--database_path",
+          "{align}/colmap/database.db",
+          "--image_path",
+          "{input}/images",
+          "--ImageReader.single_camera",
+          "1",
+          "--ImageReader.camera_params",
+          "674.2089409077872,674.2089409077872,256,256",
+          "--ImageReader.camera_model",
+          "PINHOLE",
+          "--FeatureExtraction.max_image_size",
+          "3200",
+          "--SiftExtraction.max_num_features",
+          "8192",
+          "--FeatureExtraction.use_gpu",
+          "0",
+          "--FeatureExtraction.num_threads",
+          "20"
+        ],
+        [
+          "{tool.colmap}",
+          "exhaustive_matcher",
+          "--database_path",
+          "{align}/colmap/database.db",
+          "--FeatureMatching.use_gpu",
+          "0",
+          "--FeatureMatching.num_threads",
+          "20"
+        ],
+        [
+          "{tool.colmap}",
+          "mapper",
+          "--database_path",
+          "{align}/colmap/database.db",
+          "--image_path",
+          "{input}/images",
+          "--output_path",
+          "{align}/colmap/sparse",
+          "--Mapper.num_threads",
+          "20",
+          "--Mapper.ba_use_gpu",
+          "0",
+          "--Mapper.ba_gpu_index",
+          "-1",
+          "--Mapper.ba_refine_focal_length",
+          "0",
+          "--Mapper.ba_refine_principal_point",
+          "0",
+          "--Mapper.ba_refine_extra_params",
+          "0"
+        ],
+        [
+          "{tool.colmap}",
+          "image_undistorter",
+          "--image_path",
+          "{input}/images",
+          "--input_path",
+          "{align}/colmap/sparse/0",
+          "--output_path",
+          "{align}/colmap/undistorted",
+          "--output_type",
+          "COLMAP"
+        ],
+        [
+          "{tool.colmap}",
+          "model_converter",
+          "--input_path",
+          "{align}/colmap/undistorted/sparse",
+          "--output_path",
+          "{align}/colmap/sparse-txt-1",
+          "--output_type",
+          "TXT"
+        ]
+      ],
+      "prepare_dirs": [
+        "{align}/colmap",
+        "{align}/colmap/sparse",
+        "{align}/colmap/sparse-txt-1"
+      ],
+      "select": {
+        "after_command": 2,
+        "root": "{align}/colmap/sparse",
+        "bind": "{align}/colmap/sparse/0",
+        "receipt": "{align}/colmap/selection.json"
+      },
+      "model": "{align}/colmap/sparse-txt-1",
+      "receipt": "{align}/colmap/sparse-txt-1/points3D.txt"
+    },
+    "cpu_dense": {
+      "side": "inference",
+      "commands": [
+        [
+          "{tool.openmvs_interface}",
+          "-i",
+          "{align}/colmap/undistorted",
+          "-o",
+          "{dense}/scene.mvs",
+          "--image-folder",
+          "{align}/colmap/undistorted/images",
+          "--max-threads",
+          "20"
+        ],
+        [
+          "{tool.openmvs_densify}",
+          "{dense}/scene.mvs",
+          "--resolution-level",
+          "2",
+          "--max-resolution",
+          "2560",
+          "--number-views-fuse",
+          "2",
+          "--max-threads",
+          "20",
+          "--verbosity",
+          "2"
+        ],
+        [
+          "{tool.openmvs_reconstruct}",
+          "-i",
+          "{dense}/scene_dense.mvs",
+          "-o",
+          "{dense}/mesh.ply",
+          "--max-threads",
+          "20"
+        ]
+      ],
+      "prepare_dirs": [
+        "{dense}"
+      ],
+      "artifact": "{dense}/mesh.ply"
+    }
+  },
+  "physical_scoring": {
+    "status": "synthetic_qualification",
+    "tau_mm": 5.0,
+    "truth": "evaluation only; not a real or held-out claim"
+  },
+  "qualification": {
+    "fixture_schema": "arcmesh-synthetic-cpu-qualification-fixture-v1",
+    "generator": "tools/synthetic_cpu_fixture.py",
+    "real_execution_enabled": false
+  }
+}

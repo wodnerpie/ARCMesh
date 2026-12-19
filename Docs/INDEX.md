@@ -47,6 +47,7 @@ All files are Markdown; use a Markdown reader or an IDE.
 - [Per-scene optimization and quality-driven compute allocation](05_surface/optimization_schedule.md)
 - [Mesh-first surface representation: sparse residual SDF](05_surface/representation.md)
 - [Texture reconstruction, UVs and export](05_surface/texturing.md)
+- [Photos-only CPU workflow and capture envelope](05_surface/photos_cpu_workflow.md)
 
 ## 06_data
 
@@ -60,7 +61,17 @@ All files are Markdown; use a Markdown reader or an IDE.
 
 - [Research experiments and autonomous improvement loop](07_validation/experiments.md)
 - [Evaluation: geometric accuracy first](07_validation/metrics.md)
+- [Local measured-capture intake and validation](07_validation/measured_capture_intake.md)
+- [Two-arm benchmark workflow: admission, freeze, camera gate, one shot](07_validation/benchmark_workflow.md)
+- [Fixed-stage benchmark profiles and real-command adapters](07_validation/benchmark_fixed_profiles.md)
+- [CPU baseline executor, independent surface gate and inert dress rehearsal](07_validation/benchmark_execution_contracts.md)
+- [Photos-only surface completeness and capture envelope](07_validation/photos-surface-envelope/RESULT.md)
+- [Exposure and lighting robustness for the photos-only CPU workflow](07_validation/photos-lighting-exposure/RESULT.md)
+- [Lighting/exposure release review](07_validation/photos-lighting-exposure/PUBLICATION.md)
+- [RGB-only CPU camera initialisation: staged SIMPLE_PINHOLE](07_validation/cpu_rgb_init_staged.md)
+- [Next-capture release path: sealed intake, exact frames and Windows rehearsal](07_validation/next_capture_release_path.md)
 - [Test plan and numerical conformance](07_validation/tests.md)
+- [W2 object reconstruction: first real dense + fused surface baseline](07_validation/w2_object_baseline.md)
 
 ## 08_engineering
 

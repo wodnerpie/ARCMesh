@@ -1,0 +1,264 @@
+{
+  "_note": "depth_analysis only, recomputed with the fixed scorer (camera-space ray truth, integer pixel indices with post-import AMDP intrinsics, AMDP header parsed+checksum-validated). Mesh accuracy/completeness/F are in the supervisor full-score files; this run's mesh.ply sha256 is listed for binding.",
+  "run_dir": "runs/w2-synth-151838",
+  "mesh_ply_sha256": "7dc730605577089b703a511d9c861ba198810d16e0a18305fe6d68ab1b32fb23",
+  "model": "data/w2-synth-sphere/model",
+  "scorer": "tools/score_w2_mesh.py (fixed)",
+  "radius": 1.0,
+  "views": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+  ],
+  "depth_analysis": {
+    "1": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 91840,
+      "depth_error_over_valid_hits": {
+        "n": 91840,
+        "mean": 0.8909262402030066,
+        "median": 0.709642543616487,
+        "p90": 1.9928228829935297,
+        "p95": 2.1467552374170897,
+        "max": 2.3485291786126195
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 9060,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "2": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 100132,
+      "depth_error_over_valid_hits": {
+        "n": 100132,
+        "mean": 0.7153763991713794,
+        "median": 0.4748424235037547,
+        "p90": 1.8470080143378418,
+        "p95": 2.062849846413113,
+        "max": 2.349668878966246
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 768,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "3": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 99020,
+      "depth_error_over_valid_hits": {
+        "n": 99020,
+        "mean": 0.7934412970564247,
+        "median": 0.5872406974474584,
+        "p90": 1.828430912437879,
+        "p95": 2.0201775688545887,
+        "max": 2.349512985866483
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 1880,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "4": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 96461,
+      "depth_error_over_valid_hits": {
+        "n": 96461,
+        "mean": 0.6713304471226886,
+        "median": 0.38576369210105454,
+        "p90": 1.7693580912279976,
+        "p95": 2.0157462622468145,
+        "max": 2.3498402771955407
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 4439,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "5": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 97788,
+      "depth_error_over_valid_hits": {
+        "n": 97788,
+        "mean": 0.697792066513422,
+        "median": 0.45305227779602,
+        "p90": 1.7620790679789424,
+        "p95": 2.0104950414812834,
+        "max": 2.349887006874031
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 3112,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "6": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 96716,
+      "depth_error_over_valid_hits": {
+        "n": 96716,
+        "mean": 0.7322853699661078,
+        "median": 0.5034984804955966,
+        "p90": 1.777722896822005,
+        "p95": 2.0245434401286717,
+        "max": 2.349419414990619
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 4184,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "7": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 100086,
+      "depth_error_over_valid_hits": {
+        "n": 100086,
+        "mean": 0.802025860451859,
+        "median": 0.6510277812113305,
+        "p90": 1.7694385001429835,
+        "p95": 2.0135923333797483,
+        "max": 2.349902581977777
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 814,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "8": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 98692,
+      "depth_error_over_valid_hits": {
+        "n": 98692,
+        "mean": 0.8687403419559044,
+        "median": 0.6775187915176621,
+        "p90": 1.925224793887161,
+        "p95": 2.0970679888513253,
+        "max": 2.34980912043643
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 2208,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "9": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 99052,
+      "depth_error_over_valid_hits": {
+        "n": 99052,
+        "mean": 0.7610110218711083,
+        "median": 0.5435114229287303,
+        "p90": 1.8296199016435992,
+        "p95": 2.0509122810610254,
+        "max": 2.349466203712744
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 1848,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "10": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 90547,
+      "depth_error_over_valid_hits": {
+        "n": 90547,
+        "mean": 0.8017292891007798,
+        "median": 0.5901280579805275,
+        "p90": 1.8654172756806546,
+        "p95": 2.054828897733345,
+        "max": 2.349855854482987
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 10353,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "11": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 99937,
+      "depth_error_over_valid_hits": {
+        "n": 99937,
+        "mean": 0.866672379294888,
+        "median": 0.7051980710186685,
+        "p90": 1.915117884172341,
+        "p95": 2.097152344501035,
+        "max": 2.349902581977777
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 963,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    },
+    "12": {
+      "truth_foreground_pixels": 100900,
+      "valid_hits": 98402,
+      "depth_error_over_valid_hits": {
+        "n": 98402,
+        "mean": 0.9349432674372274,
+        "median": 0.8414638999248547,
+        "p90": 1.9347936963624113,
+        "p95": 2.1221577843139108,
+        "max": 2.347432640521834
+      },
+      "predicted_on_background": 2880,
+      "missed_foreground": 2498,
+      "consistency_ok": true,
+      "scale": 1.0,
+      "declared_depth_range": [
+        1.65,
+        4.35
+      ]
+    }
+  }
+}

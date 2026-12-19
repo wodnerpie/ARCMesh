@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "experiment": "W2 texture isolation on the analytic sphere rig: does replacing the periodic checkerboard with a deterministic nonrepeating world-space hash texture move the large pre-fusion depth errors? This tests texture contribution only; it does not establish an exclusive cause and says nothing about real-object quality.",
+  "frozen_before_run": {
+    "outcome_metrics": [
+      "per-view truth_foreground_pixels, valid_hits, missed_foreground, predicted_on_background (must stay 100900 / consistency hits+missed==fg)",
+      "per-view depth error over valid truth hits: median, p90, p95, max (camera-z units; true surface z in [2, 8/3])",
+      "mesh accuracy/completeness/F at taus 0.02/0.04/0.1 via the exact-BVH scorer (tools/score_w2_mesh.py), N=60000/50000 seed 12345, run only if depth metrics move materially",
+      "mesh topology: vertices/triangles/components"
+    ],
+    "decision_rule": "hash texture is adopted ONLY as an additional correctness fixture if per-view median/p95 depth error drops materially (>=30% median reduction on most views) AND mesh F@0.04 is not lower; otherwise defaults stay and the next discriminating check is source overlap and cost at exact depth. No production stereo change either way.",
+    "baseline": {
+      "fixture": "data/w2-synth-sphere-v2 (texture checker)",
+      "model_files_identical_to_v3hash": true,
+      "images_sha256_manifest": "40528e032f6278d6e55f8d9685d12365057a10e69b5ed011a52193faf0512b5d (sha256 of per-file sha256 list, 12 PNGs)",
+      "view-001.png_sha256": "aaca4bca98c849a399d3eb9a5dbeec5613ba7ff836c7421c94b3b154bc24833b",
+      "run_dir": "runs/w2-synthv2-154138",
+      "mesh_ply_sha256": "7dc730605577089b703a511d9c861ba198810d16e0a18305fe6d68ab1b32fb23",
+      "depth_evidence": "benchmarks/w2/synthv2-depth-v3.json",
+      "mesh_evidence": "benchmarks/w2/synth-sphere-mesh-v3.json (supervisor exact-BVH score)"
+    },
+    "candidate": {
+      "fixture": "data/w2-synth-sphere-v3-hash (texture hash, opt-in --texture hash; recipe: synth-capture --out data/w2-synth-sphere-v3-hash --views 12 --width 512 --height 512 --resolution 160 --block 8 --cells-per-unit 16 --texture hash)",
+      "model_files_identical_to_v2": true,
+      "images_sha256_manifest": "2e8333b7073f5b8c036c2016ff89555368d18ffab11c32bf5d0e3a275d0c1f8f",
+      "view-001.png_sha256": "6fec149ee7984c4d00d479b148cab7626b82870167ffd448f60a117495cbcee6",
+      "run_dir": "runs/w2-synthv3hash-153200",
+      "settings_identical_to_baseline": "12 views 1..12, scale 1, planes 64, patch 2, min-support 1, sources-per-view 2, voxel 0.02, depth 1.65..4.35, geometry-only, device gpu, budget-seconds 600, budget-memory-mib 12288"
+    }
+  },
+  "result": {
+    "recorded_utc": "2026-11-30T15:32Z",
+    "build": "CMAKE_EXIT_0 (.tools/build.cmd --build --preset windows-relwithdebinfo --target arcmesh)",
+    "default_bytes_check": "regenerated default-checker fixture into a scratch dir: model/*.txt and all 12 PNGs BYTE-IDENTICAL to data/w2-synth-sphere-v2 (opt-in flag off)",
+    "probe": "runs/desktop-probe-20261130T153151Z-01fb4e04, RUN_EXIT_0, ui 121 / graphics 121 samples, 0 timeouts, 0 errors, sufficient_coverage true both lanes; copy in benchmarks/w2/synthv3hash-probe-summary.json",
+    "run": "runs/w2-synthv3hash-153200 ok=true in 9.61 s, 16/16 stages, mesh sha256 086d973b8a26bcc2246ffc86ec6bb626a44222b088c3edcc6507539341c063d2, audit 75440 V / 94102 T / 11079 comp (baseline 98249 / 139546 / 13166)",
+    "depth_compare": "benchmarks/w2/synth-hash-depth-compare.json: median-of-medians per-view depth error 0.5936 -> 0.5275 (-11%), p95-of-p95s 2.0597 -> 1.9738 (-4%), total valid hits 1168673 -> 879819 (-25%, coverage WORSE), fg=100900 on all 12 views and hits+missed==fg everywhere (consistency ok)",
+    "verdict": "NO clear gain: the frozen rule (>=30% median reduction on most views AND not-lower mesh F) is not met and valid-hit coverage drops ~25%. The hash texture is NOT adopted; checker remains the default and the only fixture texture in use. The small error reduction does not establish periodic texture as the dominant cause of the large pre-fusion depth errors - it is at most a minor contributor. Mesh accuracy/completeness/F were NOT rescored (frozen rule: depth metrics did not move materially).",
+    "next_discriminating_check": "source overlap and cost landscape at the exact truth depth: per view, sample the sweep cost at the analytic z of each foreground pixel vs the chosen plane (margin = secondCost - cost, and cost at true depth vs chosen), to separate matching noise from occlusion/boundary effects; then closer rig distanceFactor or tighter per-view depth range. Real independent object GT remains the W2 release gate.",
+    "scope_note": "texture variant is a fixture-generator opt-in only (SyntheticRigOptions.nonrepeatingTexture, default false; synth-capture --texture checker|hash); no production stereo code changed; W1/W3/W4/T034 untouched; no commits."
+  }
+}

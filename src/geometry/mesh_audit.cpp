@@ -132,6 +132,25 @@ MeshAudit auditMesh(const Mesh& mesh)
     std::sort(roots.begin(), roots.end());
     roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
     audit.components = roots.size();
+    std::map<std::uint32_t, std::size_t> componentFaces;
+    for (const auto& triangle : mesh.triangles) {
+        if (triangle[0] == triangle[1] || triangle[1] == triangle[2] ||
+            triangle[0] == triangle[2]) {
+            continue;
+        }
+        ++componentFaces[sets.find(triangle[0])];
+    }
+    for (const auto& entry : componentFaces) {
+        audit.largestComponentFaces = std::max(audit.largestComponentFaces, entry.second);
+        if (entry.second <= 8) {
+            ++audit.componentsLe8Faces;
+        }
+    }
+    audit.largestComponentFaceFraction =
+        mesh.triangles.empty()
+            ? 0.0
+            : static_cast<double>(audit.largestComponentFaces) /
+                  static_cast<double>(mesh.triangles.size());
     audit.eulerCharacteristic =
         static_cast<long long>(used) - static_cast<long long>(edges.size()) +
         static_cast<long long>(mesh.triangles.size() - audit.repeatedIndexTriangles);

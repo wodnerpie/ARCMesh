@@ -48,6 +48,92 @@ struct FusionParams {
 };
 static_assert(std::is_trivially_copyable_v<FusionParams>);
 
+// The packed offset fields are 32-bit; the all-ones confidence offset means
+// "no confidence map". A real confidence map may never start at the sentinel,
+// and every packed range must stay representable end-to-end.
+constexpr std::uint32_t kNoConfidenceOffset = 0xFFFFFFFFu;
+
+[[nodiscard]] std::uint64_t checkedAdd(std::uint64_t left, std::uint64_t right,
+                                       const char* what)
+{
+    if (left > std::numeric_limits<std::uint64_t>::max() - right) {
+        throw std::overflow_error(std::string("GPU fusion ") + what + " overflows uint64.");
+    }
+    return left + right;
+}
+
+[[nodiscard]] std::uint64_t checkedMul(std::uint64_t left, std::uint64_t right,
+                                       const char* what)
+{
+    if (left != 0 && right > std::numeric_limits<std::uint64_t>::max() / left) {
+        throw std::overflow_error(std::string("GPU fusion ") + what + " overflows uint64.");
+    }
+    return left * right;
+}
+
+[[nodiscard]] std::size_t checkedSize(std::uint64_t value, const char* what)
+{
+    if (value > std::numeric_limits<std::size_t>::max()) {
+        throw std::overflow_error(std::string("GPU fusion ") + what + " exceeds size_t.");
+    }
+    return static_cast<std::size_t>(value);
+}
+
+struct PackedPlan {
+    std::vector<std::uint32_t> depthOffsets;
+    std::vector<std::uint32_t> confidenceOffsets;
+    std::uint64_t depthEntries = 0;
+    std::uint64_t confidenceEntries = 0;
+};
+
+// Validate every packed range before allocating or touching any view pixel.
+// Confidence is checked first so a sentinel collision is reported even when the
+// same view set would also exceed the depth-offset range.
+[[nodiscard]] PackedPlan planPackedViews(const std::vector<FusionView>& views)
+{
+    PackedPlan plan;
+    plan.depthOffsets.resize(views.size());
+    plan.confidenceOffsets.resize(views.size());
+    std::uint64_t depthEntries = 0;
+    std::uint64_t confidenceEntries = 0;
+    for (std::size_t s = 0; s < views.size(); ++s) {
+        const FusionView& view = views[s];
+        const std::uint64_t pixels =
+            checkedMul(view.camera.width, view.camera.height, "view pixel count");
+        if (pixels == 0) {
+            throw std::invalid_argument("Fusion view has zero pixels.");
+        }
+        if (view.confidence != nullptr) {
+            if (confidenceEntries >= kNoConfidenceOffset) {
+                throw std::overflow_error(
+                    "GPU fusion packed confidence offset reaches the no-confidence sentinel ("
+                    + std::to_string(confidenceEntries) + ").");
+            }
+            if (pixels > static_cast<std::uint64_t>(kNoConfidenceOffset) - confidenceEntries) {
+                throw std::overflow_error(
+                    "GPU fusion packed confidence offset range overflows uint32 (base "
+                    + std::to_string(confidenceEntries) + ", pixels " + std::to_string(pixels) +
+                    ").");
+            }
+            plan.confidenceOffsets[s] = static_cast<std::uint32_t>(confidenceEntries);
+            confidenceEntries += pixels;
+        } else {
+            plan.confidenceOffsets[s] = kNoConfidenceOffset;
+        }
+        if (depthEntries >
+            static_cast<std::uint64_t>(kNoConfidenceOffset) - pixels) {
+            throw std::overflow_error(
+                "GPU fusion packed depth offset range overflows uint32 (base " +
+                std::to_string(depthEntries) + ", pixels " + std::to_string(pixels) + ").");
+        }
+        plan.depthOffsets[s] = static_cast<std::uint32_t>(depthEntries);
+        depthEntries += pixels;
+    }
+    plan.depthEntries = depthEntries;
+    plan.confidenceEntries = confidenceEntries;
+    return plan;
+}
+
 // Bilinear camera-z over the valid entries of a packed depth map.
 float depthBilinear(const DepthF* depthMap, std::uint32_t width, std::uint32_t height,
                     float u, float v, bool& known)
@@ -201,24 +287,25 @@ void validateGpuFusionInputs(const std::vector<FusionView>& views, const GpuFusi
     if (views.empty()) {
         throw std::invalid_argument("At least one view is required.");
     }
-    if (views.size() > 8) {
-        throw std::invalid_argument("At most 8 views are supported.");
+    if (views.size() > kMaxGpuFusionViews) {
+        throw std::invalid_argument(
+            "At most " + std::to_string(kMaxGpuFusionViews) +
+            " views are supported by GPU fusion (requested " + std::to_string(views.size()) + ").");
     }
-    FusionOptions cpuOptions;
-    cpuOptions.voxelSize = options.voxelSize;
-    cpuOptions.blockSize = options.blockSize;
-    cpuOptions.truncationVoxels = options.truncationVoxels;
-    cpuOptions.maxWeight = options.maxWeight;
-    cpuOptions.minIncidence = options.minIncidence;
-    cpuOptions.surfaceBand = options.surfaceBand;
-    cpuOptions.minFreeCount = options.minFreeCount;
-    cpuOptions.pixelStride = options.pixelStride;
-    // Reuses the CPU validator for the shared fields (throws invalid_argument).
-    std::size_t unused = 0;
-    (void)allocateSurfaceBlocks(views, cpuOptions, unused);
+    for (const FusionView& view : views) {
+        if (view.depthMap == nullptr) {
+            throw std::invalid_argument("Each view needs a depth map.");
+        }
+    }
+    if (options.hostBudgetBytes == 0) {
+        throw std::invalid_argument("GPU fusion hostBudgetBytes must be positive.");
+    }
     if (options.pacing.maximumSlices == 0 || options.pacing.target.count() <= 0) {
         throw std::invalid_argument("Fusion pacing needs a positive target and slice budget.");
     }
+    // Shared camera/option validation and the CPU block allocation are done once
+    // in fuseViewsGpu, after the packed-offset and budget preflight, so a refused
+    // or over-budget job never allocates any fusion scratch.
 }
 
 // Fixed work-group size for every integration launch: 256 is a whole number of
@@ -230,10 +317,12 @@ constexpr std::size_t fusionWorkGroupSize = 256;
 } // namespace
 
 GpuFusionResult fuseViewsGpu(DeviceContext& context, const std::vector<FusionView>& views,
-                             const GpuFusionOptions& options)
+                             const GpuFusionOptions& options, const SurfaceBlockCensus* census)
 {
     validateGpuFusionInputs(views, options);
+    const PackedPlan packedPlan = planPackedViews(views);
     const auto start = std::chrono::steady_clock::now();
+    KernelTelemetry telemetry;
 
     GpuFusionResult result;
     result.voxelSize = options.voxelSize;
@@ -250,24 +339,146 @@ GpuFusionResult fuseViewsGpu(DeviceContext& context, const std::vector<FusionVie
     cpuOptions.surfaceBand = options.surfaceBand;
     cpuOptions.minFreeCount = options.minFreeCount;
     cpuOptions.pixelStride = options.pixelStride;
-    std::size_t depthPixelsUsed = 0;
-    const std::vector<FusionBlockKey> keys = allocateSurfaceBlocks(views, cpuOptions, depthPixelsUsed);
-    result.stats.depthPixelsUsed = depthPixelsUsed;
-    result.stats.activeBlocks = keys.size();
+    // The census is the first allocation this call makes. Giving it the same host
+    // budget the exact footprint is later checked against means an over-budget job
+    // is stopped while the sparse keys are being built, not after they exist.
+    cpuOptions.budgetBytes = options.hostBudgetBytes;
+    SurfaceBlockCensus localCensus;
+    const SurfaceBlockCensus* active = census;
+    if (active == nullptr) {
+        localCensus = censusSurfaceBlocks(views, cpuOptions);
+        active = &localCensus;
+    }
+    const std::uint64_t censusBytes = active->peakBytes;
+    result.stats.depthPixelsUsed = active->depthPixelsUsed;
+    result.stats.activeBlocks = active->keys.size();
+    const std::vector<FusionBlockKey>& keys = active->keys;
 
     // Flatten blocks to a voxel list: key-sorted blocks, voxel-major within.
     const std::uint32_t blockSize = options.blockSize;
-    const std::size_t voxelsPerBlock =
-        static_cast<std::size_t>(blockSize) * blockSize * blockSize;
+    const std::uint64_t voxelsPerBlock64 =
+        checkedMul(checkedMul(blockSize, blockSize, "voxels per block"), blockSize,
+                   "voxels per block");
+    const std::size_t voxelsPerBlock = checkedSize(voxelsPerBlock64, "voxels per block");
+    if (voxelsPerBlock != 0 && keys.size() > std::numeric_limits<std::size_t>::max() / voxelsPerBlock) {
+        throw std::overflow_error("GPU fusion voxel count overflows size_t.");
+    }
     const std::size_t voxelCount = keys.size() * voxelsPerBlock;
+    const std::size_t coordinateCount = checkedSize(
+        checkedMul(voxelCount, 3, "coordinate count"), "coordinate count");
     result.stats.totalVoxels = voxelCount;
-    result.coords.resize(voxelCount * 3);
+
+    // Exact host and device footprint of this call. The device budget is checked
+    // before any USM allocation, so an over-budget job cannot allocate a prefix of
+    // its buffers and fail late. Host scratch is checked before packing/resizing.
+    const std::uint64_t packedDepthCount = packedPlan.depthEntries;
+    const std::uint64_t packedConfidenceCount =
+        std::max<std::uint64_t>(packedPlan.confidenceEntries, 1);
+    std::uint64_t hostBytes =
+        checkedMul(keys.capacity(), sizeof(FusionBlockKey), "host block keys");
+    auto addHost = [&](std::uint64_t count, std::uint64_t element, const char* what) {
+        hostBytes = checkedAdd(
+            hostBytes, checkedMul(count, element, what), what);
+    };
+    addHost(coordinateCount, sizeof(std::int32_t), "host coordinates");
+    addHost(voxelCount, sizeof(float), "host tsdf");
+    addHost(voxelCount, sizeof(float), "host weight");
+    addHost(voxelCount, sizeof(std::uint32_t), "host free count");
+    addHost(voxelCount, sizeof(std::uint32_t), "host sample count");
+    addHost(packedDepthCount, sizeof(DepthF), "host packed depth");
+    addHost(packedConfidenceCount, sizeof(float), "host packed confidence");
+    addHost(views.size(), sizeof(ViewMetaF), "host view metadata");
+    addHost(views.size(), 2 * sizeof(std::uint32_t), "host packed offsets");
+
+    std::uint64_t deviceBytes = 0;
+    auto addDevice = [&](std::uint64_t count, std::uint64_t element, const char* what) {
+        deviceBytes = checkedAdd(
+            deviceBytes, checkedMul(count, element, what), what);
+    };
+    addDevice(coordinateCount, sizeof(std::int32_t), "device coordinates");
+    addDevice(packedDepthCount, sizeof(DepthF), "device packed depth");
+    addDevice(packedConfidenceCount, sizeof(float), "device packed confidence");
+    addDevice(views.size(), sizeof(ViewMetaF), "device view metadata");
+    addDevice(voxelCount, sizeof(float), "device tsdf");
+    addDevice(voxelCount, sizeof(float), "device weight");
+    addDevice(voxelCount, sizeof(std::uint32_t), "device free count");
+    addDevice(voxelCount, sizeof(std::uint32_t), "device sample count");
+
+    const std::uint64_t peakHostBytes = std::max(hostBytes, censusBytes);
+    if (peakHostBytes > options.hostBudgetBytes) {
+        throw std::length_error(
+            "GPU fusion host peak " + std::to_string(peakHostBytes) +
+            " bytes (field arrays " + std::to_string(hostBytes) + ", census " +
+            std::to_string(censusBytes) + ") exceeds hostBudgetBytes " +
+            std::to_string(options.hostBudgetBytes) + ".");
+    }
+    // Reusable grow-only workspace slots (0x3000+), shared across fusion calls
+    // on this context. Every buffer is fully rewritten before it is read
+    // (uploads below; the kernel writes each voxel's state in registers), as
+    // with fresh allocations. The preflight credits bytes this call will
+    // reuse from a retained slot so retained workspace is not charged twice;
+    // on a first call every credit is zero and the check is unchanged.
+    constexpr std::uint64_t kCoordsSlot = 0x3000;
+    constexpr std::uint64_t kDepthSlot = 0x3001;
+    constexpr std::uint64_t kConfSlot = 0x3002;
+    constexpr std::uint64_t kMetasSlot = 0x3003;
+    constexpr std::uint64_t kTsdfSlot = 0x3004;
+    constexpr std::uint64_t kWeightSlot = 0x3005;
+    constexpr std::uint64_t kFreeSlot = 0x3006;
+    constexpr std::uint64_t kSamplesSlot = 0x3007;
+    const auto reusableBytes = [&context](std::uint64_t slot, std::uint64_t need) {
+        return std::min<std::uint64_t>(context.workspaceSlotBytes(slot), need);
+    };
+    const std::uint64_t reusedDeviceBytes =
+        reusableBytes(kCoordsSlot,
+                      static_cast<std::uint64_t>(coordinateCount) * sizeof(std::int32_t)) +
+        reusableBytes(kDepthSlot, packedDepthCount * sizeof(DepthF)) +
+        reusableBytes(kConfSlot, packedConfidenceCount * sizeof(float)) +
+        reusableBytes(kMetasSlot,
+                      static_cast<std::uint64_t>(views.size()) * sizeof(ViewMetaF)) +
+        reusableBytes(kTsdfSlot, static_cast<std::uint64_t>(voxelCount) * sizeof(float)) +
+        reusableBytes(kWeightSlot, static_cast<std::uint64_t>(voxelCount) * sizeof(float)) +
+        reusableBytes(kFreeSlot,
+                      static_cast<std::uint64_t>(voxelCount) * sizeof(std::uint32_t)) +
+        reusableBytes(kSamplesSlot,
+                      static_cast<std::uint64_t>(voxelCount) * sizeof(std::uint32_t));
+
+    const MemoryStats memory = context.memoryStats();
+    std::uint64_t deviceBudget = memory.availableBytes + reusedDeviceBytes;
+    if (options.deviceBudgetBytes > 0 && options.deviceBudgetBytes < deviceBudget) {
+        deviceBudget = options.deviceBudgetBytes;
+    }
+    result.stats.requiredHostBytes = hostBytes;
+    result.stats.peakHostBytes = peakHostBytes;
+    result.stats.requiredDeviceBytes = deviceBytes;
+    result.stats.deviceBudgetBytes = deviceBudget;
+    if (deviceBytes > deviceBudget) {
+        throw GpuError(GpuErrorCode::outOfBudget,
+                       "GPU fusion needs " + std::to_string(deviceBytes) +
+                           " device bytes, budget is " + std::to_string(deviceBudget) +
+                           " (available " + std::to_string(memory.availableBytes) +
+                           ", option " + std::to_string(options.deviceBudgetBytes) + ").");
+    }
+
+    result.coords.resize(coordinateCount);
     {
         std::size_t v = 0;
         for (const auto& key : keys) {
             const std::int64_t baseX = key.x * blockSize;
             const std::int64_t baseY = key.y * blockSize;
             const std::int64_t baseZ = key.z * blockSize;
+            const std::int64_t lastX = baseX + static_cast<std::int64_t>(blockSize) - 1;
+            const std::int64_t lastY = baseY + static_cast<std::int64_t>(blockSize) - 1;
+            const std::int64_t lastZ = baseZ + static_cast<std::int64_t>(blockSize) - 1;
+            if (baseX < std::numeric_limits<std::int32_t>::min() ||
+                lastX > std::numeric_limits<std::int32_t>::max() ||
+                baseY < std::numeric_limits<std::int32_t>::min() ||
+                lastY > std::numeric_limits<std::int32_t>::max() ||
+                baseZ < std::numeric_limits<std::int32_t>::min() ||
+                lastZ > std::numeric_limits<std::int32_t>::max()) {
+                throw std::out_of_range(
+                    "GPU fusion block extends outside the int32 voxel coordinate range.");
+            }
             for (std::uint32_t vz = 0; vz < blockSize; ++vz) {
                 for (std::uint32_t vy = 0; vy < blockSize; ++vy) {
                     for (std::uint32_t vx = 0; vx < blockSize; ++vx) {
@@ -281,26 +492,37 @@ GpuFusionResult fuseViewsGpu(DeviceContext& context, const std::vector<FusionVie
         }
     }
 
-    // Pack per-view depth maps, confidences and metadata.
-    std::vector<DepthF> packedDepth;
-    std::vector<float> packedConfidence;
+    // Pack per-view depth maps, confidences and metadata with the validated
+    // 32-bit offsets. The buffers are sized once, so packing cannot reallocate or
+    // touch device state.
+    std::vector<DepthF> packedDepth(
+        checkedSize(packedDepthCount, "packed depth count"));
+    std::vector<float> packedConfidence(
+        checkedSize(packedPlan.confidenceEntries, "packed confidence count"));
     std::vector<ViewMetaF> metas(views.size());
+    std::size_t depthCursor = 0;
+    std::size_t confidenceCursor = 0;
     for (std::size_t s = 0; s < views.size(); ++s) {
         const auto& view = views[s];
         metas[s].camera = toFloatCamera(view.camera);
-        metas[s].depthOffset = static_cast<std::uint32_t>(packedDepth.size());
-        const std::size_t pixels =
-            static_cast<std::size_t>(view.camera.width) * view.camera.height;
-        packedDepth.reserve(packedDepth.size() + pixels);
+        metas[s].depthOffset = packedPlan.depthOffsets[s];
+        metas[s].confidenceOffset = packedPlan.confidenceOffsets[s];
+        const std::size_t pixels = checkedSize(
+            checkedMul(view.camera.width, view.camera.height, "view pixel count"),
+            "view pixel count");
         for (std::size_t p = 0; p < pixels; ++p) {
-            packedDepth.push_back({static_cast<float>(view.depthMap[p].depth),
-                                   view.depthMap[p].valid ? 1u : 0u});
+            packedDepth[depthCursor++] = {static_cast<float>(view.depthMap[p].depth),
+                                          view.depthMap[p].valid ? 1u : 0u};
         }
         if (view.confidence != nullptr) {
-            metas[s].confidenceOffset = static_cast<std::uint32_t>(packedConfidence.size());
-            packedConfidence.insert(packedConfidence.end(), view.confidence,
-                                    view.confidence + pixels);
+            for (std::size_t p = 0; p < pixels; ++p) {
+                packedConfidence[confidenceCursor++] = view.confidence[p];
+            }
         }
+    }
+    if (depthCursor != packedDepth.size() ||
+        confidenceCursor != packedPlan.confidenceEntries) {
+        throw std::logic_error("GPU fusion packing plan and packed data disagree.");
     }
     if (packedConfidence.empty()) {
         packedConfidence.push_back(0.0f);
@@ -313,27 +535,42 @@ GpuFusionResult fuseViewsGpu(DeviceContext& context, const std::vector<FusionVie
     params.minIncidence = static_cast<float>(options.minIncidence);
     params.viewCount = static_cast<std::uint32_t>(views.size());
 
-    auto deviceCoords = context.allocate<std::int32_t>(voxelCount * 3);
-    auto deviceDepth = context.allocate<DepthF>(packedDepth.size());
-    auto deviceConf = context.allocate<float>(packedConfidence.size());
-    auto deviceMetas = context.allocate<ViewMetaF>(metas.size());
-    auto deviceTsdf = context.allocate<float>(voxelCount);
-    auto deviceWeight = context.allocate<float>(voxelCount);
-    auto deviceFree = context.allocate<std::uint32_t>(voxelCount);
-    auto deviceSamples = context.allocate<std::uint32_t>(voxelCount);
+    auto deviceCoords = context.workspace<std::int32_t>(kCoordsSlot, voxelCount * 3);
+    auto deviceDepth = context.workspace<DepthF>(kDepthSlot, packedDepth.size());
+    auto deviceConf = context.workspace<float>(kConfSlot, packedConfidence.size());
+    auto deviceMetas = context.workspace<ViewMetaF>(kMetasSlot, metas.size());
+    auto deviceTsdf = context.workspace<float>(kTsdfSlot, voxelCount);
+    auto deviceWeight = context.workspace<float>(kWeightSlot, voxelCount);
+    auto deviceFree = context.workspace<std::uint32_t>(kFreeSlot, voxelCount);
+    auto deviceSamples = context.workspace<std::uint32_t>(kSamplesSlot, voxelCount);
 
-    context.wait(context.submit([&](sycl::handler& command, std::int32_t* destination) {
-        command.copy(result.coords.data(), destination, result.coords.size());
-    }, deviceCoords));
-    context.wait(context.submit([&](sycl::handler& command, DepthF* destination) {
-        command.copy(packedDepth.data(), destination, packedDepth.size());
-    }, deviceDepth));
-    context.wait(context.submit([&](sycl::handler& command, float* destination) {
-        command.copy(packedConfidence.data(), destination, packedConfidence.size());
-    }, deviceConf));
-    context.wait(context.submit([&](sycl::handler& command, ViewMetaF* destination) {
-        command.copy(metas.data(), destination, metas.size());
-    }, deviceMetas));
+    // Queue every upload, then wait each in order (see the sweep): copies
+    // pipeline on the in-order queue while checkpoints keep the per-copy
+    // failure/cancellation behaviour before any kernel launches.
+    const auto uploadCoords = context.submit(
+        [&](sycl::handler& command, std::int32_t* destination) {
+            command.copy(result.coords.data(), destination, result.coords.size());
+        },
+        deviceCoords);
+    const auto uploadDepth = context.submit(
+        [&](sycl::handler& command, DepthF* destination) {
+            command.copy(packedDepth.data(), destination, packedDepth.size());
+        },
+        deviceDepth);
+    const auto uploadConf = context.submit(
+        [&](sycl::handler& command, float* destination) {
+            command.copy(packedConfidence.data(), destination, packedConfidence.size());
+        },
+        deviceConf);
+    const auto uploadMetas = context.submit(
+        [&](sycl::handler& command, ViewMetaF* destination) {
+            command.copy(metas.data(), destination, metas.size());
+        },
+        deviceMetas);
+    context.waitRecorded(uploadCoords, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadDepth, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadConf, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadMetas, telemetry, TransferDirection::upload);
 
     // One work item per voxel; the view loop and all accumulation happen in
     // registers, and each voxel writes its own state exactly once. Voxels are
@@ -353,6 +590,7 @@ GpuFusionResult fuseViewsGpu(DeviceContext& context, const std::vector<FusionVie
     // surplus work-items here keeps one code path, so the split cannot change
     // the arithmetic; tests/gpu/fusion.cpp holds the three-pacing guarantee.
     LaunchPacer pacer(voxelCount, options.pacing);
+    pacer.setTelemetry(&telemetry);
     while (const auto slice = pacer.next()) {
         const std::size_t sliceFirst = slice->first;
         const std::size_t sliceCount = slice->count;
@@ -449,28 +687,42 @@ GpuFusionResult fuseViewsGpu(DeviceContext& context, const std::vector<FusionVie
     }
     pacer.drain(context);
 
-    result.stats.peakOwnedBytes = context.memoryStats().ownedBytes;
+    result.stats.peakOwnedBytes = deviceBytes;
 
     result.tsdf.resize(voxelCount);
     result.weight.resize(voxelCount);
     result.freeCount.resize(voxelCount);
-    context.wait(context.submit([&](sycl::handler& command, const float* source) {
-        command.copy(source, result.tsdf.data(), result.tsdf.size());
-    }, deviceTsdf));
-    context.wait(context.submit([&](sycl::handler& command, const float* source) {
-        command.copy(source, result.weight.data(), result.weight.size());
-    }, deviceWeight));
-    context.wait(context.submit([&](sycl::handler& command, const std::uint32_t* source) {
-        command.copy(source, result.freeCount.data(), result.freeCount.size());
-    }, deviceFree));
     std::vector<std::uint32_t> sampleCounts(voxelCount);
-    context.wait(context.submit([&](sycl::handler& command, const std::uint32_t* source) {
-        command.copy(source, sampleCounts.data(), sampleCounts.size());
-    }, deviceSamples));
+    // Queue every download, then wait each in order, as for the uploads.
+    const auto downloadTsdf = context.submit(
+        [&](sycl::handler& command, const float* source) {
+            command.copy(source, result.tsdf.data(), result.tsdf.size());
+        },
+        deviceTsdf);
+    const auto downloadWeight = context.submit(
+        [&](sycl::handler& command, const float* source) {
+            command.copy(source, result.weight.data(), result.weight.size());
+        },
+        deviceWeight);
+    const auto downloadFree = context.submit(
+        [&](sycl::handler& command, const std::uint32_t* source) {
+            command.copy(source, result.freeCount.data(), result.freeCount.size());
+        },
+        deviceFree);
+    const auto downloadSamples = context.submit(
+        [&](sycl::handler& command, const std::uint32_t* source) {
+            command.copy(source, sampleCounts.data(), sampleCounts.size());
+        },
+        deviceSamples);
+    context.waitRecorded(downloadTsdf, telemetry, TransferDirection::download);
+    context.waitRecorded(downloadWeight, telemetry, TransferDirection::download);
+    context.waitRecorded(downloadFree, telemetry, TransferDirection::download);
+    context.waitRecorded(downloadSamples, telemetry, TransferDirection::download);
     context.checkpoint();
 
     result.stats.seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    result.stats.telemetry = telemetry.snapshot();
 
     for (std::size_t i = 0; i < voxelCount; ++i) {
         const FusionVoxel voxel{result.tsdf[i], result.weight[i], result.freeCount[i]};
@@ -499,6 +751,92 @@ GpuFusionResult fuseViewsGpu(DeviceContext& context, const std::vector<FusionVie
         }
     }
     return result;
+}
+
+std::uint64_t gpuFusionResidentHostBytes(const GpuFusionResult& result)
+{
+    std::uint64_t bytes = 0;
+    auto add = [&](std::size_t capacity, std::uint64_t element, const char* what) {
+        bytes = checkedAdd(bytes,
+                           checkedMul(static_cast<std::uint64_t>(capacity), element, what), what);
+    };
+    add(result.coords.capacity(), sizeof(std::int32_t), "conversion resident coords");
+    add(result.tsdf.capacity(), sizeof(float), "conversion resident tsdf");
+    add(result.weight.capacity(), sizeof(float), "conversion resident weight");
+    add(result.freeCount.capacity(), sizeof(std::uint32_t), "conversion resident free count");
+    return bytes;
+}
+
+GpuHostConversionPlan planGpuHostConversion(std::uint64_t blocks, std::uint64_t voxels,
+                                            std::uint32_t blockSize)
+{
+    if (blockSize == 0) {
+        throw std::invalid_argument("GPU conversion needs a positive block size.");
+    }
+    const std::uint64_t voxelsPerBlock =
+        checkedMul(checkedMul(blockSize, blockSize, "conversion voxels per block"), blockSize,
+                   "conversion voxels per block");
+    const std::uint64_t expected = checkedMul(blocks, voxelsPerBlock, "conversion voxels");
+    if (voxels != expected) {
+        throw std::invalid_argument(
+            "GPU conversion voxel count " + std::to_string(voxels) + " does not match " +
+            std::to_string(blocks) + " blocks of " + std::to_string(blockSize) + "^3.");
+    }
+    GpuHostConversionPlan plan;
+    // The returned flat arrays: coords (3 int32), tsdf, weight, freeCount.
+    constexpr std::uint64_t residentPerVoxel =
+        3 * sizeof(std::int32_t) + 2 * sizeof(float) + sizeof(std::uint32_t);
+    plan.residentBytes = checkedMul(voxels, residentPerVoxel, "conversion resident arrays");
+    plan.fieldBytes = fusionConvertedFieldBytes(blocks, voxels, blockSize);
+    plan.peakBytes = checkedAdd(plan.residentBytes, plan.fieldBytes, "conversion peak");
+    return plan;
+}
+
+GpuHostConversionPlan planGpuHostConversion(std::uint64_t blocks, std::uint32_t blockSize)
+{
+    if (blockSize == 0) {
+        throw std::invalid_argument("GPU conversion needs a positive block size.");
+    }
+    const std::uint64_t voxelsPerBlock =
+        checkedMul(checkedMul(blockSize, blockSize, "conversion voxels per block"), blockSize,
+                   "conversion voxels per block");
+    return planGpuHostConversion(blocks,
+                                 checkedMul(blocks, voxelsPerBlock, "conversion voxels"),
+                                 blockSize);
+}
+
+GpuHostConversionPlan planGpuHostConversion(const GpuFusionResult& result)
+{
+    const std::uint64_t blocks = result.stats.activeBlocks;
+    const std::uint64_t voxels = result.stats.totalVoxels;
+    GpuHostConversionPlan plan = planGpuHostConversion(blocks, voxels, result.blockSize);
+    const std::uint64_t coordsNeeded = checkedMul(voxels, 3, "conversion coordinate count");
+    if (static_cast<std::uint64_t>(result.coords.size()) < coordsNeeded ||
+        static_cast<std::uint64_t>(result.tsdf.size()) < voxels ||
+        static_cast<std::uint64_t>(result.weight.size()) < voxels ||
+        static_cast<std::uint64_t>(result.freeCount.size()) < voxels) {
+        throw std::invalid_argument(
+            "GPU conversion result vectors do not cover " + std::to_string(voxels) +
+            " voxels (coords " + std::to_string(result.coords.size()) + ", tsdf " +
+            std::to_string(result.tsdf.size()) + ", weight " +
+            std::to_string(result.weight.size()) + ", free " +
+            std::to_string(result.freeCount.size()) + ").");
+    }
+    plan.residentBytes = gpuFusionResidentHostBytes(result);
+    plan.peakBytes = checkedAdd(plan.residentBytes, plan.fieldBytes, "conversion peak");
+    return plan;
+}
+
+void enforceGpuHostConversionBudget(const GpuFusionResult& result, std::uint64_t budgetBytes)
+{
+    const GpuHostConversionPlan plan = planGpuHostConversion(result);
+    if (budgetBytes != 0 && plan.peakBytes > budgetBytes) {
+        throw std::length_error(
+            "GPU fusion conversion peak " + std::to_string(plan.peakBytes) +
+            " bytes (resident result " + std::to_string(plan.residentBytes) + ", converted field " +
+            std::to_string(plan.fieldBytes) + ") exceeds the fusion working budget of " +
+            std::to_string(budgetBytes) + " bytes.");
+    }
 }
 
 } // namespace arcmesh

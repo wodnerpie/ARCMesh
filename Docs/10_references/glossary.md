@@ -26,6 +26,12 @@
 | Confidence | Estimated evidence/reliability; must be calibrated independently |
 | Precision/recall | Surface accuracy/completeness at a specified metric distance threshold |
 | GLB | Binary glTF asset, explicit mesh and embedded resources |
+| Observed surface | Geometry the input photographs support; may be exported with its gaps intact |
+| Inferred fill | Geometry added to close gaps; flagged as inference and never presented as measured |
+| Watertight export | Export mode that closes the mesh, contrasted with the evidence-preserving mode that keeps gaps |
+| Object cohort | The frozen set of small static captures used to gate the object release and compare against the qualified local reference |
+| Release requirement | A workstream the product release needs, as opposed to a verified experimental milestone |
+| Desktop probe | The taskbar round-trip plus lightweight D3D11 pacing measurement that shows the desktop stayed interactive |
 
 ## Most dangerous assumptions
 
@@ -39,3 +45,4 @@
 - Pseudo-labels prove geometry independent of their source (false).
 - More triangles means more measured detail (false).
 - All data labeled with a permissive code license has unrestricted image rights (false).
+- A quality target counts as a measured result before the locked comparison exists (false).

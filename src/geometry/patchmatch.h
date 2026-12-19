@@ -52,6 +52,15 @@ struct PatchMatchOptions {
     bool geometryCheck = true;             // forward/reverse consistency against source depth maps
     double consistencyEpsilon = 0.02;      // relative camera-z agreement of one consistency vote
     std::uint32_t minConsistentViews = 1;  // votes required for consistent == true
+    // Robust multi-view cost: with at least three supporting sources, drop the worst
+    // (largest 1-NCC) source before averaging. This rejects one occluded/outlier view
+    // without changing the source set or the sweep. Default false preserves the mean.
+    bool trimWorstSource = false;
+    // Best-k robust aggregation (same semantics as SweepOptions::bestSources):
+    // > 1 aggregates the mean of the smallest k per-source costs, taking
+    // precedence over trimWorstSource. 0 preserves the mean/trim behaviour.
+    std::uint32_t bestSources = 0;
+    bool facingCheck = false; // hypothesis self-visibility (SweepOptions::planeFacingCheck)
     double convergenceTolerance = 1e-6;    // relative mean-cost change that stops iterations early
 };
 

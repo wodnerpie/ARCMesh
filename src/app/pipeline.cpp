@@ -1,5 +1,6 @@
 #include "pipeline.h"
 
+#include "image/decode.h"
 #include "json_escape.h"
 #include "json_read.h"
 
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -31,8 +33,10 @@ namespace {
 constexpr std::string_view kManifestName = "manifest.json";
 // A reader that does not know this number must not guess: an unknown schema is read as
 // "nothing has been done yet", which re-runs work instead of trusting fields it may have
-// misinterpreted.
-constexpr int kManifestSchema = 1;
+// misinterpreted. Schema 2 adds per-artifact SHA-256; schema 1 is read as a legacy
+// manifest and upgraded after its first successful skip.
+constexpr int kManifestSchema = 2;
+constexpr int kLegacyManifestSchema = 1;
 
 using Clock = std::chrono::steady_clock;
 
@@ -42,6 +46,23 @@ using Clock = std::chrono::steady_clock;
 }
 
 [[nodiscard]] StageStatus parseStatus(const std::string& text);
+
+// Preflight (verifyExportPair in reconstruct.cpp) invalidates a recorded export pair
+// non-destructively by writing export_invalidated.json naming the stage. A finished
+// prior stage with such a marker must not be skipped: the recorded success cannot be
+// verified, so the stage re-runs and replaces its output atomically.
+[[nodiscard]] bool stageInvalidatedByMarker(const std::filesystem::path& runDirectory,
+                                            const std::string& stageName)
+{
+    json_parse::JsonValue document;
+    if (!readJsonFile(runDirectory / "export_invalidated.json", document)) {
+        return false;
+    }
+    if (document.kind != json_parse::JsonValue::Kind::object) {
+        return false;
+    }
+    return jsonText(document.member("stage")) == stageName;
+}
 
 } // namespace
 
@@ -274,10 +295,23 @@ struct Prediction {
     std::ostringstream out;
     // A recorded duration comes back as the next run's budget prediction, so it is written
     // with enough digits to be the same number, not a rounded one.
-    out << std::setprecision(12);
+    // Exact round-trip for every double: a resumed run must reuse the measured
+    // duration/peak, not a rounded copy that fails the "same number" contract.
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
     out << "{\"schema_version\":" << kManifestSchema << ",\"generator\":\"arcmesh pipeline\"";
     out << ",\"run\":{\"directory\":";
-    writeJsonText(out, options.runDirectory.generic_string());
+    {
+        // Anchor the record to an absolute path: a relative --run value would be
+        // reinterpreted against whatever directory a later invocation uses, so a
+        // whole-tree copy could masquerade as the original same-path run. The
+        // directory exists by the time this is written.
+        std::error_code absoluteError;
+        const std::filesystem::path absoluteRun =
+            std::filesystem::absolute(options.runDirectory, absoluteError);
+        writeJsonText(out, absoluteError
+                               ? options.runDirectory.generic_string()
+                               : absoluteRun.lexically_normal().generic_string());
+    }
     out << ",\"resume\":" << (options.resume ? "true" : "false") << ",\"budget_seconds\":";
     if (options.budgetSeconds.has_value()) {
         out << *options.budgetSeconds;
@@ -351,7 +385,21 @@ struct Prediction {
             }
             writeJsonText(out, record.artifacts[artifact].generic_string());
         }
-        out << "]}";
+        out << "],\"artifact_sha256\":[";
+        for (std::size_t artifact = 0; artifact < record.artifacts.size(); ++artifact) {
+            if (artifact != 0) {
+                out << ',';
+            }
+            const std::string hash = artifact < record.artifactSha256.size()
+                                         ? record.artifactSha256[artifact]
+                                         : std::string();
+            writeJsonText(out, hash);
+        }
+        out << "],\"artifact_hash_origin\":";
+        writeJsonText(out, record.artifactHashOrigin.empty()
+                               ? std::string("unknown")
+                               : record.artifactHashOrigin);
+        out << "}";
     }
     out << "]}";
     return out.str();
@@ -418,18 +466,132 @@ void writeAtomically(const std::filesystem::path& path, const std::string& text)
     return true;
 }
 
-[[nodiscard]] bool allArtifactsExist(const std::vector<std::filesystem::path>& artifacts,
-                                     const std::filesystem::path& runDirectory,
-                                     std::string& missing)
+// A legacy manifest has no producer artifact hashes. Existence-only reuse is
+// therefore allowed only when the recorded run directory and this invocation's
+// run directory are the same filesystem object. A copied run root is relocated.
+[[nodiscard]] bool sameRunDirectory(const std::string& recorded,
+                                    const std::filesystem::path& current)
 {
+    if (recorded.empty()) {
+        return false;
+    }
+    const std::filesystem::path prior(recorded);
+    std::error_code error;
+    if (!std::filesystem::exists(prior, error) || error) {
+        return false;
+    }
+    if (!std::filesystem::exists(current, error) || error) {
+        return false;
+    }
+    return std::filesystem::equivalent(prior, current, error) && !error;
+}
+
+[[nodiscard]] bool isSha256Hex(const std::string& text)
+{
+    if (text.size() != 64) {
+        return false;
+    }
+    return std::all_of(text.begin(), text.end(), [](char ch) {
+        return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+    });
+}
+
+// Hash every declared artifact. Missing files and I/O failures are a failed
+// integrity check, not an exception: the run either reruns the stage or stops
+// with a record that names what could not be verified.
+[[nodiscard]] bool computeArtifactHashes(const std::vector<std::filesystem::path>& artifacts,
+                                         const std::filesystem::path& runDirectory,
+                                         std::vector<std::string>& hashes,
+                                         std::string& reason)
+{
+    hashes.clear();
+    hashes.reserve(artifacts.size());
     for (const std::filesystem::path& artifact : artifacts) {
-        std::error_code error;
         const std::filesystem::path path = runDirectory / artifact;
+        std::error_code error;
         if (!std::filesystem::is_regular_file(path, error) || error) {
-            missing = artifact.generic_string();
+            reason = "the artifact '" + artifact.generic_string() + "' is missing";
+            return false;
+        }
+        try {
+            hashes.push_back(arcmesh::sha256FileHex(path));
+        } catch (const std::exception& errorText) {
+            reason = "the artifact '" + artifact.generic_string() +
+                     "' cannot be read for integrity verification: " + errorText.what();
+            hashes.clear();
             return false;
         }
     }
+    return true;
+}
+
+// Schema 2 requires the recorded byte hashes and checks them. Schema 1 (legacy)
+// had no hashes, so it keeps the old existence check and the caller upgrades the
+// record with freshly computed hashes before writing the next manifest.
+[[nodiscard]] bool artifactsIntact(const StageRecord& prior,
+                                   const std::filesystem::path& runDirectory,
+                                   bool sameRunPath,
+                                   std::vector<std::string>& upgradedHashes,
+                                   std::string& hashOrigin,
+                                   std::string& reason)
+{
+    if (prior.artifacts.empty()) {
+        hashOrigin = "producer";
+        return true;
+    }
+    if (prior.manifestSchema >= kManifestSchema) {
+        if (prior.artifactSha256.size() != prior.artifacts.size()) {
+            reason = "the recorded manifest has no complete artifact hashes";
+            return false;
+        }
+        for (const std::string& hash : prior.artifactSha256) {
+            if (!isSha256Hex(hash)) {
+                reason = "the recorded manifest has a malformed artifact hash";
+                return false;
+            }
+        }
+        std::vector<std::string> current;
+        if (!computeArtifactHashes(prior.artifacts, runDirectory, current, reason)) {
+            return false;
+        }
+        for (std::size_t index = 0; index < current.size(); ++index) {
+            if (current[index] != prior.artifactSha256[index]) {
+                reason = "the artifact '" + prior.artifacts[index].generic_string() +
+                         "' changed since the recorded run";
+                return false;
+            }
+        }
+        const std::string origin = prior.artifactHashOrigin.empty()
+                                       ? std::string("unknown")
+                                       : prior.artifactHashOrigin;
+        if (origin == "producer") {
+            hashOrigin = "producer";
+            upgradedHashes = std::move(current);
+            return true;
+        }
+        if (origin == "legacy-existence" || origin == "unknown") {
+            if (!sameRunPath) {
+                reason = "the recorded artifact hashes are not producer-verified and the "
+                         "run directory moved; cross-path reuse needs original producer "
+                         "evidence or recomputation";
+                return false;
+            }
+            hashOrigin = "legacy-existence";
+            upgradedHashes = std::move(current);
+            return true;
+        }
+        reason = "the recorded artifact hash origin is not recognized";
+        return false;
+    }
+    if (!sameRunPath) {
+        reason = "the schema-1 manifest has no producer artifact hashes and the run "
+                 "directory moved; cross-path reuse needs recomputation";
+        return false;
+    }
+    if (!computeArtifactHashes(prior.artifacts, runDirectory, upgradedHashes, reason)) {
+        return false;
+    }
+    hashOrigin = "legacy-existence";
     return true;
 }
 
@@ -552,19 +714,30 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
         // with no recorded success is simply work still to do, so it is not explained.
         bool skip = false;
         std::string rerunReason;
+        std::vector<std::string> verifiedHashes;
+        std::string verifiedOrigin;
         if (options.resume) {
             const auto found = prior.find(stage.name);
             const bool finishedBefore = found != prior.end() && isFinished(found->second.status);
             if (finishedBefore) {
-                std::string missing;
                 if (found->second.fingerprint != stage.fingerprint) {
                     rerunReason = "the stage inputs changed since the recorded run";
                 } else if (!sameArtifactList(found->second.artifacts, stage.artifacts)) {
                     rerunReason = "the stage's declared artifacts changed";
-                } else if (!allArtifactsExist(stage.artifacts, options.runDirectory, missing)) {
-                    rerunReason = "the artifact '" + missing + "' is missing";
                 } else {
-                    skip = true;
+                    std::string integrityReason;
+                    const bool priorSameRun =
+                        sameRunDirectory(found->second.manifestRunDirectory,
+                                         options.runDirectory);
+                    if (!artifactsIntact(found->second, options.runDirectory, priorSameRun,
+                                         verifiedHashes, verifiedOrigin, integrityReason)) {
+                        rerunReason = integrityReason;
+                    } else if (stageInvalidatedByMarker(options.runDirectory, stage.name)) {
+                        rerunReason = "preflight invalidated the recorded pair (export_invalidated.json); "
+                                      "the last export files were kept but cannot be trusted";
+                    } else {
+                        skip = true;
+                    }
                 }
             }
             for (const std::string& dependency : stage.dependsOn) {
@@ -584,8 +757,14 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
             // report zero seconds would make the next budget decision wrong.
             record.seconds = previous.seconds;
             record.peakBytes = previous.peakBytes;
+            record.artifactSha256 = std::move(verifiedHashes);
+            record.artifactHashOrigin = std::move(verifiedOrigin);
+            record.manifestSchema = kManifestSchema;
             record.message = "skipped: recorded by an earlier run with matching inputs";
             record.detail = previous.detail;
+            if (previous.manifestSchema < kManifestSchema && !record.artifacts.empty()) {
+                record.detail += "; legacy manifest artifact hashes recorded";
+            }
             continue;
         }
         if (!rerunReason.empty()) {
@@ -674,9 +853,22 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
         // Whatever the stage announced plus anything it added while running: the manifest
         // has to name every file the stage owns, or a resume cannot check it.
         record.artifacts = context.artifacts;
+        if (outcome.ok) {
+            std::string hashReason;
+            if (!computeArtifactHashes(record.artifacts, options.runDirectory,
+                                       record.artifactSha256, hashReason)) {
+                outcome.ok = false;
+                outcome.message = "the stage succeeded but its artifacts cannot be verified: " +
+                                  hashReason;
+                outcome.nextStep = "the stage contract requires every declared artifact; fix the "
+                                   "stage or the run directory and run again with --resume";
+            }
+        }
 
         if (outcome.ok) {
             record.status = StageStatus::succeeded;
+            record.manifestSchema = kManifestSchema;
+            record.artifactHashOrigin = "producer";
             record.message = outcome.message;
             fresh.insert(stage.name);
         } else {
@@ -688,6 +880,9 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
                                   ? "read the stage message, fix the input it names, then run "
                                     "again with --resume"
                                   : outcome.nextStep;
+            // A stage that refused its own over-budget job is a budget stop, not an
+            // unexplained defect: keep the run flag truthful for the report.
+            result.budgetExhausted = result.budgetExhausted || outcome.budgetExhausted;
             failRun(stage.name, record.message, record.nextStep);
             stop = true;
             stopReason = "the run stopped at '" + stage.name + "' because it failed";
@@ -768,14 +963,21 @@ std::vector<StageRecord> readManifest(const std::filesystem::path& runDirectory)
     if (document.kind != json_parse::JsonValue::Kind::object) {
         return records;
     }
-    if (jsonNumber(document.member("schema_version"), 0.0) !=
-        static_cast<double>(kManifestSchema)) {
+    const double schema = jsonNumber(document.member("schema_version"), 0.0);
+    if (schema != static_cast<double>(kManifestSchema) &&
+        schema != static_cast<double>(kLegacyManifestSchema)) {
         return records;
     }
+    const int manifestSchema = static_cast<int>(schema);
     const json_parse::JsonValue* stages = document.member("stages");
     if (stages == nullptr || stages->kind != json_parse::JsonValue::Kind::array) {
         return records;
     }
+    const json_parse::JsonValue* runBlock = document.member("run");
+    const std::string manifestRunDirectory =
+        runBlock != nullptr && runBlock->kind == json_parse::JsonValue::Kind::object
+            ? jsonText(runBlock->member("directory"))
+            : std::string();
     for (const json_parse::JsonValue& entry : stages->items) {
         if (entry.kind != json_parse::JsonValue::Kind::object) {
             continue;
@@ -795,9 +997,29 @@ std::vector<StageRecord> readManifest(const std::filesystem::path& runDirectory)
         record.nextStep = jsonText(entry.member("next_step"));
         record.detail = jsonText(entry.member("detail"));
         record.artifacts = jsonPaths(entry.member("artifacts"));
+        record.manifestSchema = manifestSchema;
+        record.manifestRunDirectory = manifestRunDirectory;
+        record.artifactHashOrigin = jsonText(entry.member("artifact_hash_origin"));
+        if (manifestSchema >= kManifestSchema && record.artifactHashOrigin.empty()) {
+            record.artifactHashOrigin = "unknown";
+        }
+        const json_parse::JsonValue* hashes = entry.member("artifact_sha256");
+        if (hashes != nullptr && hashes->kind == json_parse::JsonValue::Kind::array) {
+            for (const json_parse::JsonValue& hash : hashes->items) {
+                record.artifactSha256.push_back(jsonText(&hash));
+            }
+        }
         records.push_back(std::move(record));
     }
     return records;
+}
+
+void writeExportAttemptRecord(const std::filesystem::path& runDirectory,
+                              const std::string& recordJson)
+{
+    // Same atomic tmp + rename as the manifest and the GLB: a killed process leaves at
+    // most the .tmp, which no reader treats as a record.
+    writeAtomically(runDirectory / kExportAttemptName, recordJson);
 }
 
 } // namespace arcmesh::app

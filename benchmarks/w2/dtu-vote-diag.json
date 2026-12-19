@@ -1,0 +1,26 @@
+{
+ "run": "runs/w2-dtu-rect-1612",
+ "planes": 64,
+ "tol_mm": 3.4760938241,
+ "stride": 4,
+ "depth_range_mm": [
+  345.0597039263788,
+  909.7028558059077
+ ],
+ "inv_depth_step": 2.8552208897943415e-05,
+ "local_plane_spacing_mm": {
+  "345.0597039263788": 3.3996029943485597,
+  "500.0": 7.138052224485854,
+  "600.0": 10.27879520325963,
+  "700.0": 13.990582359992274,
+  "909.7028558059077": 23.62864560534825
+ },
+ "note": "tol = 2x derived voxel (1.7380469120604543 mm); planes uniform in inverse depth, so camera-z plane spacing grows as z^2 - the fixed tol is under one plane step for most of the range, which is why near-misses were counted as contradictions in v1",
+ "subsampled_valid_pixels": 87058,
+ "votes": {
+  "agreement": 27131,
+  "possible_occlusion": 58429,
+  "visible_mismatch": 48896,
+  "no_observation": 823182
+ }
+}

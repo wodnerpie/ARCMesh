@@ -1,0 +1,114 @@
+﻿{
+    "qpc_frequency_hz":  10000000,
+    "sampler_sha256":  "e24a90f9ceefb357311dd733d812b3170031783c3f3426fe95da2c69ca79a769",
+    "sampler_exit_code":  0,
+    "sampler_timed_out":  false,
+    "control_detected":  null,
+    "worker":  {
+                   "workload":  "Reconstruct",
+                   "arguments":  "reconstruct --model data/dtu-mvs-scan1-rect-w2dev/model --images data/dtu-mvs-scan1-rect-w2dev/images --run runs/w2-dtu-cons-1630 --views 1,5,9,13,17,21,25,29,33,37,41,45 --scale 0.25 --planes 64 --patch 2 --min-support 1 --consistency 2 --sources-per-view 2 --voxel 0 --depth-min 345.0597039263788 --depth-max 909.7028558059077 --atlas 1024 --gutter 4 --texels-per-unit 0 --geometry-only --device gpu --budget-seconds 600 --budget-memory-mib 12288 --json",
+                   "pid":  95684,
+                   "exit_code":  0,
+                   "timed_out":  false,
+                   "stop_reason":  null,
+                   "timeout_seconds":  240,
+                   "sha256":  "72a004b68b704473e2678c5fa752d205b033bd392292618b6c25b18aa4f9a22f"
+               },
+    "phases":  [
+                   {
+                       "name":  "idle",
+                       "begin_qpc":  1883029945788,
+                       "end_qpc":  1883080110938
+                   },
+                   {
+                       "name":  "load",
+                       "begin_qpc":  1883081116330,
+                       "end_qpc":  1883182327256
+                   },
+                   {
+                       "name":  "recovery",
+                       "begin_qpc":  1883182342780,
+                       "end_qpc":  1883202386448
+                   }
+               ],
+    "stats":  [
+                  {
+                      "phase":  "idle",
+                      "lane":  "ui",
+                      "samples":  51,
+                      "max_completed_ms":  2.8393,
+                      "count_ge_50ms":  0,
+                      "count_ge_200ms":  0,
+                      "timeouts":  0,
+                      "errors":  0,
+                      "max_wake_delay_ms":  15.428600000000001,
+                      "sampled_span_fraction":  0.9967987935847894,
+                      "sufficient_coverage":  true
+                  },
+                  {
+                      "phase":  "idle",
+                      "lane":  "graphics",
+                      "samples":  50,
+                      "max_completed_ms":  16.2303,
+                      "count_ge_50ms":  0,
+                      "count_ge_200ms":  0,
+                      "timeouts":  0,
+                      "errors":  0,
+                      "max_wake_delay_ms":  15.125300000000001,
+                      "sampled_span_fraction":  0.97827834662111046,
+                      "sufficient_coverage":  true
+                  },
+                  {
+                      "phase":  "load",
+                      "lane":  "ui",
+                      "samples":  101,
+                      "max_completed_ms":  2.104,
+                      "count_ge_50ms":  0,
+                      "count_ge_200ms":  0,
+                      "timeouts":  0,
+                      "errors":  0,
+                      "max_wake_delay_ms":  16.1513,
+                      "sampled_span_fraction":  0.98700031654685183,
+                      "sufficient_coverage":  true
+                  },
+                  {
+                      "phase":  "load",
+                      "lane":  "graphics",
+                      "samples":  101,
+                      "max_completed_ms":  30.9369,
+                      "count_ge_50ms":  0,
+                      "count_ge_200ms":  0,
+                      "timeouts":  0,
+                      "errors":  0,
+                      "max_wake_delay_ms":  15.1043,
+                      "sampled_span_fraction":  0.98705931215370957,
+                      "sufficient_coverage":  true
+                  },
+                  {
+                      "phase":  "recovery",
+                      "lane":  "ui",
+                      "samples":  20,
+                      "max_completed_ms":  0.8216,
+                      "count_ge_50ms":  0,
+                      "count_ge_200ms":  0,
+                      "timeouts":  0,
+                      "errors":  0,
+                      "max_wake_delay_ms":  16.614900000000002,
+                      "sampled_span_fraction":  0.94709765697575909,
+                      "sufficient_coverage":  true
+                  },
+                  {
+                      "phase":  "recovery",
+                      "lane":  "graphics",
+                      "samples":  20,
+                      "max_completed_ms":  16.5389,
+                      "count_ge_50ms":  0,
+                      "count_ge_200ms":  0,
+                      "timeouts":  0,
+                      "errors":  0,
+                      "max_wake_delay_ms":  13.650300000000001,
+                      "sampled_span_fraction":  0.94710808420893822,
+                      "sufficient_coverage":  true
+                  }
+              ]
+}

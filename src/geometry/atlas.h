@@ -93,6 +93,7 @@ struct AtlasChartingStats {
     std::uint32_t coneSplits = 0;        // charts regrown inside themselves with a narrower cone
     std::uint32_t distortionSplits = 0;  // charts cut because the distortion was over the limit
     std::uint32_t inversionSplits = 0;   // charts cut because a triangle projected inverted
+    std::uint32_t overlapSplits = 0;     // charts cut because two projected triangles overlapped with positive area
     std::uint32_t topologySplits = 0;    // charts bisected because no cone could separate them
     std::uint32_t merged = 0;            // small charts merged into a neighbour
     std::uint32_t mergeRefusals = 0;     // merges refused because the merged plane did not fit
@@ -174,9 +175,28 @@ struct AtlasLayout {
 // triangle index and packing walks that order.
 [[nodiscard]] AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options = {});
 
+// Canvas-search bounds used by buildAtlasCompact: the smallest side probed, and the fraction
+// of the requested texel density a smaller canvas must still hold to be chosen.
+constexpr std::uint32_t kCompactSearchMinimumSide = 64;
+constexpr double kCompactSearchDensityFactor = 0.99;
+
+// Charts, parametrises, packs and sizes the atlas in one call. Chart preparation (topology,
+// island planes, fragment grouping) depends only on the mesh and the charting options, so it
+// runs once; the canvas search then re-packs per probed side - the initial pack at
+// options.targetAtlasSize, a bisection over [kCompactSearchMinimumSide, initial width] asking
+// the packer whether a side still holds >= kCompactSearchDensityFactor of the requested
+// density, and a final pack at the smallest such side. Byte-identical to probing with the
+// one-shot buildAtlas per side; buildAtlas itself stays the one-shot path.
+[[nodiscard]] AtlasLayout buildAtlasCompact(const Mesh& mesh, const AtlasOptions& options);
+
 // Structural check: every source triangle belongs to exactly one chart, every
 // UV is finite and inside [0, 1]^2, no texel is claimed by two charts, no chart
-// rectangle touches another within the gutter, and no UV triangle is flipped.
+// rectangle touches another within the gutter, no UV triangle is flipped, and
+// no two UV triangles of one chart intersect with positive area (shared edges
+// and vertex touches are not area overlaps). The overlap rule matters because
+// a texel centre inside two UV triangles has two surface owners, and the bake
+// (first covering slot) and the evaluator (best barycentric candidate) would
+// read different surface points there.
 // Returns false and fills error when a rule is broken.
 [[nodiscard]] bool validateAtlas(const AtlasLayout& layout, std::string* error = nullptr);
 

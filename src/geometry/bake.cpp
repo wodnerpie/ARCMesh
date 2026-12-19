@@ -224,7 +224,7 @@ struct ViewEvaluation {
 
 [[nodiscard]] ViewEvaluation evaluateView(const BakeSourceView& view, const Vec3& world,
                                           const Vec3& normal, const BakeOptions& options,
-                                          const VisibilityContext* context)
+                                          const VisibilityContext* context, const Vec3& centre)
 {
     ViewEvaluation result;
     result.projected = project(view.camera, world);
@@ -237,7 +237,7 @@ struct ViewEvaluation {
         return result;
     }
 
-    const Vec3 toCamera = view.camera.worldToCamera.center() - world;
+    const Vec3 toCamera = centre - world;
     const double distance = norm(toCamera);
     const double normalLength = norm(normal);
     if (!(distance > 0.0) || !(normalLength > 0.0)) {
@@ -720,7 +720,9 @@ struct SeamEdge {
 Visibility testVisibility(const BakeSourceView& view, const Vec3& world, const Vec3& normal,
                           const BakeOptions& options, const VisibilityContext* context)
 {
-    return evaluateView(view, world, normal, options, context).reason;
+    return evaluateView(view, world, normal, options, context,
+                        view.camera.worldToCamera.center())
+        .reason;
 }
 
 Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourceView* views,
@@ -761,6 +763,13 @@ Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourc
     std::vector<std::uint8_t> covered(texelCount, 0); // centre inside a chart triangle
     std::vector<std::uint32_t> texelChart(texelCount, kNoChart);
     std::vector<SampleCandidate> candidates;
+    std::vector<SampleCandidate> accepted;
+    // Camera centres are pure functions of the views: caching them here is
+    // bit-identical to recomputing per (texel, view) evaluation.
+    std::vector<Vec3> viewCentres(viewCount);
+    for (std::size_t index = 0; index < viewCount; ++index) {
+        viewCentres[index] = views[index].camera.worldToCamera.center();
+    }
     double sampleTotal = 0.0;
     double footprintTotal = 0.0;
 
@@ -888,7 +897,8 @@ Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourc
                 for (std::size_t viewIndex = 0; viewIndex < viewCount; ++viewIndex) {
                     const auto& view = views[viewIndex];
                     const auto evaluation =
-                        evaluateView(view, world, interpolated, options, &context);
+                        evaluateView(view, world, interpolated, options, &context,
+                                     viewCentres[viewIndex]);
                     switch (evaluation.reason) {
                     case Visibility::behindCamera:
                         ++local.rejectedBehindCamera;
@@ -977,7 +987,7 @@ Texture bakeTexture(const Mesh& mesh, const AtlasLayout& layout, const BakeSourc
                     }
                 }
                 const double bestLuminance = luminance(candidates[bestIndex].colour);
-                std::vector<SampleCandidate> accepted;
+                accepted.clear();
                 accepted.reserve(candidates.size());
                 accepted.push_back(candidates[bestIndex]);
                 for (std::size_t index = 0; index < candidates.size(); ++index) {

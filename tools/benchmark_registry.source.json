@@ -1,0 +1,1188 @@
+{
+  "budget": {
+    "cap_bytes": 641518532,
+    "spent_bytes": 641518532,
+    "remaining_bytes": 0,
+    "spent_note": "W16 terminal CPU-first camera admission failure. The exact unique intake for skoltech3d/green_carved_pot is 53,095,434 bytes (27,574,965 RGB + 25,357,685 truth + 9,728 calibration + 153,056 reference/masks/spec/admission/intake). Prior retained was 588,423,098; the cap is amended by the exact 36,323,996 bytes needed, from 605,194,536 to 641,518,532, with zero remaining. The v2 screen passed (270/276 pairs, degree_min 20, inliers median 152), but the frozen CPU-first COLMAP align produced only a 2/24 model and the CPU camera gate failed; native align, GPU, dense, comparison, score, Preserve and Blender did not run. The one-shot claim is consumed and must not be retried. W15 and every prior ledger/evidence are preserved."
+  },
+  "created_utc": "2026-12-10T15:20:55Z",
+  "datasets": [
+    {
+      "aliases": [
+        "dtu",
+        "dtu mvs",
+        "dtu mvs dataset",
+        "dtu robot",
+        "dtu robot image dataset",
+        "dtu robot image dataset mvs",
+        "technical university of denmark",
+        "roboimagedata",
+        "roboimagedata2",
+        "roboimaging"
+      ],
+      "default_scene_status": "unknown",
+      "display_name": "DTU Robot Image Dataset MVS",
+      "id": "dtu",
+      "provenance": [
+        "Consumed DTU scenes are terminal and must never pass admission.",
+        "Closed development scenes are excluded for this workstream."
+      ],
+      "scenes": [
+        {
+          "id": "1",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md"
+          ],
+          "reason": "W5 checkpoint excludes scan1 as a development case; also used in the scan1 appearance rehearsal.",
+          "role": "Closed development scene",
+          "status": "closed_development"
+        },
+        {
+          "id": "10",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md#Dense-24 successor result (scan5/9/10, frozen)",
+            "D:/ARCMesh/W5-benchmarks/ARCMesh-w5-followup-cohort/staging-24/manifest.json"
+          ],
+          "reason": "scan10 is terminal and consumed in the frozen Dense-24 successor cohort; the quarantined rerun is a protocol violation and adds no evidence.",
+          "role": "Consumed Dense-24 successor",
+          "status": "consumed"
+        },
+        {
+          "id": "2",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md#Successor paired cohort result (scan2/3/4, frozen)",
+            "D:/ARCMesh/W5-benchmarks/ARCMesh-w5-followup-cohort/staging/manifest.json"
+          ],
+          "reason": "scan2 is terminal and consumed in the frozen successor paired cohort.",
+          "role": "Consumed successor paired cohort",
+          "status": "consumed"
+        },
+        {
+          "id": "24",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md",
+            "D:/ARCMesh/W5-benchmarks/ARCMesh-w5-benchmark/manifest.json"
+          ],
+          "reason": "scan24 is terminal and consumed in the initial held-out cohort.",
+          "role": "Consumed initial held-out cohort",
+          "status": "consumed"
+        },
+        {
+          "id": "3",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md#Successor paired cohort result (scan2/3/4, frozen)",
+            "D:/ARCMesh/W5-benchmarks/ARCMesh-w5-followup-cohort/staging/manifest.json"
+          ],
+          "reason": "scan3 is terminal and consumed in the frozen successor paired cohort.",
+          "role": "Consumed successor paired cohort",
+          "status": "consumed"
+        },
+        {
+          "id": "4",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md#Successor paired cohort result (scan2/3/4, frozen)",
+            "D:/ARCMesh/W5-benchmarks/ARCMesh-w5-followup-cohort/staging/manifest.json"
+          ],
+          "reason": "scan4 is terminal and consumed in the frozen successor paired cohort.",
+          "role": "Consumed successor paired cohort",
+          "status": "consumed"
+        },
+        {
+          "id": "5",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md#Dense-24 successor result (scan5/9/10, frozen)",
+            "D:/ARCMesh/W5-benchmarks/ARCMesh-w5-followup-cohort/staging-24/manifest.json"
+          ],
+          "reason": "scan5 is terminal and consumed in the frozen Dense-24 successor cohort.",
+          "role": "Consumed Dense-24 successor",
+          "status": "consumed"
+        },
+        {
+          "id": "6",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md"
+          ],
+          "reason": "W5 checkpoint excludes scan6 as a development case.",
+          "role": "Closed development scene",
+          "status": "closed_development"
+        },
+        {
+          "id": "65",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md",
+            "D:/ARCMesh/W5-benchmarks/ARCMesh-w5-benchmark/manifest.json"
+          ],
+          "reason": "scan65 is terminal and consumed in the initial held-out cohort.",
+          "role": "Consumed initial held-out cohort",
+          "status": "consumed"
+        },
+        {
+          "id": "7",
+          "provenance": [
+            "User correction 2026-12-08; project stop list"
+          ],
+          "reason": "Project stop list closes scan7 for this development workstream.",
+          "role": "Closed development scene",
+          "status": "closed_development"
+        },
+        {
+          "id": "83",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md",
+            "D:/ARCMesh/W5-benchmarks/ARCMesh-w5-benchmark/manifest.json"
+          ],
+          "reason": "scan83 is terminal and consumed in the initial held-out cohort.",
+          "role": "Consumed initial held-out cohort",
+          "status": "consumed"
+        },
+        {
+          "id": "9",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md#Dense-24 successor result (scan5/9/10, frozen)",
+            "D:/ARCMesh/W5-benchmarks/ARCMesh-w5-followup-cohort/staging-24/manifest.json"
+          ],
+          "reason": "scan9 is terminal and consumed in the frozen Dense-24 successor cohort; the quarantined rerun is a protocol violation and adds no evidence.",
+          "role": "Consumed Dense-24 successor",
+          "status": "consumed"
+        }
+      ],
+      "status": "active"
+    },
+    {
+      "aliases": [
+        "eth3d",
+        "eth 3d",
+        "eth3d dataset"
+      ],
+      "default_scene_status": "unknown",
+      "display_name": "ETH3D",
+      "id": "eth3d",
+      "provenance": [
+        "The ETH3D fixture is a closed development case in the W5 checkpoint."
+      ],
+      "scenes": [
+        {
+          "id": "fixture",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md"
+          ],
+          "reason": "W5 checkpoint excludes the ETH3D fixture as a development case.",
+          "role": "Closed development fixture",
+          "status": "closed_development"
+        }
+      ],
+      "status": "active"
+    },
+    {
+      "aliases": [
+        "omniobject3d",
+        "omni object 3d",
+        "omniobject 3d",
+        "omniobject3d dataset",
+        "omni object 3d dataset"
+      ],
+      "default_scene_status": "unknown",
+      "display_name": "OmniObject3D",
+      "id": "omniobject3d",
+      "provenance": [
+        "Official real-scanned object dataset, CC BY 4.0.",
+        "Use real-captured videos_processed, not blender_renders, and keep the raw scanner mesh evaluation-only.",
+        "Only explicitly admitted disjoint objects may pass; all other objects are unknown and refused."
+      ],
+      "scenes": [
+        {
+          "id": "drum_001",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/dataset-admission-recovery-20261208T111500Z/REPORT.md",
+            "D:/ARCMesh/W2-reconstruction/dataset-admission-recovery-20261208T111500Z/RESULT.json"
+          ],
+          "reason": "The one-shot recovery on 2026-12-08 registered 5/24 native images and the CPU camera-centre RMS was 22.229 mm > 5 mm; the CPU mesh was board-dominated and the frozen object crop contained no vertices. Closed with no retry or tuning.",
+          "role": "Closed failed recovery object",
+          "status": "closed_development"
+        }
+      ],
+      "status": "active"
+    },
+    {
+      "aliases": [
+        "stanford",
+        "stanford 3d",
+        "stanford 3d scanning repository"
+      ],
+      "default_scene_status": "unknown",
+      "display_name": "Stanford 3D Scanning Repository",
+      "id": "stanford",
+      "provenance": [
+        "The Dragon model is a closed development case in the W5 checkpoint."
+      ],
+      "scenes": [
+        {
+          "id": "dragon",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md"
+          ],
+          "reason": "W5 checkpoint excludes the Dragon model as a development case.",
+          "role": "Closed development object",
+          "status": "closed_development"
+        }
+      ],
+      "status": "active"
+    },
+    {
+      "aliases": [
+        "synthetic",
+        "synth",
+        "arcmesh synthetic",
+        "dev fixture",
+        "synthetic dev fixture"
+      ],
+      "default_scene_status": "unknown",
+      "display_name": "ARCMesh synthetic development fixtures",
+      "id": "synthetic",
+      "provenance": [
+        "Synthetic fixtures are test-only and may not be presented as real measured evidence."
+      ],
+      "scenes": [
+        {
+          "id": "dev-object-001",
+          "kind": "synthetic",
+          "license": "CC0-1.0",
+          "license_evidence": "Test-only synthetic metadata fixture created in this recovery root; no external data.",
+          "provenance": "Deterministic non-held-out admission test fixture. Not real measured evidence and not a release object.",
+          "requested_bytes_max": 1048576,
+          "status": "eligible"
+        },
+        {
+          "id": "sphere",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md",
+            "Docs/07_validation/w2_object_baseline.md"
+          ],
+          "reason": "The analytic sphere is a closed development case in the W5 checkpoint.",
+          "role": "Closed analytic development case",
+          "status": "closed_development"
+        }
+      ],
+      "status": "active"
+    },
+    {
+      "aliases": [
+        "uco3d",
+        "u co3d",
+        "uco3d dataset"
+      ],
+      "default_scene_status": "unknown",
+      "display_name": "uCO3D",
+      "id": "uco3d",
+      "provenance": [
+        "The birdhouse object is a closed development case in the W5 checkpoint."
+      ],
+      "scenes": [
+        {
+          "id": "birdhouse",
+          "provenance": [
+            "Docs/09_roadmap/w5_object_benchmark_checkpoint.md",
+            "Docs/04_learning/matching_network.md"
+          ],
+          "reason": "W5 checkpoint excludes the birdhouse object as a development case.",
+          "role": "Closed development object",
+          "status": "closed_development"
+        }
+      ],
+      "status": "active"
+    },
+    {
+      "aliases": [
+        "martine",
+        "martine benchmark",
+        "martine dataset",
+        "martine 3d",
+        "martine multiview",
+        "martine multi view"
+      ],
+      "default_scene_status": "unknown",
+      "display_name": "Martine multi-view surface reconstruction benchmark",
+      "id": "martine",
+      "provenance": [
+        "Official Martine benchmark, Harvard Dataverse doi:10.7910/DVN/2BEPEH.",
+        "Data CC BY 4.0; code MIT. Attribution: Bruneau et al., 2026.",
+        "Controlled 84-view single-light MVS captures on a 20-70 degree spherical cap.",
+        "Measured ground truth: Artec Spider optical scanner 0.05 mm or NAEOTOM Alpha CT.",
+        "GT and cameras share the sfm.json millimetre frame up to diag(1,-1,-1).",
+        "Only explicitly admitted disjoint objects may pass; all other objects are unknown and refused."
+      ],
+      "scenes": [
+        {
+          "id": "bowl",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "can",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "candle",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "coin",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Publisher ships images and cameras only; no ground truth.",
+          "role": "Martine object without published ground truth",
+          "status": "unavailable"
+        },
+        {
+          "id": "colander",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "glass",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "grid",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/ARCMesh-w2-next-development/",
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Used in the prior Martine CPU admission selection table; closed.",
+          "role": "Closed Martine development object",
+          "status": "closed_development"
+        },
+        {
+          "id": "hammer_head",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/ARCMesh-w2-next-development/",
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Used in the prior Martine CPU admission selection table; closed.",
+          "role": "Closed Martine development object",
+          "status": "closed_development"
+        },
+        {
+          "id": "jam_pot",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "knife",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "lego",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "moka_pot",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "paw_pad",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/ARCMesh-w2-next-development/",
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Used in the prior Martine CPU admission selection table; closed.",
+          "role": "Closed Martine development object",
+          "status": "closed_development"
+        },
+        {
+          "id": "petanque_ball",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "pillow",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Publisher ships images and cameras only; no ground truth.",
+          "role": "Martine object without published ground truth",
+          "status": "unavailable"
+        },
+        {
+          "id": "plant",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/ARCMesh-w2-next-development/",
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Used in the prior Martine CPU admission selection table; closed.",
+          "role": "Closed Martine development object",
+          "status": "closed_development"
+        },
+        {
+          "id": "plate",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "rock",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/ARCMesh-w2-next-development/",
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Used in the Martine rock 64-view calibrated control; closed with no retry.",
+          "role": "Closed Martine development object",
+          "status": "closed_development"
+        },
+        {
+          "id": "sneakers",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/ARCMesh-w2-next-development/",
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Used in the Martine input-evidence pair-refit development run; closed.",
+          "role": "Closed Martine development object",
+          "status": "closed_development"
+        },
+        {
+          "id": "spikes_ball",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "spine",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/ARCMesh-w2-next-development/",
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Used in the prior Martine CPU admission selection table; closed.",
+          "role": "Closed Martine development object",
+          "status": "closed_development"
+        },
+        {
+          "id": "straw_hat",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "surgery_saw",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "surgery_scissors",
+          "kind": "real_measured",
+          "license": "CC-BY-4.0",
+          "license_evidence": "Publisher LICENSE: data and documentation are CC BY 4.0; the Dataverse dataset licence is CC BY 4.0. Code is MIT.",
+          "provenance": "Official Martine MVS d8 real-camera views (84, 1196x797, single light) and Artec Spider measured GT mesh in the sfm.json frame up to diag(1,-1,-1). Cameras and truth are published in one millimetre frame. No renders, masks or depth are used in inference.",
+          "reason": "Terminal one-shot claim consumed at D:/ARCMesh/W8-real-release-closure-20261209T190008Z; no retry or re-registration.",
+          "role": "Terminal consumed measured object",
+          "source": {
+            "camera_source": "surgery_scissors/mvs/d8/sfm.json",
+            "catalog_metadata_sha256": "7614f2a053d87f41589e090b293f4866f28c583fce14830b56b9eee1910260a8",
+            "eval_camera_member": "surgery_scissors/gt/eval_cameras.sfm",
+            "excluded_members": [
+              {
+                "bytes": 55977018,
+                "member": "surgery_scissors/gt/challenges_raw/fine_structure.ply",
+                "reason": "painted property-mask source, not the primary measured surface"
+              }
+            ],
+            "gt_frame_transform": "diag(1,-1,-1)",
+            "hard_cap_bytes": 60000000,
+            "masks_allowed_in_inference": false,
+            "measured_remaining_after_intake_bytes": 21126248,
+            "measured_retained_intake_bytes": 54054482,
+            "mvs_archive_md5": "04f9fce020cb93aff92552b375d06dc4",
+            "mvs_tier": "d8",
+            "object_dir": "surgery_scissors",
+            "preregistration_sha256": "f86e0eedd879d5f9ac95786494677da9ff04aa8a2ab1377180864af5a5c93e95",
+            "provider": "harvard-dataverse",
+            "raw_archive_bytes": 87439360,
+            "raw_archive_id": "14408252",
+            "resolution": [
+              1196,
+              797
+            ],
+            "selected_download_bytes": 41287788,
+            "source_format": "16-bit half EXR, linear, undistorted",
+            "staged_format": "8-bit sRGB PNG with a documented transfer function",
+            "target_frames": 84,
+            "truth_archive_md5": "bd56bda1f226d19ac26fcea964dc9a69",
+            "truth_members": [
+              "surgery_scissors/gt/gt.ply",
+              "surgery_scissors/gt/gt_pcd.npy",
+              "surgery_scissors/gt/gt_pcd_provenance.json",
+              "surgery_scissors/gt/eval_cameras.sfm",
+              "surgery_scissors/gt/masks_eval",
+              "surgery_scissors/gt/attributes/curvature_values.npy",
+              "surgery_scissors/gt/attributes/visibility_count.npy",
+              "surgery_scissors/gt/challenges/fine_structure.npy",
+              "surgery_scissors/gt/challenges/specular.npy"
+            ],
+            "video_archive_bytes": 9902080,
+            "video_archive_id": "14386719",
+            "video_images_prefix": "surgery_scissors/mvs/d8/images/"
+          },
+          "status": "consumed"
+        },
+        {
+          "id": "vase",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/ARCMesh-w2-next-development/",
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Used in the prior Martine CPU admission selection table; closed.",
+          "role": "Closed Martine development object",
+          "status": "closed_development"
+        },
+        {
+          "id": "warrior_head",
+          "provenance": [
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "No local admission evidence; refused by the default unknown-scene policy.",
+          "role": "Not admitted Martine object",
+          "status": "unknown"
+        },
+        {
+          "id": "whisk",
+          "kind": "real_measured",
+          "license": "CC-BY-4.0",
+          "license_evidence": "Publisher LICENSE: data and documentation are CC BY 4.0; the Dataverse dataset licence is CC BY 4.0. Code is MIT.",
+          "provenance": "Official Martine MVS d8 real-camera views (84, 1196x797, single light, 20-70 degree spherical cap) and measured GT in the sfm.json millimetre frame up to diag(1,-1,-1). Object whisk is tagged fine_structure and specular; it is untouched by any prior ARC Mesh run and is not a closed development case.",
+          "reason": "Pre-claim fixed RGB screen refused texture_poor on 2026-12-10 (median 29.5 keypoints vs 180; 7/276 verified pairs). No attempt claim was created; no truth was downloaded. Terminal for this workstream; no retry or selection tuning.",
+          "requested_bytes_max": 60000000,
+          "role": "Terminal pre-claim screen refusal",
+          "source": {
+            "camera_source": "whisk/mvs/d8/sfm.json",
+            "eval_camera_member": "whisk/gt/eval_cameras.sfm",
+            "gt_frame_transform": "diag(1,-1,-1)",
+            "hard_cap_bytes": 60000000,
+            "masks_allowed_in_inference": false,
+            "mvs_archive_md5": "4edd43064aa661545a14022fb7722a6b",
+            "mvs_tier": "d8",
+            "object_dir": "whisk",
+            "predeclared_selection_sha256": "8b1b9f084a9b5aeb99545ffbd3796f7d2ff5ee540a0bc0e46e1bbc5da6c000dd",
+            "provider": "harvard-dataverse",
+            "raw_archive_bytes": 178247680,
+            "raw_archive_id": "14479850",
+            "resolution": [
+              1196,
+              797
+            ],
+            "source_format": "16-bit half EXR, linear, undistorted",
+            "staged_format": "8-bit sRGB PNG with a documented transfer function",
+            "target_frames": 24,
+            "truth_archive_md5": "ea4f1af089b4e2b43fbaec0af1052e42",
+            "truth_members": [
+              "whisk/gt/gt.ply",
+              "whisk/gt/gt_pcd.npy",
+              "whisk/gt/gt_pcd_provenance.json",
+              "whisk/gt/eval_cameras.sfm",
+              "whisk/gt/masks_eval",
+              "whisk/gt/attributes/visibility_count.npy"
+            ],
+            "video_archive_bytes": 13742080,
+            "video_archive_id": "14387451",
+            "video_images_prefix": "whisk/mvs/d8/images/"
+          },
+          "status": "closed_development"
+        },
+        {
+          "id": "wood",
+          "provenance": [
+            "D:/ARCMesh/W2-reconstruction/ARCMesh-w2-next-development/",
+            "Docs/06_data/martine_capture_admission.md"
+          ],
+          "reason": "Used in the prior Martine object-selection intake; closed for this workstream.",
+          "role": "Closed Martine development object",
+          "status": "closed_development"
+        }
+      ],
+      "status": "active"
+    },
+    {
+      "aliases": [
+        "skoltech3d",
+        "skoltech 3d",
+        "skoltech3d dataset",
+        "skoltech"
+      ],
+      "default_scene_status": "unknown",
+      "display_name": "Skoltech3D multi-sensor dataset",
+      "id": "skoltech3d",
+      "provenance": [
+        "Voynov et al., Multi-sensor large-scale dataset for multi-view 3D reconstruction, CVPR 2023.",
+        "Official project page: https://skoltech3d.appliedai.tech/",
+        "Official licence snapshot: CC BY-NC 4.0, non-commercial use only.",
+        "Scene rubiks_cube uses Kinect v2 RGB undistorted images and the RangeVision Spectrum structured-light cleaned.ply truth."
+      ],
+      "scenes": [
+        {
+          "canonical_id": "rubiks_cube",
+          "id": "rubiks_cube",
+          "kind": "real_measured",
+          "license": "CC-BY-NC-4.0",
+          "license_evidence": "Skoltech3D project page: 'Skoltech3D dataset is provided for free non-commercial use under the Creative Commons Attribution-NonCommercial 4.0 International License.' https://skoltech3d.appliedai.tech/",
+          "provenance": "Voynov et al., CVPR 2023. Scene 93 rubiks_cube; RangeVision Spectrum structured-light reference cleaned.ply; Kinect v2 RGB images; camera poses in the SL global space (COLMAP images.txt/cameras.txt).",
+          "reason": "Terminal one-shot claim consumed at D:/ARCMesh/W11-real-release-skoltech3d-20261210T082040Z; partial registration 2/27; no retry.",
+          "role": "Terminal consumed measured object",
+          "source": {
+            "coverage_prereg": {
+              "added_frames": [
+                "0031.png",
+                "0064.png",
+                "0094.png"
+              ],
+              "incremental_transfer_bound_bytes": 6000000,
+              "incremental_transfer_bytes": 2736263,
+              "new_frame_count": 27,
+              "path": "D:\\ARCMesh\\W11-skoltech3d-rubiks-cube-coverage-20261210T072040Z\\plan\\coverage-prereg.json",
+              "sha256": "2bc855a7337b67371ffa6d89a6cadaa7026e5e39a514a0e4e499385431dc9cb1"
+            },
+            "frame_transform": "none; publisher states Kinect poses share the structured-light global frame",
+            "generated_allowance_bytes": 512000,
+            "known_source_bytes": 29205542,
+            "object_dir": "dataset/rubiks_cube",
+            "package_bound_bytes": 29717542,
+            "predeclared_plan_sha256": "d2a4757e4588e14d73a7a536c241f1ab1ede65a0d4138017909d5c214859aabb",
+            "provider": "skoltech3d",
+            "raw_archive_bytes": 1540740932,
+            "raw_archive_id": "https://storage.yandexcloud.net/skoltech3d/dataset.rubiks_cube.kinect_v2.rgb.undistorted.zip",
+            "selected_frames": "round(i*100/24) for i in 0..23, sorted",
+            "selection_rule": "base 24 exact predeclared hard_left_bottom_close frames plus 3 deterministic coverage-first additions (0031, 0064, 0094) per plan/coverage-prereg.json",
+            "target_frames": 27,
+            "truth_archive_bytes": 3725755236,
+            "truth_archive_id": "https://storage.yandexcloud.net/skoltech3d/dataset.all.stl.reconstruction.cleaned.zip",
+            "truth_members": [
+              "dataset/rubiks_cube/stl/reconstruction/cleaned.ply"
+            ],
+            "video_archive_bytes": 43117326,
+            "video_archive_id": "https://storage.yandexcloud.net/skoltech3d/dataset.all.calibration.zip",
+            "video_images_prefix": "dataset/rubiks_cube/kinect_v2/rgb/undistorted/hard_left_bottom_close/"
+          },
+          "status": "consumed"
+        },
+        {
+          "id": "vintage_camera",
+          "kind": "real_measured",
+          "license": "CC-BY-NC-4.0",
+          "license_evidence": "Skoltech3D project page: 'Skoltech3D dataset is provided for free non-commercial use under the Creative Commons Attribution-NonCommercial 4.0 International License.' https://skoltech3d.appliedai.tech/",
+          "provenance": "Voynov et al., CVPR 2023. Scene vintage_camera; RangeVision Spectrum structured-light reference cleaned.ply; Kinect v2 RGB undistorted images; publisher camera poses in the structured-light global space. Metres normalized by exactly x1000 to one millimetre frame; rotations unchanged. Selected after the Martine whisk pre-claim screen refusal, inside the same 60,000,000-byte envelope.",
+          "reason": "W14 pre-claim source-multiscale-v2 screen refused the exact 24-frame subset with insufficient_overlap (degree_min 0; strong component 22/24). W15 then added 17 same-light frames under a metadata-only two-sided local-baseline completion rule and ran one unchanged v2 screen; it refused with degree_min 0 because views 0007/0008/0009 are individually texture-poor (12/31/58 keypoints). No attempt claim, truth download, mapper, GPU, dense run, score or export occurred. Terminal for this workstream; no retry, rescreen, gate relaxation or selection tuning.",
+          "requested_bytes_max": 60000000,
+          "role": "Terminal pre-claim screen refusal",
+          "source": {
+            "frame_transform": "published metres multiplied by exactly 1000.0; rotations unchanged",
+            "object_dir": "dataset/vintage_camera",
+            "predeclared_selection_sha256": "fb2754d90f1f5970dafa41854f325b9875f1a45cce60f2d99e5580705d2831c7",
+            "provider": "skoltech3d",
+            "raw_archive_bytes": 1512790953,
+            "raw_archive_id": "https://storage.yandexcloud.net/skoltech3d/dataset.vintage_camera.kinect_v2.rgb.undistorted.zip",
+            "selection_rule": "24 sectors of 15 degrees; one view per sector; closest to sector centre then median radius; ties by name",
+            "target_frames": 24,
+            "truth_archive_bytes": 3725755236,
+            "truth_archive_id": "https://storage.yandexcloud.net/skoltech3d/dataset.all.stl.reconstruction.cleaned.zip",
+            "truth_members": [
+              "dataset/vintage_camera/stl/reconstruction/cleaned.ply"
+            ],
+            "video_archive_bytes": 43117326,
+            "video_archive_id": "https://storage.yandexcloud.net/skoltech3d/dataset.all.calibration.zip",
+            "video_images_prefix": "dataset/vintage_camera/kinect_v2/rgb/undistorted/hard_left_bottom_close/",
+            "w15_augmentation": {
+              "selection": "D:\\ARCMesh\\W15-vintage-camera-coverage-20261210T141659Z\\prereg\\selection.json",
+              "selection_sha256": "319708a0c4d60b0dddf86978bbe678d62816e8d3eac6972be9383ce6983c9cce",
+              "rule": "two-sided local-baseline completion (TSLC)",
+              "target_mm": 87.76090952355668,
+              "added_frames": [
+                "0007.png",
+                "0099.png",
+                "0040.png",
+                "0093.png",
+                "0012.png",
+                "0038.png",
+                "0065.png",
+                "0063.png",
+                "0091.png",
+                "0097.png",
+                "0019.png",
+                "0010.png",
+                "0035.png",
+                "0037.png",
+                "0058.png",
+                "0073.png",
+                "0031.png"
+              ],
+              "added_bytes": 14345507
+            }
+          },
+          "status": "closed_development",
+          "w15_augmentation_refusal": {
+            "schema": "arcmesh-w15-augmentation-refusal-v1",
+            "root": "D:\\ARCMesh\\W15-vintage-camera-coverage-20261210T141659Z",
+            "predeclaration": "D:\\ARCMesh\\W15-vintage-camera-coverage-20261210T141659Z\\PREDECLARATION.md",
+            "predeclaration_sha256": "e19b1954d54413ac90490294880390d88a9d3655f30ee84b48d8bc76e847650b",
+            "selection": "D:\\ARCMesh\\W15-vintage-camera-coverage-20261210T141659Z\\prereg\\selection.json",
+            "selection_sha256": "319708a0c4d60b0dddf86978bbe678d62816e8d3eac6972be9383ce6983c9cce",
+            "base_frame_count": 24,
+            "added_frame_count": 17,
+            "final_frame_count": 41,
+            "added_frames": [
+              "0007.png",
+              "0099.png",
+              "0040.png",
+              "0093.png",
+              "0012.png",
+              "0038.png",
+              "0065.png",
+              "0063.png",
+              "0091.png",
+              "0097.png",
+              "0019.png",
+              "0010.png",
+              "0035.png",
+              "0037.png",
+              "0058.png",
+              "0073.png",
+              "0031.png"
+            ],
+            "added_bytes": 14345507,
+            "screen": {
+              "policy": "source-multiscale-v2",
+              "decision": "refuse",
+              "reason": "insufficient_overlap",
+              "confidence": 1.0,
+              "degree_min": 0,
+              "isolated_frames": [
+                "0007.png",
+                "0008.png",
+                "0009.png"
+              ],
+              "keypoints_median": 231.0,
+              "keypoints_min": 12,
+              "verified_pairs": 649,
+              "pairs_considered": 820,
+              "inliers_median": 25.0,
+              "second_support_median": 0.291667,
+              "strong_largest_component_fraction": 0.926829,
+              "fundamental_fraction": 0.976888,
+              "raw_report_sha256": "fdf9da6da53d23f79d9cfa581dea7e6a0466aa192c52e65f69db49901dc3b3d2"
+            },
+            "truth_downloaded": false,
+            "claim_created": false,
+            "gpu_workloads": 0
+          }
+        },
+        {
+          "id": "green_carved_pot",
+          "status": "consumed",
+          "kind": "real_measured",
+          "license": "CC-BY-NC-4.0",
+          "license_evidence": "Skoltech3D project page: 'Skoltech3D dataset is provided for free non-commercial use under the Creative Commons Attribution-NonCommercial 4.0 International License.' https://skoltech3d.appliedai.tech/",
+          "provenance": "Voynov et al., Multi-sensor large-scale dataset for multi-view 3D reconstruction, CVPR 2023. Scene green_carved_pot; RangeVision Spectrum structured-light cleaned.ply; Intel RealSense D435 RGB undistorted images under soft_left@best; publisher camera poses in the structured-light global frame. Selected after a member-pinned prescreen because the solid matte carved pot is texture-rich and well framed (1276-1651 native SIFT keypoints, 269-310 px object bbox), unlike the rejected small truck, thin T-rex/rubber chicken and smooth jug.",
+          "role": "Prospective texture-rich measured object",
+          "requested_bytes_max": 53942378,
+          "source": {
+            "provider": "skoltech3d",
+            "raw_archive_id": "https://storage.yandexcloud.net/skoltech3d/dataset.green_carved_pot.real_sense.rgb.undistorted.zip",
+            "raw_archive_bytes": 1619069818,
+            "video_archive_id": "https://storage.yandexcloud.net/skoltech3d/dataset.all.calibration.zip",
+            "video_archive_bytes": 43117326,
+            "object_dir": "dataset/green_carved_pot",
+            "truth_members": [
+              "dataset/green_carved_pot/stl/reconstruction/cleaned.ply"
+            ],
+            "video_images_prefix": "dataset/green_carved_pot/real_sense/rgb/undistorted/soft_left@best/",
+            "target_frames": 24,
+            "camera_source": "dataset/green_carved_pot/real_sense/rgb/images.txt",
+            "camera_model_source": "dataset/calibration/real_sense/rgb/cameras.txt",
+            "truth_archive_id": "https://storage.yandexcloud.net/skoltech3d/dataset.all.stl.reconstruction.cleaned.zip",
+            "truth_archive_bytes": 3725755236,
+            "truth_member_bytes": 25357685,
+            "truth_member_crc32": "6f6499a7",
+            "truth_member_local_header_offset": 935073840,
+            "frame_transform": "published metres multiplied by exactly 1000.0; rotations unchanged",
+            "sensor": "Intel RealSense D435 RGB undistorted",
+            "lighting": "soft_left@best",
+            "selection_rule": "24 equal 15-degree azimuth sectors, one view per sector; tie-break larger absolute elevation then name",
+            "selected_frames": [
+              "0004.png",
+              "0006.png",
+              "0009.png",
+              "0026.png",
+              "0028.png",
+              "0029.png",
+              "0030.png",
+              "0039.png",
+              "0041.png",
+              "0043.png",
+              "0045.png",
+              "0048.png",
+              "0058.png",
+              "0059.png",
+              "0063.png",
+              "0064.png",
+              "0069.png",
+              "0073.png",
+              "0074.png",
+              "0080.png",
+              "0083.png",
+              "0085.png",
+              "0086.png",
+              "0090.png"
+            ],
+            "predeclared_selection_sha256": "cba3f3e106dd28143ff29214f59cf7f45fb2ee7fd91ec1c7b097e67c587698c7",
+            "known_source_bytes": 52942378,
+            "generated_allowance_bytes": 1000000,
+            "package_bound_bytes": 53942378,
+            "masks_allowed_in_inference": false
+          },
+          "reason": "Terminal CPU-first camera admission failure at D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z. The unchanged v2 screen passed on the exact 24-frame set, but the frozen CPU COLMAP align registered only 2/24 images (836-point 2-image model), so the CPU camera gate failed (focal error 266.676%, principal 225.182 px, centre/rotation not finite). Native align and the GPU supervisor never started; no dense, comparison, surface score, Preserve or Blender occurred. One-shot claim consumed; no retry.",
+          "w16_failure": {
+            "schema": "arcmesh-w16-terminal-failure-v1",
+            "root": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z",
+            "release_root": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z",
+            "claim": "D:\\ARCMesh\\W2-reconstruction\\benchmark-attempts\\claim-011197c2a44d4173525137e37509b11145d391b1050f6500dfbb0eb831b7839c.json",
+            "claim_sha256": "b26b481b985d6a20bd4dd46d727f1d284b98432fe769513b2fa85fd6a2897974",
+            "failure": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\run\\failure.json",
+            "failure_sha256": "5ec8f270c3d21b1feed9cf9d04e162a40d89e5aa33d17cd17f0ead8d0f8f252d",
+            "run_state": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\run\\run_state.json",
+            "run_state_sha256": "a55e032ac38d0c350b2ae669fb5efc7aeb2f1d4680770de8445b252282263d5c",
+            "camera_cpu_report": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\run\\camera_cpu-report.json",
+            "camera_cpu_report_sha256": "37c213b2d2b812aeea60dc44dc8e3c6a8254bf38476776d310f85a5ff9aa85b4",
+            "screen": {
+              "decision": "matchable",
+              "raw_report_sha256": "ceabaa40e7e30127680c671c88916a90bc4e85410c221f80f05a28d6f99b76d9",
+              "verified_pairs": 270,
+              "degree_min": 20,
+              "inliers_median": 152.0
+            },
+            "cpu_align": {
+              "registered_images": 2,
+              "reference_images": 24,
+              "focal_error_pct": 266.6760002643076,
+              "principal_point_error_px": 225.18179769667495,
+              "center_rms_mm": 1000000000.0,
+              "rotation_p90_deg": 1000000000.0,
+              "model_images": 2,
+              "model_points": 836
+            },
+            "native_or_gpu_started": false,
+            "dense_started": false,
+            "comparison_or_score": false,
+            "preserve_or_blender": false,
+            "retry": false
+          }
+        }
+      ],
+      "status": "active"
+    }
+  ],
+  "registry_id": "arcmesh-dataset-exclusions-20261210T154500Z",
+  "schema": "arcmesh-dataset-registry-source-v1",
+  "source_documents": [
+    {
+      "path": "E:\\AI\\ARCMesh\\Docs\\09_roadmap\\w5_object_benchmark_checkpoint.md",
+      "required": true,
+      "role": "Consumed and closed cohort authority"
+    },
+    {
+      "path": "D:\\ARCMesh\\W5-benchmarks\\ARCMesh-w5-benchmark\\manifest.json",
+      "required": true,
+      "role": "Initial held-out cohort scan24/65/83"
+    },
+    {
+      "path": "D:\\ARCMesh\\W5-benchmarks\\ARCMesh-w5-followup-cohort\\staging\\manifest.json",
+      "required": true,
+      "role": "Successor cohort scan2/3/4"
+    },
+    {
+      "path": "D:\\ARCMesh\\W5-benchmarks\\ARCMesh-w5-followup-cohort\\staging-24\\manifest.json",
+      "required": true,
+      "role": "Dense-24 successor cohort scan5/9/10"
+    },
+    {
+      "path": "E:\\AI\\ARCMesh\\Docs\\06_data\\public_dataset_catalog.md",
+      "required": true,
+      "role": "OmniObject3D role and CC BY 4.0 project guidance"
+    },
+    {
+      "path": "D:\\ARCMesh\\W2-reconstruction\\dataset-admission-recovery-20261208T111500Z\\evidence\\omniobject3d-README.md",
+      "required": true,
+      "role": "Official OmniObject3D README snapshot with license and real-video layout"
+    },
+    {
+      "path": "D:\\ARCMesh\\W2-reconstruction\\dataset-admission-recovery-20261208T111500Z\\evidence\\omniobject3d-metadata.md",
+      "required": true,
+      "role": "Selected drum_001 identity, license, evaluator provenance and budget"
+    },
+    {
+      "path": "D:\\ARCMesh\\W2-reconstruction\\dataset-admission-recovery-20261208T111500Z\\admission\\omni-catalog.parquet",
+      "required": true,
+      "role": "Public catalog row for OmniObject3D drum_001 identity metadata"
+    },
+    {
+      "path": "E:\\AI\\ARCMesh\\Docs\\06_data\\martine_capture_admission.md",
+      "required": true,
+      "role": "Martine selection, licence, frame, payload and future-gate authority"
+    },
+    {
+      "path": "D:\\ARCMesh\\W7-measured-capture-20261208T195905Z\\source\\metadata\\dataverse-surgery_scissors.json",
+      "required": true,
+      "role": "Official Dataverse file listing for surgery_scissors"
+    },
+    {
+      "path": "D:\\ARCMesh\\W7-measured-capture-20261208T195905Z\\source\\metadata\\martine-README.md",
+      "required": true,
+      "role": "Official Martine README snapshot"
+    },
+    {
+      "path": "D:\\ARCMesh\\W7-measured-capture-20261208T195905Z\\source\\metadata\\martine-DATA_FORMAT.md",
+      "required": true,
+      "role": "Official Martine data format and frame conventions"
+    },
+    {
+      "path": "D:\\ARCMesh\\W7-measured-capture-20261208T195905Z\\source\\metadata\\martine-LICENSE",
+      "required": true,
+      "role": "Official Martine CC BY 4.0 data licence"
+    },
+    {
+      "path": "D:\\ARCMesh\\W7-measured-capture-20261208T195905Z\\prereg\\preregistration.json",
+      "required": true,
+      "role": "Sealed preregistration before any payload or scoring"
+    },
+    {
+      "path": "D:\\ARCMesh\\W9-measured-candidate-20261209T194043Z\\CANDIDATE-PLAN-skoltech3d-rubiks-cube.json",
+      "required": true,
+      "role": "Predeclared exact 24-view Skoltech3D rubiks_cube member names/sizes/CRCs/offsets and gates"
+    },
+    {
+      "path": "D:\\ARCMesh\\W9-measured-candidate-20261209T194043Z\\NEXT-PARAMETERS.md",
+      "required": true,
+      "role": "Predeclared successor parameters and budget decision basis"
+    },
+    {
+      "path": "D:\\ARCMesh\\W9-measured-candidate-20261209T194043Z\\evidence\\skoltech3d-license-and-frame-snapshot.md",
+      "required": true,
+      "role": "Official CC BY-NC 4.0 licence and shared structured-light frame snapshot"
+    },
+    {
+      "path": "D:\\ARCMesh\\W11-skoltech3d-rubiks-cube-coverage-20261210T072040Z\\plan\\coverage-prereg.json",
+      "required": true,
+      "role": "Coverage-first deterministic addition preregistration before extra RGB"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\PREDECLARATION.md",
+      "required": true,
+      "role": "W13 predeclared candidate, budget amendment and screen-first order"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\prereg\\selection.json",
+      "required": true,
+      "role": "Exact predeclared 24-frame source members, offsets, sizes and byte plan"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\source\\metadata\\dataverse-whisk.json",
+      "required": true,
+      "role": "Fresh official Dataverse file listing filtered to whisk"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\source\\metadata\\martine-LICENSE",
+      "required": true,
+      "role": "Official Martine CC BY 4.0 licence snapshot"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\source\\metadata\\martine-README.md",
+      "required": true,
+      "role": "Official Martine README snapshot"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\source\\metadata\\martine-DATA_FORMAT.md",
+      "required": true,
+      "role": "Official Martine data format and frame conventions"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\prereg\\selection-skoltech-vintage_camera.json",
+      "required": true,
+      "role": "Exact predeclared vintage_camera 24-frame selection and byte plan"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\source\\metadata\\skoltech-vintage_camera\\vintage_camera\\kinect_v2\\rgb\\images.txt",
+      "required": true,
+      "role": "Publisher Kinect v2 camera poses for vintage_camera"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\source\\metadata\\skoltech-vintage_camera\\calibration\\kinect_v2\\rgb\\cameras.txt",
+      "required": true,
+      "role": "Publisher Kinect v2 intrinsics"
+    },
+    {
+      "path": "D:\\ARCMesh\\W13-martine-whisk-24-20261210T090419Z\\evidence\\skoltech-vintage_camera-rgb-zip.json",
+      "required": true,
+      "role": "Central-directory probe of the vintage_camera RGB ZIP"
+    },
+    {
+      "path": "D:\\ARCMesh\\W15-vintage-camera-coverage-20261210T141659Z\\PREDECLARATION.md",
+      "required": true,
+      "role": "W15 augmentation predeclaration before extra RGB"
+    },
+    {
+      "path": "D:\\ARCMesh\\W15-vintage-camera-coverage-20261210T141659Z\\prereg\\selection.json",
+      "required": true,
+      "role": "W15 metadata-only augmentation selection and byte plan"
+    },
+    {
+      "path": "D:\\ARCMesh\\W15-vintage-camera-coverage-20261210T141659Z\\evidence\\candidate-screen-prereg.json",
+      "required": true,
+      "role": "W15 one-run v2 screen preregistration"
+    },
+    {
+      "path": "D:\\ARCMesh\\W15-vintage-camera-coverage-20261210T141659Z\\evidence\\candidate-screen.raw.json",
+      "required": true,
+      "role": "W15 one-run v2 screen raw report"
+    },
+    {
+      "path": "D:\\ARCMesh\\W15-vintage-camera-coverage-20261210T141659Z\\evidence\\rgb-staging.json",
+      "required": true,
+      "role": "W15 exact same-light RGB staging evidence"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z\\PREDECLARATION.md",
+      "required": true,
+      "role": "W16 predeclaration before prescreen"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z\\PREREGISTRATION-AMENDMENT-01.md",
+      "required": true,
+      "role": "W16 candidate amendment after prescreen"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z\\prereg\\selection.json",
+      "required": true,
+      "role": "W16 metadata-only 24-frame selection and byte plan"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z\\evidence\\candidate-screen-prereg.json",
+      "required": true,
+      "role": "W16 one-run v2 preregistration"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z\\evidence\\candidate-screen.raw.json",
+      "required": true,
+      "role": "W16 one-run v2 raw report"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z\\evidence\\rgb-staging.json",
+      "required": true,
+      "role": "W16 exact RGB staging evidence"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z\\evidence\\truth-staging.json",
+      "required": true,
+      "role": "W16 truth staging and mm normalization"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z\\evidence\\capture-intake-report.json",
+      "required": true,
+      "role": "W16 strict capture intake"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-texture-rich-measured-20261210T145800Z\\evidence\\byte-accounting.json",
+      "required": true,
+      "role": "W16 exact byte accounting"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\evidence\\preflight.json",
+      "required": true,
+      "role": "W16 successor preflight"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\evidence\\dry-run.json",
+      "required": true,
+      "role": "W16 successor dry run"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\evidence\\enable.json",
+      "required": true,
+      "role": "W16 one-shot enablement"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\run\\failure.json",
+      "required": true,
+      "role": "W16 terminal failure"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\run\\run_state.json",
+      "required": true,
+      "role": "W16 terminal run state"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\run\\camera_cpu-report.json",
+      "required": true,
+      "role": "W16 CPU camera report"
+    },
+    {
+      "path": "D:\\ARCMesh\\W16-real-release-green-carved-pot-20261210T153000Z\\evidence\\verify.json",
+      "required": true,
+      "role": "W16 successor verify audit"
+    }
+  ]
+}

@@ -67,6 +67,7 @@ struct PmParams {
     std::uint32_t minConsistentViews = 1;
     bool occlusionCheck = true;
     bool geometryCheck = true;
+    bool trimWorst = false;
     bool hasPrior = false;
     std::uint64_t seed = 0;
     float seedTilt = 0.8f;
@@ -135,6 +136,7 @@ void scorePlaneDevice(const PmParams& p, const float* refImage, const float* sou
     const std::size_t patchN =
         static_cast<std::size_t>(2 * p.radius + 1) * (2 * p.radius + 1);
     float costSum = 0.0f;
+    float worstCost = 0.0f;
     std::uint32_t supportCount = 0;
     for (std::uint32_t s = 0; s < p.sourceCount; ++s) {
         const SourceMetaF& meta = metas[s];
@@ -217,13 +219,17 @@ void scorePlaneDevice(const PmParams& p, const float* refImage, const float* sou
         }
         const float cross = sumAB / static_cast<float>(patchN) - meanA * meanB;
         const float ncc = sycl::clamp(cross / sycl::sqrt(varA * varB), -1.0f, 1.0f);
-        costSum += 1.0f - ncc;
+        const float cost = 1.0f - ncc;
+        costSum += cost;
+        worstCost = sycl::max(worstCost, cost);
         ++supportCount;
     }
     if (supportCount == 0) {
         return;
     }
-    cost = costSum / static_cast<float>(supportCount);
+    cost = p.trimWorst && supportCount >= 3
+               ? (costSum - worstCost) / static_cast<float>(supportCount - 1)
+               : costSum / static_cast<float>(supportCount);
     support = supportCount;
 }
 
@@ -322,6 +328,7 @@ GpuPatchMatchResult patchMatchGpu(DeviceContext& context, const Camera& referenc
 {
     validateGpuPatchMatchInputs(reference, referenceImage, sources, options, prior);
     const auto start = std::chrono::steady_clock::now();
+    KernelTelemetry telemetry;
 
     GpuPatchMatchResult result;
     result.width = reference.width;
@@ -369,6 +376,7 @@ GpuPatchMatchResult patchMatchGpu(DeviceContext& context, const Camera& referenc
     params.height = reference.height;
     params.radius = options.patchRadius;
     params.sourceCount = static_cast<std::uint32_t>(sources.size());
+    params.trimWorst = options.trimWorstSource;
     params.minSupport = options.minSupport;
     params.rhoMin = static_cast<float>(1.0 / options.maxDepth);
     params.rhoMax = static_cast<float>(1.0 / options.minDepth);
@@ -398,34 +406,75 @@ GpuPatchMatchResult patchMatchGpu(DeviceContext& context, const Camera& referenc
     // over the whole image would stall the display for its entire duration.
     const std::size_t patchN = static_cast<std::size_t>(2 * radius + 1) * (2 * radius + 1);
 
-    auto deviceRef = context.allocate<float>(refFloats);
-    auto deviceSources = context.allocate<float>(packedSources.size());
-    auto deviceOcc = context.allocate<OccF>(packedOcclusion.size());
-    auto deviceMetas = context.allocate<SourceMetaF>(metas.size());
-    auto devicePrior = context.allocate<PriorF>(priorData.size());
-    auto deviceStateA = context.allocate<PmStateF>(pixelCount);
-    auto deviceStateB = context.allocate<PmStateF>(pixelCount);
-    auto deviceOut = context.allocate<GpuPatchMatchPixel>(pixelCount);
+    // Reusable grow-only workspace (slots 0x2000+) instead of eight cold USM
+    // allocations per view. State A is fully written by the init pass, state B
+    // by the first checkerboard pass (copy-through of the opposite color) and
+    // the output by the final pass, so retained contents are never read, as
+    // with fresh allocations. callDeviceBytes preserves the historical
+    // peakOwnedBytes meaning (this call's buffers).
+    constexpr std::uint64_t kRefSlot = 0x2000;
+    constexpr std::uint64_t kSourcesSlot = 0x2001;
+    constexpr std::uint64_t kOccSlot = 0x2002;
+    constexpr std::uint64_t kMetasSlot = 0x2003;
+    constexpr std::uint64_t kPriorSlot = 0x2004;
+    constexpr std::uint64_t kStateASlot = 0x2005;
+    constexpr std::uint64_t kStateBSlot = 0x2006;
+    constexpr std::uint64_t kOutSlot = 0x2007;
+    auto deviceRef = context.workspace<float>(kRefSlot, refFloats);
+    auto deviceSources = context.workspace<float>(kSourcesSlot, packedSources.size());
+    auto deviceOcc = context.workspace<OccF>(kOccSlot, packedOcclusion.size());
+    auto deviceMetas = context.workspace<SourceMetaF>(kMetasSlot, metas.size());
+    auto devicePrior = context.workspace<PriorF>(kPriorSlot, priorData.size());
+    auto deviceStateA = context.workspace<PmStateF>(kStateASlot, pixelCount);
+    auto deviceStateB = context.workspace<PmStateF>(kStateBSlot, pixelCount);
+    auto deviceOut = context.workspace<GpuPatchMatchPixel>(kOutSlot, pixelCount);
+    const std::uint64_t callDeviceBytes =
+        static_cast<std::uint64_t>(refFloats) * sizeof(float) +
+        static_cast<std::uint64_t>(packedSources.size()) * sizeof(float) +
+        static_cast<std::uint64_t>(packedOcclusion.size()) * sizeof(OccF) +
+        static_cast<std::uint64_t>(metas.size()) * sizeof(SourceMetaF) +
+        static_cast<std::uint64_t>(priorData.size()) * sizeof(PriorF) +
+        static_cast<std::uint64_t>(pixelCount) * sizeof(PmStateF) * 2 +
+        static_cast<std::uint64_t>(pixelCount) * sizeof(GpuPatchMatchPixel);
 
-    context.wait(context.submit([&](sycl::handler& command, float* destination) {
-        command.copy(referenceImage.pixels, destination, refFloats);
-    }, deviceRef));
-    context.wait(context.submit([&](sycl::handler& command, float* destination) {
-        command.copy(packedSources.data(), destination, packedSources.size());
-    }, deviceSources));
-    context.wait(context.submit([&](sycl::handler& command, OccF* destination) {
-        command.copy(packedOcclusion.data(), destination, packedOcclusion.size());
-    }, deviceOcc));
-    context.wait(context.submit([&](sycl::handler& command, SourceMetaF* destination) {
-        command.copy(metas.data(), destination, metas.size());
-    }, deviceMetas));
-    context.wait(context.submit([&](sycl::handler& command, PriorF* destination) {
-        command.copy(priorData.data(), destination, priorData.size());
-    }, devicePrior));
+    // Queue every upload, then wait each in order (see the sweep): copies
+    // pipeline on the in-order queue while checkpoints keep the per-copy
+    // failure/cancellation behaviour before any kernel launches.
+    const auto uploadRef = context.submit(
+        [&](sycl::handler& command, float* destination) {
+            command.copy(referenceImage.pixels, destination, refFloats);
+        },
+        deviceRef);
+    const auto uploadSources = context.submit(
+        [&](sycl::handler& command, float* destination) {
+            command.copy(packedSources.data(), destination, packedSources.size());
+        },
+        deviceSources);
+    const auto uploadOcc = context.submit(
+        [&](sycl::handler& command, OccF* destination) {
+            command.copy(packedOcclusion.data(), destination, packedOcclusion.size());
+        },
+        deviceOcc);
+    const auto uploadMetas = context.submit(
+        [&](sycl::handler& command, SourceMetaF* destination) {
+            command.copy(metas.data(), destination, metas.size());
+        },
+        deviceMetas);
+    const auto uploadPrior = context.submit(
+        [&](sycl::handler& command, PriorF* destination) {
+            command.copy(priorData.data(), destination, priorData.size());
+        },
+        devicePrior);
+    context.waitRecorded(uploadRef, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadSources, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadOcc, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadMetas, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadPrior, telemetry, TransferDirection::upload);
 
     // Init kernel: patch statistics, border/flat classification, seed
     // hypothesis (prior or counter-RNG random) and its initial score.
-    LaunchPacer pacer(height, options.pacing);
+    LaunchPacer pacer(height, options.pacing, context.sliceSeed(2, height).value_or(0));
+    pacer.setTelemetry(&telemetry);
     while (const auto slice = pacer.next()) {
         const auto sliceFirst = static_cast<std::uint32_t>(slice->first);
         const auto sliceCount = static_cast<std::uint32_t>(slice->count);
@@ -532,12 +581,15 @@ GpuPatchMatchResult patchMatchGpu(DeviceContext& context, const Camera& referenc
             deviceOut));
     }
     pacer.drain(context);
+    context.recordSliceSeed(2, height, pacer.sliceSize());
 
     // Checkerboard update passes with ping-pong buffers: each pass reads the
     // source buffer and writes the destination buffer for ALL pixels (copying
     // the opposite color unchanged), so the 8-neighborhood read is race-free.
     // One pacer serves every pass so the learned slice size carries over.
-    LaunchPacer iterationPacer(height, options.pacing);
+    LaunchPacer iterationPacer(height, options.pacing,
+                               context.sliceSeed(3, height).value_or(0));
+    iterationPacer.setTelemetry(&telemetry);
     for (std::uint32_t iteration = 0; iteration < options.iterations; ++iteration) {
         params.iteration = iteration;
         params.decayPow =
@@ -753,10 +805,12 @@ GpuPatchMatchResult patchMatchGpu(DeviceContext& context, const Camera& referenc
             iterationPacer.drain(context);
         }
     }
+    context.recordSliceSeed(3, height, iterationPacer.sliceSize());
 
     // Final pass: camera-z depth from the winning plane, validity, forward/
     // reverse geometry-consistency votes and confidence.
-    LaunchPacer finalPacer(height, options.pacing);
+    LaunchPacer finalPacer(height, options.pacing, context.sliceSeed(4, height).value_or(0));
+    finalPacer.setTelemetry(&telemetry);
     while (const auto slice = finalPacer.next()) {
         const auto sliceFirst = static_cast<std::uint32_t>(slice->first);
         const auto sliceCount = static_cast<std::uint32_t>(slice->count);
@@ -916,17 +970,19 @@ GpuPatchMatchResult patchMatchGpu(DeviceContext& context, const Camera& referenc
             deviceOut));
     }
     finalPacer.drain(context);
+    context.recordSliceSeed(4, height, finalPacer.sliceSize());
 
-    result.stats.peakOwnedBytes = context.memoryStats().ownedBytes;
+    result.stats.peakOwnedBytes = callDeviceBytes;
 
     result.pixels.resize(pixelCount);
-    context.wait(context.submit([&](sycl::handler& command, const GpuPatchMatchPixel* source) {
+    context.waitRecorded(context.submit([&](sycl::handler& command, const GpuPatchMatchPixel* source) {
         command.copy(source, result.pixels.data(), result.pixels.size());
-    }, deviceOut));
+    }, deviceOut), telemetry, TransferDirection::download);
     context.checkpoint();
 
     const auto stop = std::chrono::steady_clock::now();
     result.stats.seconds = std::chrono::duration<double>(stop - start).count();
+    result.stats.telemetry = telemetry.snapshot();
     result.stats.iterationsRun = options.iterations;
 
     for (const auto& pixel : result.pixels) {

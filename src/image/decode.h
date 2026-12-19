@@ -13,11 +13,19 @@ namespace arcmesh {
 // Windows CNG SHA-256 over the immutable original bytes.
 [[nodiscard]] std::array<std::uint8_t, 32> sha256Digest(std::span<const std::uint8_t> bytes);
 [[nodiscard]] std::string sha256Hex(std::span<const std::uint8_t> bytes);
+// Streaming SHA-256 over a file, for artifacts too large to hold in memory.
+[[nodiscard]] std::string sha256FileHex(const std::filesystem::path& path);
 
 // Decodes the first frame with Windows Imaging Component, normalizes EXIF
 // orientation, and converts 8- or 16-bit sRGB channels to linear light. The
 // original bytes are hashed and never modified. Embedded ICC profile presence
 // is recorded, but values are assumed sRGB; ICC conversion is a follow-up.
+// PNG and JPEG containers are validated strictly before decoding (chunk
+// lengths/CRCs and a complete, exact-size zlib stream for PNG; a complete
+// marker walk ending in EOI for JPEG), because WIC tolerates truncated
+// files and fills the missing rows — a corrupt capture must refuse here,
+// not publish wrong pixels downstream. Both entry points share the check,
+// so probeImage (the reconstruct preflight seam) refuses the same files.
 [[nodiscard]] DecodedImage decodeImage(const std::filesystem::path& path);
 
 struct ImageProbe {

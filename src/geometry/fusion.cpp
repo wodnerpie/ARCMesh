@@ -13,6 +13,168 @@ namespace {
 
 constexpr double kSampleEdgeEpsilon = 1e-4; // same edge clamp as the sweep
 
+// Sparse-census accounting. std::map nodes and vector growth are implementation
+// details, so the budget charges a conservative node header and an allocation
+// header instead of assuming the key payload is the whole cost. The numbers are
+// intentionally coarse: budgets are tens of MiB, and under-counting is the only
+// failure that matters.
+constexpr std::uint64_t kCensusNodeBytes =
+    sizeof(FusionBlockKey) + 4 * sizeof(void*) + 16;
+constexpr std::uint64_t kCensusKeySlotBytes = sizeof(FusionBlockKey);
+constexpr std::uint64_t kBlockAllocationHeaderBytes = 32;
+
+[[nodiscard]] std::uint64_t checkedAdd(std::uint64_t left, std::uint64_t right,
+                                       const char* what)
+{
+    if (left > std::numeric_limits<std::uint64_t>::max() - right) {
+        throw std::overflow_error(std::string("Fusion ") + what + " overflows uint64.");
+    }
+    return left + right;
+}
+
+[[nodiscard]] std::uint64_t checkedMul(std::uint64_t left, std::uint64_t right,
+                                       const char* what)
+{
+    if (left != 0 && right > std::numeric_limits<std::uint64_t>::max() / left) {
+        throw std::overflow_error(std::string("Fusion ") + what + " overflows uint64.");
+    }
+    return left * right;
+}
+
+[[nodiscard]] std::uint64_t voxelsPerBlockOf(std::uint32_t blockSize)
+{
+    return checkedMul(checkedMul(blockSize, blockSize, "voxels per block"), blockSize,
+                      "voxels per block");
+}
+
+// Defined below; the census is the first pass and shares their validation.
+void validateFusionInputs(const std::vector<FusionView>& views, const FusionOptions& options);
+[[nodiscard]] FusionBlockKey blockKeyOf(std::int64_t vx, std::int64_t vy, std::int64_t vz,
+                                        std::uint32_t blockSize);
+void checkVoxelRange(std::int64_t coord);
+
+struct SurfaceBlockCensusData {
+    std::vector<FusionBlockKey> keys;
+    std::uint64_t peakBytes = 0;
+};
+
+// This is the only place that allocates the sparse census. A nonzero cap is a
+// hard stop: the key vector grows in bounded steps and every new map node is
+// charged before insertion, so an over-budget job cannot allocate a prefix
+// larger than the cap. The cap covers the map and key vector only; the caller
+// checks the field it is about to build before allocating that.
+[[nodiscard]] SurfaceBlockCensusData
+censusSurfaceBlocksImpl(const std::vector<FusionView>& views, const FusionOptions& options,
+                        std::size_t& depthPixelsUsed, std::uint64_t censusBudgetBytes)
+{
+    validateFusionInputs(views, options);
+    depthPixelsUsed = 0;
+    std::map<FusionBlockKey, bool> seen;
+    std::vector<FusionBlockKey> keys;
+    const std::uint64_t perKeyBytes = kCensusNodeBytes + kCensusKeySlotBytes;
+    const std::uint64_t maxKeys =
+        censusBudgetBytes == 0 ? 0 : censusBudgetBytes / perKeyBytes;
+    const std::uint64_t maxCapacity = maxKeys == 0 ? 0 : maxKeys;
+    const std::uint32_t stride = options.pixelStride;
+    for (const auto& view : views) {
+        const std::uint32_t width = view.camera.width;
+        const std::uint32_t height = view.camera.height;
+        for (std::uint32_t y = 0; y < height; y += stride) {
+            for (std::uint32_t x = 0; x < width; x += stride) {
+                const auto& entry = view.depthMap[static_cast<std::size_t>(y) * width + x];
+                if (!entry.valid) {
+                    continue;
+                }
+                ++depthPixelsUsed;
+                const auto point = unproject(view.camera, static_cast<double>(x),
+                                             static_cast<double>(y), entry.depth);
+                if (!point.valid) {
+                    continue;
+                }
+                std::int64_t vx = 0;
+                std::int64_t vy = 0;
+                std::int64_t vz = 0;
+                worldToVoxel(point.world.x, options.voxelSize, vx);
+                worldToVoxel(point.world.y, options.voxelSize, vy);
+                worldToVoxel(point.world.z, options.voxelSize, vz);
+                checkVoxelRange(vx);
+                checkVoxelRange(vy);
+                checkVoxelRange(vz);
+                const FusionBlockKey base = blockKeyOf(vx, vy, vz, options.blockSize);
+                for (std::int64_t dz = -1; dz <= 1; ++dz) {
+                    for (std::int64_t dy = -1; dy <= 1; ++dy) {
+                        for (std::int64_t dx = -1; dx <= 1; ++dx) {
+                            const FusionBlockKey key{base.x + dx, base.y + dy, base.z + dz};
+                            const auto found = seen.find(key);
+                            if (found != seen.end()) {
+                                continue;
+                            }
+                            if (censusBudgetBytes != 0) {
+                                if (keys.size() >= maxKeys) {
+                                    throw std::length_error(
+                                        "Fusion block census exceeds the host budget of " +
+                                        std::to_string(censusBudgetBytes) + " bytes (" +
+                                        std::to_string(keys.size()) + " blocks already).");
+                                }
+                                if (keys.size() == keys.capacity()) {
+                                    std::uint64_t grown =
+                                        keys.capacity() == 0
+                                            ? 64
+                                            : static_cast<std::uint64_t>(keys.capacity()) * 2;
+                                    grown = std::min(grown, maxCapacity);
+                                    if (grown <= keys.capacity()) {
+                                        throw std::length_error(
+                                            "Fusion block census exceeds the host budget of " +
+                                            std::to_string(censusBudgetBytes) + " bytes.");
+                                    }
+                                    keys.reserve(static_cast<std::size_t>(grown));
+                                }
+                                const std::uint64_t after =
+                                    checkedAdd(checkedMul(static_cast<std::uint64_t>(seen.size()) + 1,
+                                                          kCensusNodeBytes, "census nodes"),
+                                               checkedMul(static_cast<std::uint64_t>(keys.capacity()),
+                                                          kCensusKeySlotBytes, "census key slots"),
+                                               "census bytes");
+                                if (after > censusBudgetBytes) {
+                                    throw std::length_error(
+                                        "Fusion block census exceeds the host budget of " +
+                                        std::to_string(censusBudgetBytes) + " bytes.");
+                                }
+                            }
+                            seen.emplace(key, true);
+                            keys.push_back(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::sort(keys.begin(), keys.end(),
+              [](const FusionBlockKey& a, const FusionBlockKey& b) { return a < b; });
+    const std::uint64_t peak =
+        checkedAdd(checkedMul(static_cast<std::uint64_t>(seen.size()), kCensusNodeBytes,
+                              "census nodes"),
+                   checkedMul(static_cast<std::uint64_t>(keys.capacity()), kCensusKeySlotBytes,
+                              "census key slots"),
+                   "census bytes");
+    return SurfaceBlockCensusData{std::move(keys), peak};
+}
+
+[[nodiscard]] std::uint64_t fieldBytesOf(std::uint64_t blocks, std::uint32_t blockSize,
+                                         std::uint64_t keySlots)
+{
+    const std::uint64_t voxels = voxelsPerBlockOf(blockSize);
+    const std::uint64_t perBlock =
+        checkedAdd(sizeof(FusionBlock), kBlockAllocationHeaderBytes, "block container");
+    const std::uint64_t blockContainers = checkedMul(blocks, perBlock, "block containers");
+    const std::uint64_t keySlotBytes =
+        checkedMul(keySlots, sizeof(FusionBlockKey), "field key slots");
+    const std::uint64_t voxelBytes =
+        checkedMul(checkedMul(blocks, voxels, "field voxels"), sizeof(FusionVoxel), "field voxels");
+    return checkedAdd(checkedAdd(blockContainers, keySlotBytes, "field bytes"), voxelBytes,
+                      "field bytes");
+}
+
 // Bilinear camera-z over the valid entries of a depth map; known=false when
 // no valid neighbor contributes.
 double sampleDepth(const SweepPixel* depthMap, std::uint32_t width, std::uint32_t height,
@@ -183,6 +345,72 @@ void checkVoxelRange(std::int64_t coord)
 
 } // namespace
 
+SurfaceBlockCensus censusSurfaceBlocks(const std::vector<FusionView>& views,
+                                       const FusionOptions& options)
+{
+    std::size_t depthPixelsUsed = 0;
+    SurfaceBlockCensusData data =
+        censusSurfaceBlocksImpl(views, options, depthPixelsUsed, options.budgetBytes);
+    return SurfaceBlockCensus{std::move(data.keys), depthPixelsUsed, data.peakBytes};
+}
+
+std::uint64_t fusionCensusBytes(std::uint64_t blocks)
+{
+    return checkedAdd(checkedMul(blocks, kCensusNodeBytes, "census nodes"),
+                      checkedMul(blocks, kCensusKeySlotBytes, "census key slots"),
+                      "census bytes");
+}
+
+std::uint64_t fusionFieldBytes(std::uint64_t blocks, std::uint32_t blockSize)
+{
+    // The key vector's capacity is an implementation detail and can be up to
+    // twice its size after growth. Charge that headroom here; the exact capacity
+    // is still checked at allocation time.
+    return fieldBytesOf(blocks, blockSize, checkedMul(blocks, 2, "field key slots"));
+}
+
+std::uint64_t fusionConvertedFieldBytes(std::uint64_t blocks, std::uint64_t voxels,
+                                        std::uint32_t blockSize)
+{
+    const std::uint64_t expected = checkedMul(blocks, voxelsPerBlockOf(blockSize),
+                                              "converted field voxels");
+    if (voxels != expected) {
+        throw std::invalid_argument(
+            "Converted GPU field voxel count " + std::to_string(voxels) +
+            " does not match " + std::to_string(blocks) + " blocks of " +
+            std::to_string(blockSize) + "^3.");
+    }
+    const std::uint64_t blockContainers =
+        checkedMul(blocks, sizeof(FusionBlock), "converted field blocks");
+    // One allocation header for the block vector plus one per block's voxels.
+    const std::uint64_t headers = checkedMul(checkedAdd(blocks, 1, "converted field headers"),
+                                             kBlockAllocationHeaderBytes,
+                                             "converted field headers");
+    const std::uint64_t voxelBytes =
+        checkedMul(voxels, sizeof(FusionVoxel), "converted field voxels");
+    return checkedAdd(checkedAdd(blockContainers, headers, "converted field bytes"), voxelBytes,
+                      "converted field bytes");
+}
+
+std::uint64_t fusionSerializedBytes(std::uint64_t blocks, std::uint32_t blockSize)
+{
+    const std::uint64_t voxels = checkedMul(blocks, voxelsPerBlockOf(blockSize), "voxels");
+    return checkedAdd(checkedMul(blocks, sizeof(FusionBlockKey), "serialized keys"),
+                      checkedMul(voxels, sizeof(FusionVoxel), "serialized voxels"),
+                      "serialized bytes");
+}
+
+std::uint64_t fusionPublicationPeakBytes(std::uint64_t blocks, std::uint32_t blockSize)
+{
+    const std::uint64_t field = fusionFieldBytes(blocks, blockSize);
+    // writeField materializes the payload in a growing byte vector while the field
+    // is still alive. Charge the field plus a conservative 3x payload (the vector's
+    // old and new capacity can overlap at its last reallocation).
+    const std::uint64_t payload = fusionSerializedBytes(blocks, blockSize);
+    return checkedAdd(field, checkedMul(payload, 3, "serialization headroom"),
+                      "publication peak");
+}
+
 VoxelClass classifyVoxel(const FusionVoxel& voxel, double surfaceBand, std::uint32_t minFreeCount)
 {
     if (voxel.weight > 0.0f) {
@@ -204,55 +432,13 @@ std::vector<FusionBlockKey> allocateSurfaceBlocks(const std::vector<FusionView>&
                                                   const FusionOptions& options,
                                                   std::size_t& depthPixelsUsed)
 {
-    validateFusionInputs(views, options);
-    depthPixelsUsed = 0;
-    std::map<FusionBlockKey, bool> seen;
-    std::vector<FusionBlockKey> keys;
-    const std::uint32_t stride = options.pixelStride;
-    for (const auto& view : views) {
-        const std::uint32_t width = view.camera.width;
-        const std::uint32_t height = view.camera.height;
-        for (std::uint32_t y = 0; y < height; y += stride) {
-            for (std::uint32_t x = 0; x < width; x += stride) {
-                const auto& entry = view.depthMap[static_cast<std::size_t>(y) * width + x];
-                if (!entry.valid) {
-                    continue;
-                }
-                ++depthPixelsUsed;
-                const auto point = unproject(view.camera, static_cast<double>(x),
-                                             static_cast<double>(y), entry.depth);
-                if (!point.valid) {
-                    continue;
-                }
-                std::int64_t vx = 0;
-                std::int64_t vy = 0;
-                std::int64_t vz = 0;
-                worldToVoxel(point.world.x, options.voxelSize, vx);
-                worldToVoxel(point.world.y, options.voxelSize, vy);
-                worldToVoxel(point.world.z, options.voxelSize, vz);
-                checkVoxelRange(vx);
-                checkVoxelRange(vy);
-                checkVoxelRange(vz);
-                const FusionBlockKey base = blockKeyOf(vx, vy, vz, options.blockSize);
-                for (std::int64_t dz = -1; dz <= 1; ++dz) {
-                    for (std::int64_t dy = -1; dy <= 1; ++dy) {
-                        for (std::int64_t dx = -1; dx <= 1; ++dx) {
-                            const FusionBlockKey key{base.x + dx, base.y + dy, base.z + dz};
-                            if (seen.emplace(key, true).second) {
-                                keys.push_back(key);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    std::sort(keys.begin(), keys.end(),
-              [](const FusionBlockKey& a, const FusionBlockKey& b) { return a < b; });
-    return keys;
+    SurfaceBlockCensus census = censusSurfaceBlocks(views, options);
+    depthPixelsUsed = census.depthPixelsUsed;
+    return std::move(census.keys);
 }
 
-FusionResult fuseViews(const std::vector<FusionView>& views, const FusionOptions& options)
+FusionResult fuseViews(const std::vector<FusionView>& views, const FusionOptions& options,
+                       const SurfaceBlockCensus* census)
 {
     const auto start = std::chrono::steady_clock::now();
 
@@ -267,10 +453,31 @@ FusionResult fuseViews(const std::vector<FusionView>& views, const FusionOptions
     const std::size_t voxelsPerBlock =
         static_cast<std::size_t>(options.blockSize) * options.blockSize * options.blockSize;
 
-    std::size_t depthPixelsUsed = 0;
-    const std::vector<FusionBlockKey> keys = allocateSurfaceBlocks(views, options, depthPixelsUsed);
-    result.stats.depthPixelsUsed = depthPixelsUsed;
-    for (const auto& key : keys) {
+    SurfaceBlockCensus localCensus;
+    const SurfaceBlockCensus* active = census;
+    if (active == nullptr) {
+        localCensus = censusSurfaceBlocks(views, options);
+        active = &localCensus;
+    }
+    result.stats.depthPixelsUsed = active->depthPixelsUsed;
+    const std::uint64_t fieldBytes =
+        fieldBytesOf(active->keys.size(), options.blockSize, active->keys.capacity());
+    result.stats.requiredHostBytes = fieldBytes;
+    result.stats.peakHostBytes = std::max(fieldBytes, active->peakBytes);
+    if (options.budgetBytes != 0 && active->peakBytes > options.budgetBytes) {
+        throw std::length_error(
+            "Fusion census peak " + std::to_string(active->peakBytes) +
+            " bytes exceeds the host budget of " + std::to_string(options.budgetBytes) +
+            " bytes.");
+    }
+    if (options.budgetBytes != 0 && fieldBytes > options.budgetBytes) {
+        throw std::length_error(
+            "Fusion field footprint " + std::to_string(fieldBytes) +
+            " bytes exceeds the host budget of " + std::to_string(options.budgetBytes) +
+            " bytes.");
+    }
+    result.blocks.reserve(active->keys.size());
+    for (const auto& key : active->keys) {
         FusionBlock block;
         block.key = key;
         block.voxels.assign(voxelsPerBlock, FusionVoxel{});

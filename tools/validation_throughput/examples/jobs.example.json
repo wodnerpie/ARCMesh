@@ -1,0 +1,49 @@
+{
+  "jobs": [
+    {
+      "id": "build-lane-a",
+      "lane": "build",
+      "argv": ["cmake", "--build", "D:/ARCMesh/lane-a-build",
+               "--target", "arcmesh_sweep_tests", "--parallel", "2"],
+      "timeout_s": 1800,
+      "weight": 2,
+      "resources": ["build:D:/ARCMesh/lane-a-build"]
+    },
+    {
+      "id": "unit-tools-x",
+      "lane": "python-tests",
+      "argv": ["python", "-m", "unittest", "tests.tools.test_example_x"],
+      "cwd": "E:/AI/ARCMesh",
+      "timeout_s": 600,
+      "weight": 1
+    },
+    {
+      "id": "unit-tools-y",
+      "lane": "python-tests",
+      "argv": ["python", "-m", "unittest", "tests.tools.test_example_y"],
+      "cwd": "E:/AI/ARCMesh",
+      "timeout_s": 600,
+      "weight": 1
+    },
+    {
+      "id": "deadline-sensitive-serial",
+      "lane": "serial",
+      "argv": ["ctest", "--test-dir", "D:/ARCMesh/lane-a-build",
+               "-R", "^arcmesh_supervisor$", "-LE", "gpu", "--output-on-failure"],
+      "timeout_s": 900,
+      "weight": 2,
+      "cpus": [6, 7],
+      "priority": "normal",
+      "exclusive": true
+    },
+    {
+      "id": "after-build-test",
+      "lane": "build",
+      "argv": ["ctest", "--test-dir", "D:/ARCMesh/lane-a-build",
+               "-R", "^arcmesh_sweep$", "-LE", "gpu", "--output-on-failure"],
+      "timeout_s": 900,
+      "weight": 1,
+      "deps": ["build-lane-a"]
+    }
+  ]
+}

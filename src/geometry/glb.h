@@ -30,6 +30,13 @@ struct GlbExportOptions {
     // Extra provenance kept in asset.extras: source view ids per chart, atlas
     // options and measured statistics.
     std::vector<std::string> textureSourceIds;
+    // One flag per mesh triangle (size must equal mesh.triangles.size()): triangles
+    // flagged 1 are inferred fill. They are written as a second primitive of the same
+    // mesh with the untextured ARCMeshInferredFill material, so a consumer can see and
+    // select exactly the inferred faces. The atlas layout must cover the leading
+    // observed triangles (layout.chartTriangles indexes the same mesh); inferred
+    // triangles carry positions and normals only, no UVs, because no view observed them.
+    const std::vector<std::uint8_t>* inferredFaces = nullptr;
 };
 
 struct GlbReport {
@@ -40,6 +47,7 @@ struct GlbReport {
     std::uint32_t textureHeight = 0;
     std::uint32_t pngBytes = 0;
     bool indicesUint16 = false;
+    std::size_t inferredFaces = 0; // triangles exported in the labelled fill primitive
     std::vector<std::string> warnings;
 };
 
@@ -57,10 +65,15 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
 // Validator: container framing (magic, version, chunk pad with spaces or zeros,
 // 4-byte alignment), JSON parse of the glTF document, accessor and bufferView
 // bounds against the binary chunk length, component types and counts of the
-// POSITION/NORMAL/TEXCOORD_0/index accessors, triangle winding of the first
-// faces, UV range, normal unit length, presence of exactly one base-colour
-// texture and its PNG signature. Returns an empty error list when the file is
-// structurally valid.
+// POSITION/NORMAL/TEXCOORD_0/index accessors, summed triangle winding over
+// every nondegenerate primary triangle (the first failing slot is the error),
+// UV range, normal unit length, presence of exactly one base-colour texture
+// and its PNG signature. Returns an empty error list when the file is
+// structurally valid. Majority-only faces (see GlbValidation below) are a
+// diagnostic count only and do not affect ok: such a legacy file is still
+// structurally valid, while summed-winding failures are errors. The
+// inferred-fill primitive is not winding-checked here; its contract is its
+// cap-local indices and counts, exactly as before.
 struct GlbValidation {
     bool ok = false;
     std::vector<std::string> errors;
@@ -71,6 +84,21 @@ struct GlbValidation {
     std::size_t nonFiniteValues = 0;
     std::size_t uvOutOfRange = 0;
     double maxNormalError = 0.0; // |1 - |n||
+    // Nondegenerate primary triangles failing the majority predicate
+    // (fewer than 2 strictly positive packed corner dots) while passing the
+    // summed predicate (dot sum > 0), counted over ALL primary triangles in
+    // the same packed arithmetic the production repair uses. Diagnostic
+    // only: it never makes an otherwise valid file fail, so a legacy GLB
+    // carrying majority-only faces still validates ok and says how many
+    // such faces it has. Triangles failing the summed predicate are
+    // reported as the winding error instead and are not counted here;
+    // degenerate triangles are skipped by both predicates.
+    std::size_t majorityOnlyTriangles = 0;
+    // The labelled inferred-fill primitive (present only in a two-primitive GLB).
+    bool hasFillPrimitive = false;
+    std::size_t fillVertices = 0;
+    std::size_t fillTriangles = 0;
+    std::size_t fillIndexOutOfRange = 0; // fill indices >= fillVertices
 };
 
 [[nodiscard]] GlbValidation validateGlb(const std::filesystem::path& path);

@@ -130,7 +130,20 @@ Uniform resolution in local active bricks first. For multiresolution cells use b
 
 ## Cleanup is not geometry invention
 
-Remove zero-area/duplicate triangles, invalid indices, tiny disconnected fragments **only when low support**, repair inconsistent winding, report nonmanifold edges/vertices, boundaries and self-intersections. Preserve confidence through remesh, smoothing and simplification. Do not delete small legitimate structures just because component count is large. Use topology-aware local smoothing and feature-preserving simplification (quadric error metrics, lock boundaries/sharp edges/UV seams as appropriate). Report raw and cleaned geometry metrics; keep high-res archive and generate optional LODs. A watertight mode may fill holes with constrained triangulation or Poisson, but mark filled faces as inferred and produce separate measured-only export.
+Remove zero-area/duplicate triangles, invalid indices, tiny disconnected fragments **only when low support**, repair inconsistent winding, report nonmanifold edges/vertices, boundaries and self-intersections. Preserve confidence through remesh, smoothing and simplification. Do not delete small legitimate structures just because component count is large.
+
+The W29 opt-in implementation is `--extract-component-support` (requires
+`--extract-min-weight W`, or `--consistency-soft`). It keeps the largest
+component by area unconditionally and measures every other component with two
+independent evidence sources: the area-weighted median of each face's minimum
+integrated voxel weight, and the area-weighted median of each face's minimum
+number of independent depth maps that agree with the field within the
+truncation. A disconnected component is kept when either median meets the
+frozen floor (`W`, and at least 2 views respectively); it is removed only when
+both are below. The pass never fills a gap, never moves a retained vertex and
+records the before/after component count, removed faces/vertices/area, support
+of every component and the retained support reason in `extract-support.json`.
+Default extraction is unchanged when the flag is absent. Use topology-aware local smoothing and feature-preserving simplification (quadric error metrics, lock boundaries/sharp edges/UV seams as appropriate). Report raw and cleaned geometry metrics; keep high-res archive and generate optional LODs. A watertight mode may fill holes with constrained triangulation or Poisson, but mark filled faces as inferred and produce separate measured-only export.
 
 ## Extraction confidence
 

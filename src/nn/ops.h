@@ -5,9 +5,9 @@
 // Every op here is a pure function of its inputs' contiguous float32 blocks and
 // shapes, and writes one contiguous result block: no op owns state, no op takes a
 // pointer to a buffer it does not own, and the backward closure of an op uses only
-// saved values plus the same shape arithmetic. That is the property T035 needs:
-// replacing a loop body with a SYCL kernel does not change which buffers are read
-// or written.
+// saved values plus the same shape arithmetic. That is the property the T036
+// device tensor runtime needs: replacing a loop body with a SYCL kernel does not
+// change which buffers are read or written.
 //
 // Broadcasting: the elementwise ops follow the usual right-aligned rule (an axis
 // of extent 1 stretches, a missing leading axis is 1, otherwise the shapes must be

@@ -756,6 +756,36 @@ struct GlbMesh {
     }
 }
 
+[[nodiscard]] bool isPermittedIndexComponentType(std::uint32_t componentType)
+{
+    return componentType == kComponentUint16 || componentType == kComponentUint32;
+}
+
+// glTF 2.0 (3.7.2): an indices accessor MUST NOT contain the component type's
+// maximum value (65535 for UINT16, 4294967295 for UINT32), because that value
+// triggers primitive restart. validateGlb and readGlbGeometry share this
+// per-element check, applied inside their existing all-elements index scans,
+// so a reserved value at any element is rejected by both.
+[[nodiscard]] std::string primaryIndexValueError(std::uint32_t componentType, std::uint32_t value,
+                                                 std::size_t element, std::size_t vertexCount)
+{
+    if (componentType == kComponentUint16 && value == 65535u) {
+        return "index 65535 at element " + std::to_string(element) +
+               " is the reserved UINT16 primitive-restart value "
+               "(glTF indices accessors MUST NOT contain 65535)";
+    }
+    if (componentType == kComponentUint32 && value == 4294967295u) {
+        return "index 4294967295 at element " + std::to_string(element) +
+               " is the reserved UINT32 primitive-restart value "
+               "(glTF indices accessors MUST NOT contain 4294967295)";
+    }
+    if (value >= vertexCount) {
+        return "index " + std::to_string(value) + " at element " + std::to_string(element) +
+               " is out of range for " + std::to_string(vertexCount) + " vertices";
+    }
+    return {};
+}
+
 [[nodiscard]] const std::vector<JsonValue>* arrayMember(const JsonValue& object,
                                                         std::string_view name,
                                                         std::string& error)
@@ -860,7 +890,8 @@ struct GlbMesh {
 // writes and checks every bufferView and accessor bound on the way. validateGlb
 // and readGlbGeometry both start here, so they agree on structure.
 [[nodiscard]] bool resolveMesh(const GlbFile& file, GlbMesh& mesh,
-                               std::vector<std::string>& errors)
+                               std::vector<std::string>& errors,
+                               GlbValidation* validation = nullptr)
 {
     const auto& root = file.json;
     if (root.kind != JsonValue::Kind::object) {
@@ -1024,8 +1055,9 @@ struct GlbMesh {
         errors.push_back(error);
         return false;
     }
-    if (primitives->size() != 1) {
-        errors.push_back("exactly one primitive is allowed, found " +
+    if (primitives->size() < 1 || primitives->size() > 2) {
+        errors.push_back("one primitive (two when a labelled inferred-fill primitive is "
+                         "present) is allowed, found " +
                          std::to_string(primitives->size()));
         return false;
     }
@@ -1088,6 +1120,10 @@ struct GlbMesh {
         errors.push_back("the index accessor must be SCALAR");
         return false;
     }
+    if (!isPermittedIndexComponentType(mesh.indices.componentType)) {
+        errors.push_back("the index accessor is neither UINT16 nor UINT32");
+        return false;
+    }
     if (mesh.normal.count != mesh.position.count || mesh.uv.count != mesh.position.count) {
         errors.push_back("attribute counts differ: POSITION " +
                          std::to_string(mesh.position.count) + ", NORMAL " +
@@ -1108,9 +1144,110 @@ struct GlbMesh {
         return false;
     }
     const auto* materials = arrayMember(root, "materials", error);
-    if (materials == nullptr || materials->size() != 1) {
-        errors.push_back("exactly one material is allowed");
+    if (materials == nullptr || materials->size() < 1 || materials->size() > 2) {
+        errors.push_back("one material (two when a labelled inferred-fill primitive is "
+                         "present) is allowed");
         return false;
+    }
+    // A second primitive may only be the labelled inferred fill: positions and normals,
+    // no UVs (no view observed those faces), on a second material with no base-colour
+    // texture of its own.
+    if (primitives->size() == 2) {
+        const auto& fillPrimitive = (*primitives)[1];
+        const auto* fillAttributes = fillPrimitive.kind == JsonValue::Kind::object
+                                         ? fillPrimitive.find("attributes")
+                                         : nullptr;
+        std::int64_t fillMaterial = -1;
+        if (fillAttributes == nullptr || fillAttributes->kind != JsonValue::Kind::object ||
+            fillAttributes->find("POSITION") == nullptr ||
+            fillAttributes->find("NORMAL") == nullptr ||
+            fillAttributes->find("TEXCOORD_0") != nullptr ||
+            !jsonInt(fillPrimitive.find("indices"), "indices", indexIndex, error) ||
+            !jsonInt(fillPrimitive.find("material"), "material", fillMaterial, error) ||
+            fillMaterial != 1) {
+            errors.push_back("primitive 1 must be the inferred-fill primitive: POSITION and "
+                             "NORMAL only, indices, material 1");
+            return false;
+        }
+        if (materials->size() != 2) {
+            errors.push_back("two primitives need two materials");
+            return false;
+        }
+        const auto& fillMaterialValue = (*materials)[1];
+        const auto* fillPbr = fillMaterialValue.kind == JsonValue::Kind::object
+                                  ? fillMaterialValue.find("pbrMetallicRoughness")
+                                  : nullptr;
+        if (fillPbr == nullptr || fillPbr->kind != JsonValue::Kind::object ||
+            fillPbr->find("baseColorTexture") != nullptr) {
+            errors.push_back("material 1 (inferred fill) must not carry a baseColorTexture");
+            return false;
+        }
+        // First-class validation of the fill primitive: its three accessors must exist,
+        // have the declared types, and every fill index must address the fill
+        // primitive's own POSITION accessor (Blender rejects out-of-range indices).
+        const auto* fillAttrs = fillPrimitive.kind == JsonValue::Kind::object
+                                    ? fillPrimitive.find("attributes")
+                                    : nullptr;
+        std::int64_t fillPos = -1, fillNrm = -1, fillIdx = -1;
+        if (fillAttrs == nullptr ||
+            !jsonInt(fillAttrs->find("POSITION"), "POSITION", fillPos, error) ||
+            !jsonInt(fillAttrs->find("NORMAL"), "NORMAL", fillNrm, error) ||
+            !jsonInt(fillPrimitive.find("indices"), "indices", fillIdx, error)) {
+            errors.push_back("primitive 1: " + error);
+            return false;
+        }
+        AccessorInfo posInfo, nrmInfo, idxInfo;
+        if (!resolveAccessor(file, *accessors, viewInfo, static_cast<std::size_t>(fillPos),
+                             posInfo, error) ||
+            !resolveAccessor(file, *accessors, viewInfo, static_cast<std::size_t>(fillNrm),
+                             nrmInfo, error) ||
+            !resolveAccessor(file, *accessors, viewInfo, static_cast<std::size_t>(fillIdx),
+                             idxInfo, error)) {
+            errors.push_back("primitive 1: " + error);
+            return false;
+        }
+        if (posInfo.components != 3 || posInfo.componentType != kComponentFloat ||
+            nrmInfo.components != 3 || nrmInfo.componentType != kComponentFloat) {
+            errors.push_back("primitive 1 POSITION/NORMAL must be VEC3 float accessors");
+            return false;
+        }
+        if (idxInfo.components != 1 || idxInfo.componentType != kComponentUint32) {
+            errors.push_back("primitive 1 indices must be a SCALAR uint32 accessor");
+            return false;
+        }
+        if (posInfo.count != nrmInfo.count) {
+            errors.push_back("primitive 1 POSITION/NORMAL counts differ");
+            return false;
+        }
+        if (idxInfo.count % 3 != 0) {
+            errors.push_back("primitive 1 index count is not a multiple of 3");
+            return false;
+        }
+        const auto* bin = file.bytes.data();
+        std::size_t outOfRange = 0;
+        for (std::size_t i = 0; i < idxInfo.count; ++i) {
+            const auto value = readU32(bin + idxInfo.offset + i * idxInfo.stride);
+            if (value == 4294967295u) {
+                errors.push_back("primitive 1 index 4294967295 at element " + std::to_string(i) +
+                                 " is the reserved UINT32 primitive-restart value "
+                                 "(glTF indices accessors MUST NOT contain 4294967295)");
+                return false;
+            }
+            if (value >= posInfo.count) {
+                ++outOfRange;
+            }
+        }
+        if (outOfRange != 0) {
+            errors.push_back("primitive 1 has " + std::to_string(outOfRange) +
+                             " indices outside its POSITION range of " +
+                             std::to_string(posInfo.count));
+            return false;
+        }
+        if (validation != nullptr) {
+            validation->hasFillPrimitive = true;
+            validation->fillVertices = posInfo.count;
+            validation->fillTriangles = idxInfo.count / 3;
+        }
     }
     const auto& material = (*materials)[0];
     const auto* pbr =
@@ -1264,6 +1401,20 @@ struct GlbMesh {
     if (node.kind != JsonValue::Kind::object ||
         !jsonInt(node.find("mesh"), "mesh", nodeMesh, error) || nodeMesh != 0) {
         errors.push_back("node 0 must reference mesh 0");
+        return false;
+    }
+    // Triangle-list shape, common to validateGlb and readGlbGeometry: one or
+    // two trailing indices past the last complete triangle (or none at all)
+    // is malformed in both paths. The count error keeps its precedence over
+    // per-element index-value errors, which both callers scan only after
+    // resolveMesh succeeds; the inferred-fill count check above is unchanged.
+    if (mesh.indices.count % 3 != 0) {
+        errors.push_back("index count " + std::to_string(mesh.indices.count) +
+                         " is not a multiple of 3");
+        return false;
+    }
+    if (mesh.indices.count == 0) {
+        errors.push_back("the primitive has no triangles");
         return false;
     }
     return true;
@@ -1459,11 +1610,13 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
     }
     std::size_t gutterTriangles = 0;
     std::size_t holeTriangles = 0;
+    std::uint32_t maxReferencedIndex = 0;
     for (const auto& triangle : layout.triangles) {
         for (const auto corner : triangle) {
             if (corner >= vertexCount) {
                 throw std::invalid_argument("Atlas triangle index is out of range.");
             }
+            maxReferencedIndex = std::max(maxReferencedIndex, corner);
         }
         if (gutterSampled[triangle[0]] != 0 || gutterSampled[triangle[1]] != 0 ||
             gutterSampled[triangle[2]] != 0) {
@@ -1496,7 +1649,10 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
                                   options.sRGBTexture ? PngTransfer::sRGB : PngTransfer::linear,
                                   &clampedValues);
 
-    const bool indicesUint16 = vertexCount <= 65536;
+    // Width follows the maximum index actually referenced above, not the atlas
+    // capacity: a referenced 65535 would emit the reserved UINT16 value, while
+    // trailing unreferenced vertices must not force UINT32.
+    const bool indicesUint16 = maxReferencedIndex < 65535u;
     std::vector<std::uint8_t> indexBytes;
     indexBytes.reserve(3 * triangleCount * (indicesUint16 ? 2 : 4));
     for (std::size_t triangle = 0; triangle < triangleCount; ++triangle) {
@@ -1509,6 +1665,54 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
             }
         }
     }
+
+    // Inferred fill faces (flagged per mesh triangle) go into a second primitive of the
+    // same mesh with positions and normals only: no atlas slot and no UV exist for them,
+    // because no view observed them. Their vertex indices address the source mesh, so the
+    // fill primitive always uses uint32 indices regardless of the main primitive's width.
+    std::vector<float> fillPositions;
+    std::vector<float> fillNormals;
+    std::vector<std::uint8_t> fillIndexBytes;
+    if (options.inferredFaces != nullptr) {
+        if (options.inferredFaces->size() != mesh.triangles.size()) {
+            throw std::invalid_argument("inferredFaces has " +
+                                        std::to_string(options.inferredFaces->size()) +
+                                        " flags but the mesh has " +
+                                        std::to_string(mesh.triangles.size()) + " triangles.");
+        }
+        for (std::size_t face = 0; face < mesh.triangles.size(); ++face) {
+            if ((*options.inferredFaces)[face] == 0) {
+                continue;
+            }
+            // One vertex per corner in the fill primitive's own accessors; the indices
+            // are cap-local (0, 1, 2 per triangle), as glTF requires, while the
+            // positions/normals still come from the source mesh vertices.
+            const std::uint32_t base = static_cast<std::uint32_t>(fillPositions.size() / 3);
+            for (int corner = 0; corner < 3; ++corner) {
+                const std::uint32_t sourceIndex = mesh.triangles[face][corner];
+                if (sourceIndex >= mesh.vertices.size()) {
+                    throw std::invalid_argument("Inferred face references a vertex out of range.");
+                }
+                const auto& source = mesh.vertices[sourceIndex];
+                if (!isFinite(source.position) || !isFinite(source.normal)) {
+                    throw std::invalid_argument("Inferred face vertex is not finite.");
+                }
+                const auto length = norm(source.normal);
+                if (!(length > 0.0)) {
+                    throw std::invalid_argument("Inferred face vertex has a zero-length normal.");
+                }
+                fillPositions.push_back(static_cast<float>(source.position.x));
+                fillPositions.push_back(static_cast<float>(source.position.y));
+                fillPositions.push_back(static_cast<float>(source.position.z));
+                fillNormals.push_back(static_cast<float>(source.normal.x / length));
+                fillNormals.push_back(static_cast<float>(source.normal.y / length));
+                fillNormals.push_back(static_cast<float>(source.normal.z / length));
+                appendU32(fillIndexBytes, base + static_cast<std::uint32_t>(corner));
+            }
+        }
+    }
+    const std::size_t fillTriangleCount = fillIndexBytes.size() / 12;
+    const std::size_t fillVertexCount = fillPositions.size() / 3;
 
     std::vector<std::uint8_t> bin;
     bin.reserve(png.size() + positions.size() * 4 + normals.size() * 4 + uvValues.size() * 4 +
@@ -1531,6 +1735,19 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
     const auto uvOffset = appendAligned(reinterpret_cast<const std::uint8_t*>(uvValues.data()),
                                         uvValues.size() * sizeof(float));
     const auto indexOffset = appendAligned(indexBytes.data(), indexBytes.size());
+    std::uint32_t fillPositionOffset = 0;
+    std::uint32_t fillNormalOffset = 0;
+    std::uint32_t fillIndexOffset = 0;
+    if (fillTriangleCount != 0) {
+        fillPositionOffset = appendAligned(
+            reinterpret_cast<const std::uint8_t*>(fillPositions.data()),
+            fillPositions.size() * sizeof(float));
+        fillNormalOffset = appendAligned(
+            reinterpret_cast<const std::uint8_t*>(fillNormals.data()),
+            fillNormals.size() * sizeof(float));
+        fillIndexOffset =
+            appendAligned(fillIndexBytes.data(), fillIndexBytes.size());
+    }
     if (bin.size() > std::numeric_limits<std::uint32_t>::max() - 16) {
         throw std::length_error("GLB binary payload exceeds the 4 GiB chunk limit.");
     }
@@ -1556,14 +1773,28 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
         jsonText << jsonString(options.textureSourceIds[index]);
     }
     jsonText << "],\"textureWidth\":" << texture.width << ",\"textureHeight\":" << texture.height
-             << ",\"vertices\":" << vertexCount << ",\"triangles\":" << triangleCount << "}}"
+             << ",\"vertices\":" << vertexCount << ",\"triangles\":" << triangleCount
+             << ",\"inferredFaces\":" << fillTriangleCount << "}}"
              << ",\"scene\":0"
              << ",\"scenes\":[{\"nodes\":[0]}]"
              << ",\"nodes\":[{\"mesh\":0}]"
              << ",\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,"
-                "\"TEXCOORD_0\":2},\"indices\":3,\"material\":0,\"mode\":4}]}]"
+                "\"TEXCOORD_0\":2},\"indices\":3,\"material\":0,\"mode\":4}";
+    if (fillTriangleCount != 0) {
+        // The inferred fill rides along as a second primitive with its own untextured
+        // material, so the labelled faces are visible and selectable in any consumer.
+        jsonText << ",{\"attributes\":{\"POSITION\":4,\"NORMAL\":5},\"indices\":6,"
+                    "\"material\":1,\"mode\":4}";
+    }
+    jsonText << "]}]"
              << ",\"materials\":[{\"name\":\"ARCMeshBaseColor\",\"pbrMetallicRoughness\":{"
-                "\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0,\"roughnessFactor\":1}}]"
+                "\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0,\"roughnessFactor\":1}}";
+    if (fillTriangleCount != 0) {
+        jsonText << ",{\"name\":\"ARCMeshInferredFill\",\"pbrMetallicRoughness\":{"
+                    "\"baseColorFactor\":[1,0.35,0,1],\"metallicFactor\":0,"
+                    "\"roughnessFactor\":1}}";
+    }
+    jsonText << "]"
              << ",\"textures\":[{\"sampler\":0,\"source\":0}]"
              << ",\"samplers\":[{\"magFilter\":" << kFilterLinear << ",\"minFilter\":"
              << kFilterLinearMipmapLinear << ",\"wrapS\":" << kWrapClampToEdge << ",\"wrapT\":"
@@ -1581,7 +1812,16 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
              << ",\"count\":" << vertexCount << ",\"type\":\"VEC2\"}"
              << ",{\"bufferView\":4,\"componentType\":"
              << (indicesUint16 ? kComponentUint16 : kComponentUint32) << ",\"count\":"
-             << triangleCount * 3 << ",\"type\":\"SCALAR\"}]"
+             << triangleCount * 3 << ",\"type\":\"SCALAR\"}";
+    if (fillTriangleCount != 0) {
+        jsonText << ",{\"bufferView\":5,\"componentType\":" << kComponentFloat
+                 << ",\"count\":" << fillVertexCount << ",\"type\":\"VEC3\"}"
+                 << ",{\"bufferView\":6,\"componentType\":" << kComponentFloat
+                 << ",\"count\":" << fillVertexCount << ",\"type\":\"VEC3\"}"
+                 << ",{\"bufferView\":7,\"componentType\":" << kComponentUint32 << ",\"count\":"
+                 << fillTriangleCount * 3 << ",\"type\":\"SCALAR\"}";
+    }
+    jsonText << "]"
              << ",\"bufferViews\":[{\"buffer\":0,\"byteOffset\":" << pngOffset
              << ",\"byteLength\":" << png.size() << "},{\"buffer\":0,\"byteOffset\":"
              << positionOffset << ",\"byteLength\":" << positions.size() * sizeof(float)
@@ -1591,7 +1831,17 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
              << uvOffset << ",\"byteLength\":" << uvValues.size() * sizeof(float)
              << ",\"target\":" << kTargetArrayBuffer << "},{\"buffer\":0,\"byteOffset\":"
              << indexOffset << ",\"byteLength\":" << indexBytes.size()
-             << ",\"target\":" << kTargetElementArrayBuffer << "}]"
+             << ",\"target\":" << kTargetElementArrayBuffer << "}";
+    if (fillTriangleCount != 0) {
+        jsonText << ",{\"buffer\":0,\"byteOffset\":" << fillPositionOffset
+                 << ",\"byteLength\":" << fillPositions.size() * sizeof(float)
+                 << ",\"target\":" << kTargetArrayBuffer << "},{\"buffer\":0,\"byteOffset\":"
+                 << fillNormalOffset << ",\"byteLength\":" << fillNormals.size() * sizeof(float)
+                 << ",\"target\":" << kTargetArrayBuffer << "},{\"buffer\":0,\"byteOffset\":"
+                 << fillIndexOffset << ",\"byteLength\":" << fillIndexBytes.size()
+                 << ",\"target\":" << kTargetElementArrayBuffer << "}";
+    }
+    jsonText << "]"
              << ",\"buffers\":[{\"byteLength\":" << bin.size() << "}]}";
     const auto document = jsonText.str();
 
@@ -1642,6 +1892,7 @@ void writeGlb(const std::filesystem::path& path, const Mesh& mesh, const AtlasLa
     result.textureHeight = texture.height;
     result.pngBytes = static_cast<std::uint32_t>(png.size());
     result.indicesUint16 = indicesUint16;
+    result.inferredFaces = fillTriangleCount;
     if (clampedValues != 0) {
         result.warnings.push_back(std::to_string(clampedValues) +
                                   " base-colour channel values were outside [0, 1] and were "
@@ -1684,31 +1935,20 @@ GlbValidation validateGlb(const std::filesystem::path& path)
         return result;
     }
     GlbMesh mesh;
-    if (!resolveMesh(file, mesh, result.errors)) {
+    if (!resolveMesh(file, mesh, result.errors, &result)) {
         return result;
     }
 
     const auto vertexCount = mesh.position.count;
-    if (mesh.indices.componentType != kComponentUint16 &&
-        mesh.indices.componentType != kComponentUint32) {
-        result.errors.push_back("the index accessor is neither UINT16 nor UINT32");
-        return result;
-    }
-    if (mesh.indices.componentType == kComponentUint16 && vertexCount > 65536) {
-        result.errors.push_back("UINT16 indices cannot address " + std::to_string(vertexCount) +
-                                " vertices");
-        return result;
-    }
-    if (mesh.indices.count % 3 != 0) {
-        result.errors.push_back("index count " + std::to_string(mesh.indices.count) +
-                                " is not a multiple of 3");
-        return result;
-    }
+    // The index component type was judged in resolveMesh, shared with
+    // readGlbGeometry. UINT16 capacity is judged by the index values in the
+    // all-elements scan below (reserved 65535 and the range check via
+    // primaryIndexValueError), not by POSITION count alone: a UINT16 accessor
+    // may address a subset of a larger vertex array.
+    // The triangle-list count checks (multiple of 3, non-empty) live in
+    // resolveMesh, shared with readGlbGeometry, so they fire here with the
+    // same precedence as before: before the index-value scan below.
     const auto triangleCount = mesh.indices.count / 3;
-    if (triangleCount == 0) {
-        result.errors.push_back("the primitive has no triangles");
-        return result;
-    }
     result.vertices = vertexCount;
     result.triangles = triangleCount;
 
@@ -1776,11 +2016,32 @@ GlbValidation validateGlb(const std::filesystem::path& path)
             result.errors.push_back("POSITION min/max is not a 3-component number array");
             return result;
         }
-        if (declaredMin != static_cast<double>(expectedMin[axis]) ||
-            declaredMax != static_cast<double>(expectedMax[axis])) {
+        // glTF POSITION min/max are the extrema of a FLOAT accessor, so the
+        // declared JSON numbers must match after rounding to float32 (the
+        // writer's 9-significant-digit text round-trips as float, not as
+        // double). No epsilon: a one-ULP float difference still fails. The
+        // declared doubles are range-checked before the cast so a value at
+        // or beyond the float rounding midpoint (which would round to
+        // infinity) is a clean mismatch, never an overflowing conversion;
+        // a non-finite declaration cannot match the finite data extrema
+        // (non-finite vertices were rejected above).
+        const double floatOverflow = std::ldexp(2.0 - std::ldexp(1.0, -24), 127);
+        const bool minMatches = std::isfinite(declaredMin) &&
+                                std::fabs(declaredMin) < floatOverflow &&
+                                static_cast<float>(declaredMin) == expectedMin[axis];
+        const bool maxMatches = std::isfinite(declaredMax) &&
+                                std::fabs(declaredMax) < floatOverflow &&
+                                static_cast<float>(declaredMax) == expectedMax[axis];
+        if (!minMatches || !maxMatches) {
+            const auto declaredText = [](double value) {
+                return std::isfinite(value)
+                           ? jsonNumber(value)
+                           : std::string(std::isnan(value) ? "nan"
+                                                           : (value < 0.0 ? "-inf" : "inf"));
+            };
             result.errors.push_back("POSITION min/max does not match the vertex data on axis " +
                                     std::to_string(axis) + ": declared [" +
-                                    jsonNumber(declaredMin) + ", " + jsonNumber(declaredMax) +
+                                    declaredText(declaredMin) + ", " + declaredText(declaredMax) +
                                     "], data [" + jsonFloat(expectedMin[axis]) + ", " +
                                     jsonFloat(expectedMax[axis]) + "]");
             return result;
@@ -1805,24 +2066,39 @@ GlbValidation validateGlb(const std::filesystem::path& path)
         const auto* element = indexData + index * mesh.indices.stride;
         indices[index] = mesh.indices.componentType == kComponentUint16 ? readU16(element)
                                                                        : readU32(element);
-        if (indices[index] >= vertexCount) {
-            result.errors.push_back("index " + std::to_string(indices[index]) + " at element " +
-                                    std::to_string(index) + " is out of range for " +
-                                    std::to_string(vertexCount) + " vertices");
+        if (const auto error = primaryIndexValueError(mesh.indices.componentType, indices[index],
+                                                      index, vertexCount);
+            !error.empty()) {
+            result.errors.push_back(error);
             return result;
         }
     }
 
     // Winding: a triangle whose geometric normal opposes its vertex normals means
     // reversed faces, which no viewer can repair. Degenerate faces are skipped,
-    // because a UV sphere legitimately pinches to a point at its poles.
-    const auto windCheck = std::min<std::size_t>(triangleCount, 64);
-    for (std::size_t triangle = 0; triangle < windCheck; ++triangle) {
+    // because a UV sphere legitimately pinches to a point at its poles. The scan
+    // covers every nondegenerate primary triangle, in the packed arithmetic of
+    // the production normal repair (float32 positions widened to double, the
+    // unit geometric normal formed in double from those positions, corner dots
+    // against double(float32 normals)): the first triangle whose dot sum is
+    // not > 0 is reported with the original precise error. Majority-only
+    // triangles (sum > 0 but fewer than 2 positive dots) are counted over the
+    // whole scan in majorityOnlyTriangles and are not errors, so a
+    // structurally valid legacy file carrying one still validates.
+    bool sumFailureFound = false;
+    std::size_t firstSumFailure = 0;
+    for (std::size_t triangle = 0; triangle < triangleCount; ++triangle) {
         const auto& a = positions[indices[triangle * 3 + 0]];
         const auto& b = positions[indices[triangle * 3 + 1]];
         const auto& c = positions[indices[triangle * 3 + 2]];
-        const std::array<double, 3> edge1{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
-        const std::array<double, 3> edge2{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        const std::array<double, 3> p0{static_cast<double>(a[0]), static_cast<double>(a[1]),
+                                       static_cast<double>(a[2])};
+        const std::array<double, 3> p1{static_cast<double>(b[0]), static_cast<double>(b[1]),
+                                       static_cast<double>(b[2])};
+        const std::array<double, 3> p2{static_cast<double>(c[0]), static_cast<double>(c[1]),
+                                       static_cast<double>(c[2])};
+        const std::array<double, 3> edge1{p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        const std::array<double, 3> edge2{p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
         const std::array<double, 3> face{edge1[1] * edge2[2] - edge1[2] * edge2[1],
                                          edge1[2] * edge2[0] - edge1[0] * edge2[2],
                                          edge1[0] * edge2[1] - edge1[1] * edge2[0]};
@@ -1830,16 +2106,32 @@ GlbValidation validateGlb(const std::filesystem::path& path)
         if (!(area > 0.0)) {
             continue;
         }
-        double agreement = 0.0;
+        const std::array<double, 3> geometric{face[0] / area, face[1] / area, face[2] / area};
+        std::size_t agree = 0;
+        double sum = 0.0;
         for (std::size_t corner = 0; corner < 3; ++corner) {
             const auto& normal = normals[indices[triangle * 3 + corner]];
-            agreement += face[0] * normal[0] + face[1] * normal[1] + face[2] * normal[2];
+            const double dot = geometric[0] * static_cast<double>(normal[0]) +
+                               geometric[1] * static_cast<double>(normal[1]) +
+                               geometric[2] * static_cast<double>(normal[2]);
+            agree += dot > 0.0 ? 1 : 0;
+            sum += dot;
         }
-        if (agreement <= 0.0) {
-            result.errors.push_back("triangle " + std::to_string(triangle) +
-                                    " winds against its vertex normals");
-            return result;
+        if (!(sum > 0.0)) {
+            if (!sumFailureFound) {
+                sumFailureFound = true;
+                firstSumFailure = triangle;
+            }
+            continue;
         }
+        if (agree < 2) {
+            ++result.majorityOnlyTriangles;
+        }
+    }
+    if (sumFailureFound) {
+        result.errors.push_back("triangle " + std::to_string(firstSumFailure) +
+                                " winds against its vertex normals");
+        return result;
     }
 
     if (mesh.pngOffset + mesh.pngLength > file.bytes.size()) {
@@ -1924,9 +2216,10 @@ GlbGeometry readGlbGeometry(const std::filesystem::path& path)
             file.bytes.data() + mesh.indices.offset + index * mesh.indices.stride;
         const auto value = mesh.indices.componentType == kComponentUint16 ? readU16(element)
                                                                          : readU32(element);
-        if (value >= vertexCount) {
-            errors.push_back("index " + std::to_string(value) + " is out of range for " +
-                             std::to_string(vertexCount) + " vertices");
+        if (const auto error = primaryIndexValueError(mesh.indices.componentType, value, index,
+                                                      vertexCount);
+            !error.empty()) {
+            errors.push_back(error);
             throwErrors(path, errors);
         }
         geometry.indices[index] = value;

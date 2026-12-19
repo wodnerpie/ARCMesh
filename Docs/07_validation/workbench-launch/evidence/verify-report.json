@@ -1,0 +1,518 @@
+{
+  "harness": "verify_launch.py",
+  "scratch": "D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451",
+  "affinity_mask_requested": "0x3",
+  "affinity_applied_to_harness": false,
+  "workbench": "D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe",
+  "cli": "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe",
+  "glb": "E:\\AI\\ARCMesh\\Docs\\07_validation\\workbench-photos\\evidence\\model-real-success.glb",
+  "started_epoch": 1797470691,
+  "pins": {
+    "workbench": {
+      "path": "D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe",
+      "sha256": "7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159",
+      "bytes": 2855936
+    },
+    "cli": {
+      "path": "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe",
+      "sha256": "5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3",
+      "bytes": 24526336
+    },
+    "glb": {
+      "path": "E:\\AI\\ARCMesh\\Docs\\07_validation\\workbench-photos\\evidence\\model-real-success.glb",
+      "sha256": "26857670886cafad4f22edf9a6c173ec6239ed75f2cfc3e64f059d32c33a2471",
+      "bytes": 794464
+    },
+    "evidence_preview": {
+      "path": "E:\\AI\\ARCMesh\\Docs\\07_validation\\workbench-photos\\evidence\\glb-preview-real.png",
+      "sha256": "598d920c9fd79da78872d0e04252091ecb4ca6816ad2d25ae70d0eca1ce385ad",
+      "bytes": 31846
+    }
+  },
+  "launcher_check": {
+    "run": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--clean",
+        "--strict-runtime",
+        "check",
+        "--json"
+      ],
+      "rc": 0,
+      "stdout": "{\n  \"workbench\": \"D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build\\\\arcmesh_workbench.exe\",\n  \"cli\": \"D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\\\\arcmesh.exe\",\n  \"strict_runtime\": true,\n  \"allow_unpinned_hash\": false,\n  \"clean_env\": true,\n  \"oneapi_candidates_tried\": [\n    {\n      \"dir\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\",\n      \"exists\": true,\n      \"dlls_present\": {\n        \"libmmd.dll\": true,\n        \"sycl9.dll\": true,\n        \"svml_dispmd.dll\": true,\n        \"ur_win_proxy_loader.dll\": true\n      },\n      \"complete\": true\n    }\n  ],\n  \"oneapi_bin\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\",\n  \"workbench_sha256\": \"7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159\",\n  \"workbench_expected_sha256\": \"7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159\",\n  \"cli_sha256\": \"5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3\",\n  \"cli_expected_sha256\": \"5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3\",\n  \"runtime_dlls\": {\n    \"libmmd.dll\": {\n      \"path\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\\\\libmmd.dll\",\n      \"sha256\": \"1529f6b0066827fb01137cc37af1f6f5dea0aa203b5491770bbc05e85a61b794\",\n      \"matches_observed_pin\": true\n    },\n    \"sycl9.dll\": {\n      \"path\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\\\\sycl9.dll\",\n      \"sha256\": \"3a498099c4fdaacb460df5a6a60c529c12d68e3b530c4885be053ee21b0d7edb\",\n      \"matches_observed_pin\": true\n    },\n    \"svml_dispmd.dll\": {\n      \"path\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\\\\svml_dispmd.dll\",\n      \"sha256\": \"fa4996dd2e161941624386b77cde70b414ffe9d3e7f2009cdc8f6833cea45fbe\",\n      \"matches_observed_pin\": true\n    },\n    \"ur_win_proxy_loader.dll\": {\n      \"path\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\\\\ur_win_proxy_loader.dll\",\n      \"sha256\": \"55c47c18c3b40c532f870a9f326d7ba776617dbd111927ba8289ed4e235e5a36\",\n      \"matches_observed_pin\": true\n    }\n  },\n  \"workbench_closure\": {\n    \"exe\": \"D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build\\\\arcmesh_workbench.exe\",\n    \"search_dirs\": [\n      \"D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build\",\n      \"D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\",\n      \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\",\n      \"E:\\\\AI\\\\ARCMesh\\\\.tools\\\\opencv-4.10.0\\\\opencv\\\\build\\\\x64\\\\vc16\\\\bin\",\n      \"C:\\\\WINDOWS\\\\System32\"\n    ],\n    \"resolved\": {\n      \"bcrypt.dll\": \"C:\\\\WINDOWS\\\\System32\\\\bcrypt.dll\",\n      \"GDI32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\gdi32.dll\",\n      \"KERNEL32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\kernel32.dll\",\n      \"libmmd.dll\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\\\\libmmd.dll\",\n      \"MSVCP140.dll\": \"C:\\\\WINDOWS\\\\System32\\\\msvcp140.dll\",\n      \"ole32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\ole32.dll\",\n      \"SHELL32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\shell32.dll\",\n      \"USER32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\user32.dll\",\n      \"VCRUNTIME140.dll\": \"C:\\\\WINDOWS\\\\System32\\\\vcruntime140.dll\",\n      \"VCRUNTIME140_1.dll\": \"C:\\\\WINDOWS\\\\System32\\\\vcruntime140_1.dll\"\n    },\n    \"api_set_os_resolved\": [\n      \"api-ms-win-crt-convert-l1-1-0.dll\",\n      \"api-ms-win-crt-environment-l1-1-0.dll\",\n      \"api-ms-win-crt-filesystem-l1-1-0.dll\",\n      \"api-ms-win-crt-heap-l1-1-0.dll\",\n      \"api-ms-win-crt-locale-l1-1-0.dll\",\n      \"api-ms-win-crt-math-l1-1-0.dll\",\n      \"api-ms-win-crt-runtime-l1-1-0.dll\",\n      \"api-ms-win-crt-stdio-l1-1-0.dll\",\n      \"api-ms-win-crt-string-l1-1-0.dll\",\n      \"api-ms-win-crt-time-l1-1-0.dll\"\n    ],\n    \"missing\": []\n  },\n  \"cli_closure\": {\n    \"exe\": \"D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\\\\arcmesh.exe\",\n    \"search_dirs\": [\n      \"D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build\",\n      \"D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\",\n      \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\",\n      \"E:\\\\AI\\\\ARCMesh\\\\.tools\\\\opencv-4.10.0\\\\opencv\\\\build\\\\x64\\\\vc16\\\\bin\",\n      \"C:\\\\WINDOWS\\\\System32\"\n    ],\n    \"resolved\": {\n      \"ADVAPI32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\advapi32.dll\",\n      \"bcrypt.dll\": \"C:\\\\WINDOWS\\\\System32\\\\bcrypt.dll\",\n      \"COMDLG32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\comdlg32.dll\",\n      \"CONCRT140.dll\": \"C:\\\\WINDOWS\\\\System32\\\\concrt140.dll\",\n      \"dxgi.dll\": \"C:\\\\WINDOWS\\\\System32\\\\dxgi.dll\",\n      \"GDI32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\gdi32.dll\",\n      \"KERNEL32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\kernel32.dll\",\n      \"libmmd.dll\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\\\\libmmd.dll\",\n      \"MF.dll\": \"C:\\\\WINDOWS\\\\System32\\\\mf.dll\",\n      \"MFPlat.DLL\": \"C:\\\\WINDOWS\\\\System32\\\\mfplat.dll\",\n      \"MFReadWrite.dll\": \"C:\\\\WINDOWS\\\\System32\\\\mfreadwrite.dll\",\n      \"MSVCP140.dll\": \"C:\\\\WINDOWS\\\\System32\\\\msvcp140.dll\",\n      \"ole32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\ole32.dll\",\n      \"OLEAUT32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\oleaut32.dll\",\n      \"opencv_world4100.dll\": \"D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\\\\opencv_world4100.dll\",\n      \"SHLWAPI.dll\": \"C:\\\\WINDOWS\\\\System32\\\\shlwapi.dll\",\n      \"svml_dispmd.dll\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\\\\svml_dispmd.dll\",\n      \"sycl9.dll\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\\\\sycl9.dll\",\n      \"ur_win_proxy_loader.dll\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\\\\ur_win_proxy_loader.dll\",\n      \"USER32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\user32.dll\",\n      \"VCRUNTIME140.dll\": \"C:\\\\WINDOWS\\\\System32\\\\vcruntime140.dll\",\n      \"VCRUNTIME140_1.dll\": \"C:\\\\WINDOWS\\\\System32\\\\vcruntime140_1.dll\",\n      \"WS2_32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\ws2_32.dll\"\n    },\n    \"api_set_os_resolved\": [\n      \"api-ms-win-crt-convert-l1-1-0.dll\",\n      \"api-ms-win-crt-environment-l1-1-0.dll\",\n      \"api-ms-win-crt-filesystem-l1-1-0.dll\",\n      \"api-ms-win-crt-heap-l1-1-0.dll\",\n      \"api-ms-win-crt-locale-l1-1-0.dll\",\n      \"api-ms-win-crt-math-l1-1-0.dll\",\n      \"api-ms-win-crt-runtime-l1-1-0.dll\",\n      \"api-ms-win-crt-stdio-l1-1-0.dll\",\n      \"api-ms-win-crt-string-l1-1-0.dll\",\n      \"api-ms-win-crt-time-l1-1-0.dll\",\n      \"api-ms-win-crt-utility-l1-1-0.dll\"\n    ],\n    \"missing\": []\n  },\n  \"problems\": [],\n  \"notes\": [],\n  \"ok\": true,\n  \"opencv_bin\": \"E:\\\\AI\\\\ARCMesh\\\\.tools\\\\opencv-4.10.0\\\\opencv\\\\build\\\\x64\\\\vc16\\\\bin\",\n  \"opencv_bin_exists\": true,\n  \"opencv_dll_beside_cli\": true\n}\n",
+      "stderr": "",
+      "stdout_tail": "e140_1.dll\",\n      \"WS2_32.dll\": \"C:\\\\WINDOWS\\\\System32\\\\ws2_32.dll\"\n    },\n    \"api_set_os_resolved\": [\n      \"api-ms-win-crt-convert-l1-1-0.dll\",\n      \"api-ms-win-crt-environment-l1-1-0.dll\",\n      \"api-ms-win-crt-filesystem-l1-1-0.dll\",\n      \"api-ms-win-crt-heap-l1-1-0.dll\",\n      \"api-ms-win-crt-locale-l1-1-0.dll\",\n      \"api-ms-win-crt-math-l1-1-0.dll\",\n      \"api-ms-win-crt-runtime-l1-1-0.dll\",\n      \"api-ms-win-crt-stdio-l1-1-0.dll\",\n      \"api-ms-win-crt-string-l1-1-0.dll\",\n      \"api-ms-win-crt-time-l1-1-0.dll\",\n      \"api-ms-win-crt-utility-l1-1-0.dll\"\n    ],\n    \"missing\": []\n  },\n  \"problems\": [],\n  \"notes\": [],\n  \"ok\": true,\n  \"opencv_bin\": \"E:\\\\AI\\\\ARCMesh\\\\.tools\\\\opencv-4.10.0\\\\opencv\\\\build\\\\x64\\\\vc16\\\\bin\",\n  \"opencv_bin_exists\": true,\n  \"opencv_dll_beside_cli\": true\n}\n",
+      "stderr_tail": "",
+      "seconds": 0.215
+    },
+    "report": {
+      "workbench": "D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe",
+      "cli": "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe",
+      "strict_runtime": true,
+      "allow_unpinned_hash": false,
+      "clean_env": true,
+      "oneapi_candidates_tried": [
+        {
+          "dir": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+          "exists": true,
+          "dlls_present": {
+            "libmmd.dll": true,
+            "sycl9.dll": true,
+            "svml_dispmd.dll": true,
+            "ur_win_proxy_loader.dll": true
+          },
+          "complete": true
+        }
+      ],
+      "oneapi_bin": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+      "workbench_sha256": "7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159",
+      "workbench_expected_sha256": "7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159",
+      "cli_sha256": "5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3",
+      "cli_expected_sha256": "5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3",
+      "runtime_dlls": {
+        "libmmd.dll": {
+          "path": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\libmmd.dll",
+          "sha256": "1529f6b0066827fb01137cc37af1f6f5dea0aa203b5491770bbc05e85a61b794",
+          "matches_observed_pin": true
+        },
+        "sycl9.dll": {
+          "path": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\sycl9.dll",
+          "sha256": "3a498099c4fdaacb460df5a6a60c529c12d68e3b530c4885be053ee21b0d7edb",
+          "matches_observed_pin": true
+        },
+        "svml_dispmd.dll": {
+          "path": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\svml_dispmd.dll",
+          "sha256": "fa4996dd2e161941624386b77cde70b414ffe9d3e7f2009cdc8f6833cea45fbe",
+          "matches_observed_pin": true
+        },
+        "ur_win_proxy_loader.dll": {
+          "path": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\ur_win_proxy_loader.dll",
+          "sha256": "55c47c18c3b40c532f870a9f326d7ba776617dbd111927ba8289ed4e235e5a36",
+          "matches_observed_pin": true
+        }
+      },
+      "workbench_closure": {
+        "exe": "D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe",
+        "search_dirs": [
+          "D:\\ARCMesh\\workbench-photos-success-20261217\\build",
+          "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final",
+          "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+          "E:\\AI\\ARCMesh\\.tools\\opencv-4.10.0\\opencv\\build\\x64\\vc16\\bin",
+          "C:\\WINDOWS\\System32"
+        ],
+        "resolved": {
+          "bcrypt.dll": "C:\\WINDOWS\\System32\\bcrypt.dll",
+          "GDI32.dll": "C:\\WINDOWS\\System32\\gdi32.dll",
+          "KERNEL32.dll": "C:\\WINDOWS\\System32\\kernel32.dll",
+          "libmmd.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\libmmd.dll",
+          "MSVCP140.dll": "C:\\WINDOWS\\System32\\msvcp140.dll",
+          "ole32.dll": "C:\\WINDOWS\\System32\\ole32.dll",
+          "SHELL32.dll": "C:\\WINDOWS\\System32\\shell32.dll",
+          "USER32.dll": "C:\\WINDOWS\\System32\\user32.dll",
+          "VCRUNTIME140.dll": "C:\\WINDOWS\\System32\\vcruntime140.dll",
+          "VCRUNTIME140_1.dll": "C:\\WINDOWS\\System32\\vcruntime140_1.dll"
+        },
+        "api_set_os_resolved": [
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-time-l1-1-0.dll"
+        ],
+        "missing": []
+      },
+      "cli_closure": {
+        "exe": "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe",
+        "search_dirs": [
+          "D:\\ARCMesh\\workbench-photos-success-20261217\\build",
+          "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final",
+          "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+          "E:\\AI\\ARCMesh\\.tools\\opencv-4.10.0\\opencv\\build\\x64\\vc16\\bin",
+          "C:\\WINDOWS\\System32"
+        ],
+        "resolved": {
+          "ADVAPI32.dll": "C:\\WINDOWS\\System32\\advapi32.dll",
+          "bcrypt.dll": "C:\\WINDOWS\\System32\\bcrypt.dll",
+          "COMDLG32.dll": "C:\\WINDOWS\\System32\\comdlg32.dll",
+          "CONCRT140.dll": "C:\\WINDOWS\\System32\\concrt140.dll",
+          "dxgi.dll": "C:\\WINDOWS\\System32\\dxgi.dll",
+          "GDI32.dll": "C:\\WINDOWS\\System32\\gdi32.dll",
+          "KERNEL32.dll": "C:\\WINDOWS\\System32\\kernel32.dll",
+          "libmmd.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\libmmd.dll",
+          "MF.dll": "C:\\WINDOWS\\System32\\mf.dll",
+          "MFPlat.DLL": "C:\\WINDOWS\\System32\\mfplat.dll",
+          "MFReadWrite.dll": "C:\\WINDOWS\\System32\\mfreadwrite.dll",
+          "MSVCP140.dll": "C:\\WINDOWS\\System32\\msvcp140.dll",
+          "ole32.dll": "C:\\WINDOWS\\System32\\ole32.dll",
+          "OLEAUT32.dll": "C:\\WINDOWS\\System32\\oleaut32.dll",
+          "opencv_world4100.dll": "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\opencv_world4100.dll",
+          "SHLWAPI.dll": "C:\\WINDOWS\\System32\\shlwapi.dll",
+          "svml_dispmd.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\svml_dispmd.dll",
+          "sycl9.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\sycl9.dll",
+          "ur_win_proxy_loader.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\ur_win_proxy_loader.dll",
+          "USER32.dll": "C:\\WINDOWS\\System32\\user32.dll",
+          "VCRUNTIME140.dll": "C:\\WINDOWS\\System32\\vcruntime140.dll",
+          "VCRUNTIME140_1.dll": "C:\\WINDOWS\\System32\\vcruntime140_1.dll",
+          "WS2_32.dll": "C:\\WINDOWS\\System32\\ws2_32.dll"
+        },
+        "api_set_os_resolved": [
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-time-l1-1-0.dll",
+          "api-ms-win-crt-utility-l1-1-0.dll"
+        ],
+        "missing": []
+      },
+      "problems": [],
+      "notes": [],
+      "ok": true,
+      "opencv_bin": "E:\\AI\\ARCMesh\\.tools\\opencv-4.10.0\\opencv\\build\\x64\\vc16\\bin",
+      "opencv_bin_exists": true,
+      "opencv_dll_beside_cli": true
+    }
+  },
+  "negative_bare_path": {
+    "workbench": {
+      "argv": [
+        "D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe",
+        "--glb-texture-test",
+        "--glb",
+        "E:\\AI\\ARCMesh\\Docs\\07_validation\\workbench-photos\\evidence\\model-real-success.glb",
+        "--out",
+        "D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\neg-wb-out"
+      ],
+      "rc": 3221225781,
+      "stdout": "",
+      "stderr": "",
+      "stdout_tail": "",
+      "stderr_tail": "",
+      "seconds": 0.018
+    },
+    "cli": {
+      "argv": [
+        "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe",
+        "--help"
+      ],
+      "rc": 3221225781,
+      "stdout": "",
+      "stderr": "",
+      "stdout_tail": "",
+      "stderr_tail": "",
+      "seconds": 0.099
+    }
+  },
+  "negative_launcher_refusals": {
+    "empty_runtime_dir": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--oneapi-bin",
+        "D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\empty-runtime",
+        "check"
+      ],
+      "rc": 2,
+      "stdout": "workbench : D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe\n  sha256  : 7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159 (pin match: True)\ncli       : D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe\n  sha256  : 5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3 (pin match: True)\noneAPI bin: None\n",
+      "stderr": "arcmesh_launch: refusing to launch; dependency preflight failed:\n\nIntel oneAPI runtime directory not usable (required DLLs missing).\n  searched:\n    - D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\empty-runtime\n  required DLLs: libmmd.dll, svml_dispmd.dll, sycl9.dll, ur_win_proxy_loader.dll\n  fix: install the pinned Intel oneAPI 2026.1 toolkit (the compiler/basekit that provides icx + SYCL runtime), or set ARCMESH_ONEAPI_BIN / --oneapi-bin to a bin directory containing those DLLs, or run Intel's setvars.bat in your shell before launching (this launcher then finds the same dlls without you). No PATH above was modified.\n\nDiagnostics: run `arcmesh_launch.py check` for the full report.\n",
+      "stdout_tail": "workbench : D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe\n  sha256  : 7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159 (pin match: True)\ncli       : D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe\n  sha256  : 5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3 (pin match: True)\noneAPI bin: None\n",
+      "stderr_tail": "arcmesh_launch: refusing to launch; dependency preflight failed:\n\nIntel oneAPI runtime directory not usable (required DLLs missing).\n  searched:\n    - D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\empty-runtime\n  required DLLs: libmmd.dll, svml_dispmd.dll, sycl9.dll, ur_win_proxy_loader.dll\n  fix: install the pinned Intel oneAPI 2026.1 toolkit (the compiler/basekit that provides icx + SYCL runtime), or set ARCMESH_ONEAPI_BIN / --oneapi-bin to a bin directory containing those DLLs, or run Intel's setvars.bat in your shell before launching (this launcher then finds the same dlls without you). No PATH above was modified.\n\nDiagnostics: run `arcmesh_launch.py check` for the full report.\n",
+      "seconds": 0.105
+    },
+    "wrong_binary_for_workbench": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--workbench",
+        "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe",
+        "check"
+      ],
+      "rc": 2,
+      "stdout": "workbench : D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe\n  sha256  : 5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3 (pin match: False)\ncli       : D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe\n  sha256  : 5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3 (pin match: True)\noneAPI bin: C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\n  libmmd.dll               sha256=1529f6b0066827fb... pin=True\n  sycl9.dll                sha256=3a498099c4fdaacb... pin=True\n  svml_dispmd.dll          sha256=fa4996dd2e161941... pin=True\n  ur_win_proxy_loader.dll  sha256=55c47c18c3b40c53... pin=True\nworkbench DLL closure: 23 resolved, missing=[]\ncli DLL closure: 23 resolved, missing=[]\n",
+      "stderr": "arcmesh_launch: refusing to launch; dependency preflight failed:\n\nworkbench SHA-256 mismatch (refusing to launch an unqualified binary):\n  file:     D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe\n  actual:   5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3\n  expected: 7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159\n  fix: use the qualified build, or pass --allow-unpinned-hash if you deliberately mean a different build.\n\nDiagnostics: run `arcmesh_launch.py check` for the full report.\n",
+      "stdout_tail": "workbench : D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe\n  sha256  : 5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3 (pin match: False)\ncli       : D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe\n  sha256  : 5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3 (pin match: True)\noneAPI bin: C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\n  libmmd.dll               sha256=1529f6b0066827fb... pin=True\n  sycl9.dll                sha256=3a498099c4fdaacb... pin=True\n  svml_dispmd.dll          sha256=fa4996dd2e161941... pin=True\n  ur_win_proxy_loader.dll  sha256=55c47c18c3b40c53... pin=True\nworkbench DLL closure: 23 resolved, missing=[]\ncli DLL closure: 23 resolved, missing=[]\n",
+      "stderr_tail": "arcmesh_launch: refusing to launch; dependency preflight failed:\n\nworkbench SHA-256 mismatch (refusing to launch an unqualified binary):\n  file:     D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe\n  actual:   5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3\n  expected: 7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159\n  fix: use the qualified build, or pass --allow-unpinned-hash if you deliberately mean a different build.\n\nDiagnostics: run `arcmesh_launch.py check` for the full report.\n",
+      "seconds": 0.266
+    },
+    "missing_cli": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--cli",
+        "D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\no-such-arcmesh.exe",
+        "check"
+      ],
+      "rc": 2,
+      "stdout": "workbench : D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe\n  sha256  : 7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159 (pin match: True)\ncli       : D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\no-such-arcmesh.exe\n  sha256  : None (pin match: True)\noneAPI bin: C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\n  libmmd.dll               sha256=1529f6b0066827fb... pin=True\n  sycl9.dll                sha256=3a498099c4fdaacb... pin=True\n  svml_dispmd.dll          sha256=fa4996dd2e161941... pin=True\n  ur_win_proxy_loader.dll  sha256=55c47c18c3b40c53... pin=True\nworkbench DLL closure: 10 resolved, missing=[]\n",
+      "stderr": "arcmesh_launch: refusing to launch; dependency preflight failed:\n\ncli executable not found: D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\no-such-arcmesh.exe\n  fix: point --cli at the qualified build, or set ARCMESH_CLI_EXE.\n\nDiagnostics: run `arcmesh_launch.py check` for the full report.\n",
+      "stdout_tail": "workbench : D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe\n  sha256  : 7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159 (pin match: True)\ncli       : D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\no-such-arcmesh.exe\n  sha256  : None (pin match: True)\noneAPI bin: C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\n  libmmd.dll               sha256=1529f6b0066827fb... pin=True\n  sycl9.dll                sha256=3a498099c4fdaacb... pin=True\n  svml_dispmd.dll          sha256=fa4996dd2e161941... pin=True\n  ur_win_proxy_loader.dll  sha256=55c47c18c3b40c53... pin=True\nworkbench DLL closure: 10 resolved, missing=[]\n",
+      "stderr_tail": "arcmesh_launch: refusing to launch; dependency preflight failed:\n\ncli executable not found: D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\no-such-arcmesh.exe\n  fix: point --cli at the qualified build, or set ARCMESH_CLI_EXE.\n\nDiagnostics: run `arcmesh_launch.py check` for the full report.\n",
+      "seconds": 0.121
+    }
+  },
+  "glb_texture_test": {
+    "run": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--clean",
+        "wb",
+        "--",
+        "--glb-texture-test",
+        "--glb",
+        "E:\\AI\\ARCMesh\\Docs\\07_validation\\workbench-photos\\evidence\\model-real-success.glb",
+        "--out",
+        "D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\glb-out"
+      ],
+      "rc": 0,
+      "stdout": "",
+      "stderr": "",
+      "stdout_tail": "",
+      "stderr_tail": "",
+      "seconds": 0.311
+    },
+    "json": {
+      "glb_texture_test": "arcmesh_workbench glb preview",
+      "glb": "E:\\AI\\ARCMesh\\Docs\\07_validation\\workbench-photos\\evidence\\model-real-success.glb",
+      "sha256": "26857670886cafad4f22edf9a6c173ec6239ed75f2cfc3e64f059d32c33a2471",
+      "bytes": 794464,
+      "loaded": true,
+      "error": "",
+      "triangles": 11260,
+      "textured_triangles": 11260,
+      "texture_width": 740,
+      "texture_height": 740,
+      "pixels_written": 16610,
+      "textured_pixels": 16610,
+      "distinct_colors": 193,
+      "preview_written": true
+    },
+    "preview_sha256": "598d920c9fd79da78872d0e04252091ecb4ca6816ad2d25ae70d0eca1ce385ad"
+  },
+  "probe_only": {
+    "run": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--clean",
+        "wb",
+        "--",
+        "--probe-only",
+        "--out",
+        "D:\\ARCMesh\\workbench-launch-scratch-20261217\\verify-20261217-022451\\probe.json",
+        "--cli",
+        "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe"
+      ],
+      "rc": 0,
+      "stdout": "",
+      "stderr": "",
+      "stdout_tail": "",
+      "stderr_tail": "",
+      "seconds": 0.465
+    },
+    "json": {
+      "probe_ms": 248.245,
+      "cliProbed": true,
+      "exitCode": 1,
+      "outputBytes": 1170,
+      "output": "Reconstruct: Reconstruct requires --model DIRECTORY --images DIRECTORY --run DIRECTORY. Optional: [--views ID[,ID]] [--sources-per-view N] [--refine-sources N] [--refine-trim-worst] [--planes N] [--patch N] [--min-support N] [--consistency N] [--consistency-local-tol] [--consistency-soft] [--refine-best-sources N] [--refine-occ] [--refine-facing] [--sweep-facing] [--consistency-soft-abstain-weight W] [--consistency-covisible] [--consistency-geo-independent] [--refine N] [--refine2 N] [--exact-consensus] [--exact-planes N] [--exact-tolerance X] [--exact-lambda X] [--exact-tau X] [--exact-scale ",
+      "cliUsable": true,
+      "exportPolicy": true,
+      "geometryOnly": true,
+      "device": true,
+      "photos": true,
+      "photosProbeOutput": "Photos: photos requires --images DIRECTORY --output DIRECTORY [--device cpu] [--json] [--experimental-subject-isolation] [--experimental-lighting-robustness].\r\n",
+      "texelsPerUnit": 0
+    }
+  },
+  "cli_usage_forms": {
+    "help": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--clean",
+        "cli",
+        "--",
+        "--help"
+      ],
+      "rc": 0,
+      "stdout": "Usage: arcmesh [--help | --version | doctor [--json] | bench --suite gpu_kernels [--json]]\n       arcmesh soak --run DIRECTORY --steps N [--checkpoint-every N] [--stop-after N] [--resume]\n       arcmesh image --input PATH [--json]\n       arcmesh colmap --model DIRECTORY [--images DIRECTORY] [--json]\n       arcmesh align --images DIRECTORY --output DIRECTORY [--device cpu|gpu]\n           [--extractor opencv|native] [--max-images N] [--dense-pacing] [--json]\n           With --auto-policy on --device cpu, an incomplete first run is\n           retried once with the measured policy (OpenCV verifier, LO-RANSAC\n           PnP, common-score ranking, island bridge) and adopted only if\n           publishable and better; reported as auto_policy. Default off.\n           --feature-contrast-threshold N (default 250) and --rank-reproj\n           are opt-in recovery knobs; defaults keep legacy behavior.\n       arcmesh focal-profile --model DIRECTORY [--output PATH]\n           [--perturb-focal-pct D]\n       arcmesh sweep --model DIRECTORY --images DIRECTORY --reference ID\n           --sources ID[,ID] [--planes N] [--patch N] [--min-support N]\n           [--scale S] [--depth-min D] [--depth-max D] [--device cpu|gpu|both]\n           [--json]\n       arcmesh patchmatch --model DIRECTORY --images DIRECTORY --reference ID\n           --sources ID[,ID] [--planes N] [--patch N] [--min-support N]\n           [--iterations N] [--seed N] [--scale S] [--depth-min D] [--depth-max D]\n           [--consistency sweep|none] [--device cpu|gpu|both] [--json]\n       arcmesh extract --shape sphere|box|torus --resolution N [--block N]\n           --output PATH.ply [--json]\n       arcmesh texture --shape sphere|box|torus --resolution N [--block N]\n           [--synthetic-views N] [--atlas N] [--gutter N] [--texels-per-unit D]\n           [--device cpu]\n           [--output PATH.glb] [--json]\n       arcmesh texture --model DIRECTORY --images DIRECTORY --reference ID\n           [--sources ID[,ID]] [--planes N] [--patch N] [--min-support N]\n           [--scale S] [--voxel V] [--depth-min D --depth-max D]\n           [--atlas N] [--gutter N] [--texels-per-unit D] [--device cpu] [--output PATH.glb] [--json]\n       arcmesh synth-capture --out DIRECTORY --shape sphere [--resolution N]\n           [--block N] [--views N] [--width N] [--height N] [--cells-per-unit D]\n           [--json]   (refuses an existing --out; writes images/, model/, truth.json)\n       arcmesh reconstruct --model DIRECTORY --images DIRECTORY --run DIRECTORY\n           [--views ID[,ID]] [--sources-per-view N] [--planes N] [--patch N]\n           [--min-support N] [--scale S] [--voxel V] [--atlas N] [--gutter N]\n           [--extract-min-weight W] [--extract-seed-weight W] [--extract-debris-cleanup]\n           [--extract-keep-largest]\n           [--consistency-soft-abstain-weight W]\n           [--texels-per-unit D] [--depth-min D] [--depth-max D] [--resume]\n           [--geometry-only] [--device cpu|gpu]\n           [--export-policy preserve|watertight]\n           [--budget-seconds S] [--budget-memory-mib M] [--freeze PATH]\n           [--adopt-geometry SRC_RUN [--adopt-baseline PATH]] [--json]\n       Without --views, every image in the model whose file exists under\n       --images is used, sorted by image id; fewer than two is refused.\n       Without --voxel, the size comes from the two-pixel rule, coarsened\n       when it would need more than 2000000 fusion blocks (a warning says so).\n       --budget-memory-mib bounds the fusion/stage working set, not process\n       RSS; depth artifacts already loaded for fusion are not charged to it.\n       arcmesh photos --images DIRECTORY --output DIRECTORY [--device cpu] [--json]\n           [--experimental-subject-isolation] [--experimental-lighting-robustness]\n           CPU photos-v6: RGB-only exposure/WB gain equalisation,\n           masked log-luminance flat-field and canonical albedo scale\n           before alignment, so realistic lighting/exposure-drift\n           captures reconstruct; clean static captures stay qualified.\n           Align with --auto-policy plus dense-capture recovery floors\n           (forced local-contrast SIFT, two-view 12, PnP 8, fitted\n           reprojection focal ranking); require all views and full coverage;\n           reconstruct with the dense policy (cloud depth range, 128 planes,\n           refine 8 occlusion-aware, consistency 2, min-weight 0.1, voxel\n           scale 1.75, debris cleanup, preserve\n           export); refuse a surface that fails the frozen completeness\n           clauses at surface-quality (retained under rejected-run/). The\n           output contains model/, run/, logs/ and photos.json.\n           --experimental-subject-isolation selects the unqualified\n           photos-v4 candidate (RGB foreground masks, adaptive masked\n           contrast, subject handoff); experimental only.\n           --experimental-lighting-robustness is retained as an\n           explicit alias for the default photos-v6 lighting-robustness\n           path (photometric normalization manifest included).\n       arcmesh readiness --model DIRECTORY --images DIRECTORY [--out PATH]\n           [--views N] [--sources N] [--scale S] [--planes N] [--patch N]\n           [--depth-min D --depth-max D] [--json]\n       Samples actual multi-view depth observability from an ordinarily\n       solved model and reports proceed/warn/inconclusive before a long\n       dense run. Advisory only: every status exits 0.\n",
+      "stderr": "",
+      "stdout_tail": ".json.\n           --experimental-subject-isolation selects the unqualified\n           photos-v4 candidate (RGB foreground masks, adaptive masked\n           contrast, subject handoff); experimental only.\n           --experimental-lighting-robustness is retained as an\n           explicit alias for the default photos-v6 lighting-robustness\n           path (photometric normalization manifest included).\n       arcmesh readiness --model DIRECTORY --images DIRECTORY [--out PATH]\n           [--views N] [--sources N] [--scale S] [--planes N] [--patch N]\n           [--depth-min D --depth-max D] [--json]\n       Samples actual multi-view depth observability from an ordinarily\n       solved model and reports proceed/warn/inconclusive before a long\n       dense run. Advisory only: every status exits 0.\n",
+      "stderr_tail": "",
+      "seconds": 0.309
+    },
+    "version": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--clean",
+        "cli",
+        "--",
+        "--version"
+      ],
+      "rc": 0,
+      "stdout": "ARC Mesh 0.1.0\n",
+      "stderr": "",
+      "stdout_tail": "ARC Mesh 0.1.0\n",
+      "stderr_tail": "",
+      "seconds": 0.314
+    },
+    "reconstruct_bare": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--clean",
+        "cli",
+        "--",
+        "reconstruct"
+      ],
+      "rc": 1,
+      "stdout": "",
+      "stderr": "Reconstruct: Reconstruct requires --model DIRECTORY --images DIRECTORY --run DIRECTORY. Optional: [--views ID[,ID]] [--sources-per-view N] [--refine-sources N] [--refine-trim-worst] [--planes N] [--patch N] [--min-support N] [--consistency N] [--consistency-local-tol] [--consistency-soft] [--refine-best-sources N] [--refine-occ] [--refine-facing] [--sweep-facing] [--consistency-soft-abstain-weight W] [--consistency-covisible] [--consistency-geo-independent] [--refine N] [--refine2 N] [--exact-consensus] [--exact-planes N] [--exact-tolerance X] [--exact-lambda X] [--exact-tau X] [--exact-scale S] [--exact-fill-distance N] [--exact-chroma] [--exact-chroma-tolerance X] [--extract-min-weight W] [--extract-seed-weight W] [--extract-component-support] [--extract-debris-cleanup] [--extract-keep-largest] [--depth-min D] [--depth-max D] [--depth-range sparse-quantile|robust|cloud] [--scale S|auto] [--voxel V] [--atlas N] [--gutter N] [--texels-per-unit D] [--resume] [--geometry-only] [--export-policy preserve|watertight] [--device cpu|gpu] [--budget-seconds S] [--budget-memory-mib M] [--freeze PATH] [--adopt-geometry SRC_RUN [--adopt-baseline PATH]] [--json].\n",
+      "stdout_tail": "",
+      "stderr_tail": "consistency-soft-abstain-weight W] [--consistency-covisible] [--consistency-geo-independent] [--refine N] [--refine2 N] [--exact-consensus] [--exact-planes N] [--exact-tolerance X] [--exact-lambda X] [--exact-tau X] [--exact-scale S] [--exact-fill-distance N] [--exact-chroma] [--exact-chroma-tolerance X] [--extract-min-weight W] [--extract-seed-weight W] [--extract-component-support] [--extract-debris-cleanup] [--extract-keep-largest] [--depth-min D] [--depth-max D] [--depth-range sparse-quantile|robust|cloud] [--scale S|auto] [--voxel V] [--atlas N] [--gutter N] [--texels-per-unit D] [--resume] [--geometry-only] [--export-policy preserve|watertight] [--device cpu|gpu] [--budget-seconds S] [--budget-memory-mib M] [--freeze PATH] [--adopt-geometry SRC_RUN [--adopt-baseline PATH]] [--json].\n",
+      "seconds": 0.323
+    },
+    "photos_bare": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--clean",
+        "cli",
+        "--",
+        "photos"
+      ],
+      "rc": 1,
+      "stdout": "",
+      "stderr": "Photos: photos requires --images DIRECTORY --output DIRECTORY [--device cpu] [--json] [--experimental-subject-isolation] [--experimental-lighting-robustness].\n",
+      "stdout_tail": "",
+      "stderr_tail": "Photos: photos requires --images DIRECTORY --output DIRECTORY [--device cpu] [--json] [--experimental-subject-isolation] [--experimental-lighting-robustness].\n",
+      "seconds": 0.334
+    }
+  },
+  "gui_dry_run": {
+    "run": {
+      "argv": [
+        "C:\\Users\\lucas\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "E:\\AI\\ARCMesh\\tools\\workbench_launch\\arcmesh_launch.py",
+        "--clean",
+        "gui",
+        "--dry-run"
+      ],
+      "rc": 0,
+      "stdout": "{\n  \"mode\": \"dry-run (nothing spawned)\",\n  \"argv\": [\n    \"D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build\\\\arcmesh_workbench.exe\",\n    \"--cli\",\n    \"D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\\\\arcmesh.exe\"\n  ],\n  \"cwd\": \"E:\\\\AI\\\\ARCMesh\",\n  \"path_dirs_prepended\": [\n    \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\",\n    \"D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build\",\n    \"D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\"\n  ],\n  \"child_PATH\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin;D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build;D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final;E:\\\\AI\\\\ARCMesh\\\\.tools\\\\opencv-4.10.0\\\\opencv\\\\build\\\\x64\\\\vc16\\\\bin;C:\\\\WINDOWS\\\\System32;C:\\\\WINDOWS;C:\\\\WINDOWS\\\\System32\\\\Wbem;C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\",\n  \"clean_env\": true,\n  \"self_affinity_applied\": 0\n}\n",
+      "stderr": "",
+      "stdout_tail": "ch-photos-success-20261217\\\\build\\\\arcmesh_workbench.exe\",\n    \"--cli\",\n    \"D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\\\\arcmesh.exe\"\n  ],\n  \"cwd\": \"E:\\\\AI\\\\ARCMesh\",\n  \"path_dirs_prepended\": [\n    \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin\",\n    \"D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build\",\n    \"D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\"\n  ],\n  \"child_PATH\": \"C:\\\\Program Files (x86)\\\\Intel\\\\oneAPI\\\\2026.1\\\\bin;D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build;D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final;E:\\\\AI\\\\ARCMesh\\\\.tools\\\\opencv-4.10.0\\\\opencv\\\\build\\\\x64\\\\vc16\\\\bin;C:\\\\WINDOWS\\\\System32;C:\\\\WINDOWS;C:\\\\WINDOWS\\\\System32\\\\Wbem;C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\",\n  \"clean_env\": true,\n  \"self_affinity_applied\": 0\n}\n",
+      "stderr_tail": "",
+      "seconds": 0.211
+    },
+    "plan": {
+      "mode": "dry-run (nothing spawned)",
+      "argv": [
+        "D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe",
+        "--cli",
+        "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe"
+      ],
+      "cwd": "E:\\AI\\ARCMesh",
+      "path_dirs_prepended": [
+        "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+        "D:\\ARCMesh\\workbench-photos-success-20261217\\build",
+        "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final"
+      ],
+      "child_PATH": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin;D:\\ARCMesh\\workbench-photos-success-20261217\\build;D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final;E:\\AI\\ARCMesh\\.tools\\opencv-4.10.0\\opencv\\build\\x64\\vc16\\bin;C:\\WINDOWS\\System32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem;C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0",
+      "clean_env": true,
+      "self_affinity_applied": 0
+    }
+  },
+  "steps": [
+    {
+      "step": "pinned-artifact-hashes",
+      "ok": true,
+      "detail": "wb=7abe75148a4b... cli=5323b6c8cc90..."
+    },
+    {
+      "step": "dependency-closure-clean",
+      "ok": true,
+      "detail": "oneapi_bin=C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin"
+    },
+    {
+      "step": "negative-bare-path-workbench-0xc0000135",
+      "ok": true,
+      "detail": "rc=3221225781"
+    },
+    {
+      "step": "negative-bare-path-cli-0xc0000135",
+      "ok": true,
+      "detail": "rc=3221225781"
+    },
+    {
+      "step": "refusal-empty-runtime-dir-diagnosed",
+      "ok": true,
+      "detail": "rc=2"
+    },
+    {
+      "step": "refusal-wrong-binary-hash-diagnosed",
+      "ok": true,
+      "detail": "rc=2"
+    },
+    {
+      "step": "refusal-missing-cli-diagnosed",
+      "ok": true,
+      "detail": "rc=2"
+    },
+    {
+      "step": "glb-texture-test-clean-launcher",
+      "ok": true,
+      "detail": "rc=0 triangles=11260 textured=11260"
+    },
+    {
+      "step": "glb-preview-byte-identical-to-published-evidence",
+      "ok": true,
+      "detail": "preview=598d920c9fd79da78872d0e04252091ecb4ca6816ad2d25ae70d0eca1ce385ad expected=598d920c9fd79da78872d0e04252091ecb4ca6816ad2d25ae70d0eca1ce385ad"
+    },
+    {
+      "step": "probe-only-qualified-cli",
+      "ok": true,
+      "detail": "rc=0 usable=True photos=True exportPolicy=True geometryOnly=True device=True"
+    },
+    {
+      "step": "cli-help-clean",
+      "ok": true,
+      "detail": "rc=0"
+    },
+    {
+      "step": "cli-version-clean",
+      "ok": true,
+      "detail": "rc=0"
+    },
+    {
+      "step": "cli-reconstruct-bare-usage-exit1",
+      "ok": true,
+      "detail": "rc=1"
+    },
+    {
+      "step": "cli-photos-bare-usage-exit1",
+      "ok": true,
+      "detail": "rc=1"
+    },
+    {
+      "step": "gui-dry-run-wires-qualified-cli",
+      "ok": true,
+      "detail": "argv=['D:\\\\ARCMesh\\\\workbench-photos-success-20261217\\\\build\\\\arcmesh_workbench.exe', '--cli', 'D:\\\\ARCMesh\\\\photos-lighting-20261216-v1\\\\build-final\\\\arcmesh.exe']"
+    }
+  ],
+  "verdict": "PASS",
+  "finished_epoch": 1797470695
+}

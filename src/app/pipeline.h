@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace arcmesh::app {
@@ -51,6 +52,10 @@ struct StageOutcome {
     std::string message;         // why it failed, empty on success
     std::uint64_t peakBytes = 0; // peak resident allocation the stage measured
     std::string nextStep;        // what a human should do if this failed
+    // A stage-level budget refusal is still a budget-exhausted run even when the
+    // stage was already running (the runner's prediction did not know the field
+    // size). The manifest/report uses this flag for both kinds of refusal.
+    bool budgetExhausted = false;
 };
 
 using StageBody = std::function<StageOutcome(StageContext&)>;
@@ -93,6 +98,20 @@ struct StageRecord {
     std::string nextStep;
     std::string detail;
     std::vector<std::filesystem::path> artifacts;
+    // SHA-256 of each artifact, parallel to `artifacts`. Schema 2 manifests write
+    // and require these; schema 1 manifests (legacy) leave them empty and are
+    // upgraded on the first successful skip after their bytes are re-hashed.
+    std::vector<std::string> artifactSha256;
+    // "producer" = hashes recorded when the stage actually ran;
+    // "legacy-existence" = hashes first observed during a legacy existence-only
+    // skip (they do not authenticate the original producer bytes);
+    // "unknown" = schema 2 record created before the origin field existed.
+    std::string artifactHashOrigin;
+    // Recorded top-level run directory, used to distinguish same-path legacy
+    // existence reuse from cross-path relocation.
+    std::string manifestRunDirectory;
+    // 1 = legacy manifest without artifact hashes; 2 = hashed manifest.
+    int manifestSchema = 0;
     // The fingerprint the stage was run or skipped with; a later resume compares it
     // against the declared one, so it has to survive the manifest round trip.
     std::string fingerprint;
@@ -130,5 +149,21 @@ struct PipelineResult {
 // Reads a manifest back into records, for resume. A missing or malformed manifest
 // is not an error: it means "nothing has been done yet".
 [[nodiscard]] std::vector<StageRecord> readManifest(const std::filesystem::path& runDirectory);
+
+// Export publication records (written by the reconstruct export stage, read by the
+// workbench). export.json is the authoritative sidecar of a PUBLISHED SUCCESSFUL export:
+// model.glb plus an export.json whose glb_sha256 matches the bytes on disk, verified by
+// verifyExportPair before a resume trusts it. The last export attempt - success or
+// refusal - is recorded separately in export_attempt.json, so a refused or failed
+// attempt never overwrites the last successful pair, and a refusal stays readable as
+// the last attempt without being mistaken for a published result.
+constexpr std::string_view kExportAttemptName = "export_attempt.json";
+
+// Writes the last-attempt record atomically (tmp + rename, the same mechanism as the
+// manifest and the GLB): a killed process leaves at most the .tmp, which no reader
+// treats as a record, so an interrupted write can never advertise an attempt that
+// did not finish.
+void writeExportAttemptRecord(const std::filesystem::path& runDirectory,
+                              const std::string& recordJson);
 
 } // namespace arcmesh::app

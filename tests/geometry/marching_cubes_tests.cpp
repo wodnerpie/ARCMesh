@@ -1,5 +1,7 @@
 #include "geometry/analytic_field.h"
+#include "geometry/component_support.h"
 #include "geometry/marching_cubes.h"
+#include "geometry/mesh_orient.h"
 #include "geometry/mesh_audit.h"
 #include "geometry/ply.h"
 #include "testkit/mesh_scenes.h"
@@ -12,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -223,6 +226,27 @@ void testSphere()
     require(error.minNormalDot > 0.98,
             "sphere: every vertex normal agrees with the analytic normal, got " +
                 std::to_string(error.minNormalDot));
+
+    Mesh refined = extracted.mesh;
+    const arcmesh::SurfaceRefinementStats refinement =
+        arcmesh::refineSurfaceToField(field, refined, {2, 1.0});
+    require(refinement.vertices == extracted.mesh.vertices.size(),
+            "sphere refinement: vertex count unchanged");
+    require(refined.vertices.size() == extracted.mesh.vertices.size(),
+            "sphere refinement: topology vertex count unchanged");
+    require(refined.triangles == extracted.mesh.triangles,
+            "sphere refinement: triangle list unchanged");
+    const RadialError refinedError = measureSphere(refined, {0.0, 0.0, 0.0}, radius);
+    requireLessEqual(refinedError.mean, error.mean + 1e-9,
+                     "sphere refinement: mean radial error does not increase");
+    requireLessEqual(refinedError.max, error.max + 1e-9,
+                     "sphere refinement: max radial error does not increase");
+    require(refinedError.minNormalDot > 0.98,
+            "sphere refinement: normals remain consistent");
+    std::cout << "  sphere refinement: moved " << refinement.moved << "/"
+              << refinement.vertices << ", mean step " << refinement.meanStepVoxels
+              << " voxels, mean error " << error.mean / options.voxelSize << " -> "
+              << refinedError.mean / options.voxelSize << " voxels\n";
 
     const double analytic = 4.0 / 3.0 * kPi * radius * radius * radius;
     const double relativeVolume = std::fabs(extracted.audit.signedVolume - analytic) / analytic;
@@ -975,6 +999,925 @@ void testValidation()
     std::cout << "  validation: 6 rejections and an empty field handled\n";
 }
 
+// Red fixture for the shared-face fan chord (values traced from the frozen scan1
+// pp-soft field.tsdf, cells (-28,-25,289)/( -28,-25,290), translated to +x64/+y57/-z2
+// so the shared face z=288 is a BLOCK boundary between blocks (4,4,35) and (4,4,36)).
+// Two cells, each with a 6-crossing loop; the historical fan from loop[0] emits a
+// chord on the shared face in both cells -> one non-manifold edge (incidence 4).
+// With forbidSharedFaceDiagonals the same defect must disappear while the boundary
+// arcs on the shared face stay identical and the output stays deterministic.
+void testSharedFaceChord()
+{
+    FusionResult field;
+    field.voxelSize = 1.0;
+    field.blockSize = 8;
+    field.truncation = 3.0;
+    // global voxels x in {36,37}, y in {32,33}, z in {287,288,289}; traced values
+    // planes[z-287][y][x]:
+    const std::array<std::array<std::array<double, 2>, 2>, 3> planes{{
+        {{{-0.57257, -0.49209}, {-0.20316, -0.5199}}},
+        {{{-0.48853, 1.0}, {1.0, -0.41052}}},
+        {{{-0.7806, -0.84348}, {-0.5679, -0.58694}}}}};
+    for (int bz = 35; bz <= 36; ++bz) {
+        FusionBlock block;
+        block.key = {4, 4, bz};
+        block.voxels.assign(8 * 8 * 8, FusionVoxel{});
+        for (int z = 287; z <= 289; ++z) {
+            if (z / 8 != bz) {
+                continue;
+            }
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    FusionVoxel voxel;
+                    voxel.tsdf = static_cast<float>(planes[z - 287][y][x]);
+                    voxel.weight = 1.0f;
+                    const std::size_t local =
+                        static_cast<std::size_t>((z - bz * 8) * 64 + (32 + y - 4 * 8) * 8 + (36 + x - 4 * 8));
+                    block.voxels[local] = voxel;
+                }
+            }
+        }
+        field.blocks.push_back(std::move(block));
+    }
+
+    // All mesh edges lying on the shared face plane z = 288.5 (world units).
+    auto faceEdges = [](const Mesh& mesh) {
+        std::set<std::pair<std::uint32_t, std::uint32_t>> edges;
+        for (const auto& tri : mesh.triangles) {
+            for (int k = 0; k < 3; ++k) {
+                const std::uint32_t a = tri[k], b = tri[(k + 1) % 3];
+                const Vec3& pa = mesh.vertices[a].position;
+                const Vec3& pb = mesh.vertices[b].position;
+                if (std::fabs(pa.z - 288.5) < 1e-9 && std::fabs(pb.z - 288.5) < 1e-9) {
+                    edges.insert({std::min(a, b), std::max(a, b)});
+                }
+            }
+        }
+        return edges;
+    };
+
+    const auto legacy = extract(field); // default options: fan from loop[0]
+    require(legacy.audit.nonManifoldEdges >= 1,
+            "shared-face chord: the historical fan must reproduce the non-manifold edge, got " +
+                std::to_string(legacy.audit.nonManifoldEdges));
+    require(legacy.mesh.stats.crossingLoops == 2, "shared-face chord: two loops expected");
+    const auto legacyFace = faceEdges(legacy.mesh);
+
+    MarchingCubesOptions guarded;
+    guarded.forbidSharedFaceDiagonals = true;
+    const auto fixed = extract(field, guarded);
+    require(fixed.audit.nonManifoldEdges == 0,
+            "shared-face chord: forbidSharedFaceDiagonals must remove the non-manifold edge, got " +
+                std::to_string(fixed.audit.nonManifoldEdges));
+    require(fixed.mesh.triangles.size() == legacy.mesh.triangles.size(),
+            "shared-face chord: the triangulation must keep the triangle count");
+    require(fixed.mesh.stats.degenerateTriangles == 0, "shared-face chord: no degenerate triangles");
+    require(fixed.mesh.vertices.size() == legacy.mesh.vertices.size(),
+            "shared-face chord: vertex set unchanged (crossings are shared)");
+    // Boundary arcs on the shared face are deterministic and identical in both modes;
+    // the legacy face set may additionally contain the duplicated chord(s).
+    const auto fixedFace = faceEdges(fixed.mesh);
+    for (const auto& edge : fixedFace) {
+        require(legacyFace.count(edge) == 1,
+                "shared-face chord: a guarded face edge is missing from the legacy fan");
+    }
+    require(fixedFace.size() < legacyFace.size(),
+            "shared-face chord: the legacy fan must add face chord(s) beyond the arcs");
+    // Determinism: same options, same bytes-level mesh.
+    const auto again = extract(field, guarded);
+    requireIdentical(fixed.mesh, again.mesh, "shared-face chord: determinism");
+    std::cout << "  shared-face chord: legacy non-manifold edges "
+              << legacy.audit.nonManifoldEdges << ", guarded 0, face edges "
+              << legacyFace.size() << " -> " << fixedFace.size() << ", fallbacks "
+              << fixed.mesh.stats.sharedFaceFallbacks << '\n';
+}
+
+std::int64_t floorDiv(std::int64_t value, std::int64_t divisor);
+
+struct TestVoxelValue {
+    std::int64_t x = 0;
+    std::int64_t y = 0;
+    std::int64_t z = 0;
+    double value = 0.0;
+};
+
+FusionResult buildVoxelField(const std::vector<TestVoxelValue>& voxels, std::uint32_t blockSize)
+{
+    FusionResult field;
+    field.voxelSize = 1.0;
+    field.blockSize = blockSize;
+    field.truncation = 3.0;
+    std::map<std::array<std::int64_t, 3>, FusionBlock> blocks;
+    const std::int64_t b = static_cast<std::int64_t>(blockSize);
+    for (const TestVoxelValue& voxel : voxels) {
+        const std::array<std::int64_t, 3> key{floorDiv(voxel.x, b), floorDiv(voxel.y, b),
+                                              floorDiv(voxel.z, b)};
+        auto [it, inserted] = blocks.try_emplace(key);
+        if (inserted) {
+            it->second.key = {key[0], key[1], key[2]};
+            it->second.voxels.assign(
+                static_cast<std::size_t>(blockSize) * blockSize * blockSize, FusionVoxel{});
+        }
+        const std::size_t local =
+            static_cast<std::size_t>((voxel.z - key[2] * b) * b * b +
+                                     (voxel.y - key[1] * b) * b + (voxel.x - key[0] * b));
+        it->second.voxels[local].tsdf = static_cast<float>(voxel.value);
+        it->second.voxels[local].weight = 1.0f;
+    }
+    for (auto& [key, block] : blocks) {
+        (void)key;
+        field.blocks.push_back(std::move(block));
+    }
+    return field;
+}
+
+std::vector<TestVoxelValue> sharedFaceChordVoxels()
+{
+    const std::array<std::array<std::array<double, 2>, 2>, 3> planes{{
+        {{{-0.57257, -0.49209}, {-0.20316, -0.5199}}},
+        {{{-0.48853, 1.0}, {1.0, -0.41052}}},
+        {{{-0.7806, -0.84348}, {-0.5679, -0.58694}}}}};
+    std::vector<TestVoxelValue> voxels;
+    for (int z = 0; z < 3; ++z) {
+        for (int y = 0; y < 2; ++y) {
+            for (int x = 0; x < 2; ++x) {
+                voxels.push_back({x, y, z,
+                                  planes[static_cast<std::size_t>(z)]
+                                        [static_cast<std::size_t>(y)]
+                                        [static_cast<std::size_t>(x)]});
+            }
+        }
+    }
+    return voxels;
+}
+
+std::vector<TestVoxelValue> transformTestVoxels(std::vector<TestVoxelValue> voxels,
+                                                const std::array<int, 3>& permutation,
+                                                const std::array<bool, 3>& flip)
+{
+    std::int64_t maxAxis[3] = {0, 0, 0};
+    for (const TestVoxelValue& voxel : voxels) {
+        maxAxis[0] = std::max(maxAxis[0], voxel.x);
+        maxAxis[1] = std::max(maxAxis[1], voxel.y);
+        maxAxis[2] = std::max(maxAxis[2], voxel.z);
+    }
+    std::vector<TestVoxelValue> out;
+    out.reserve(voxels.size());
+    for (const TestVoxelValue& voxel : voxels) {
+        const std::int64_t source[3] = {voxel.x, voxel.y, voxel.z};
+        std::int64_t destination[3] = {0, 0, 0};
+        for (int axis = 0; axis < 3; ++axis) {
+            const int target = permutation[static_cast<std::size_t>(axis)];
+            destination[target] = flip[static_cast<std::size_t>(axis)]
+                                      ? maxAxis[axis] - source[axis]
+                                      : source[axis];
+        }
+        out.push_back({destination[0], destination[1], destination[2], voxel.value});
+    }
+    return out;
+}
+
+std::vector<TestVoxelValue> adjacentInfeasibleVoxels()
+{
+    return {
+        {0, 0, 0, 1.4777194847734136},  {0, 0, 1, -1.1085268928267542},
+        {0, 1, 0, -1.238831655217267},  {0, 1, 1, -1.3881434650124307},
+        {1, 0, 0, -0.6731226289419825}, {1, 0, 1, 1.3837750688784998},
+        {1, 1, 0, 0.6498807813298736},  {1, 1, 1, -1.4434618250757174},
+        {2, 0, 0, 0.836152279707909},   {2, 0, 1, -0.9792525998701621},
+        {2, 1, 0, -0.06415935254932915}, {2, 1, 1, -0.542148126319999},
+    };
+}
+
+std::vector<TestVoxelValue> singleInfeasibleVoxels()
+{
+    const std::array<double, 8> values{-0.2269974797964096, 1.0, 0.019949698820710182,
+                                       -0.1246442198753357, -0.5900385975837708, 1.0, 1.0,
+                                       -0.6097273826599121};
+    std::vector<TestVoxelValue> voxels;
+    for (int corner = 0; corner < 8; ++corner) {
+        voxels.push_back({corner & 1, (corner >> 1) & 1, (corner >> 2) & 1,
+                          values[static_cast<std::size_t>(corner)]});
+    }
+    return voxels;
+}
+
+// Only the research arm enables conflictLocalTriangulation. These
+// regressions reproduce the shared-face fan chord, resolve DP-infeasible loops
+// jointly (never by fan fallback or face deletion), preserve the vertex and
+// triangle sets, and fail closed when the bounded search is exhausted.
+void testConflictLocalTriangulation()
+{
+    MarchingCubesOptions candidate;
+    candidate.conflictLocalTriangulation = true;
+
+    // Chord fixture in all 48 orthogonal cube orientations.
+    {
+        int orientationFailures = 0;
+        int legacyDefects = 0;
+        const auto base = sharedFaceChordVoxels();
+        std::array<int, 3> permutation{0, 1, 2};
+        do {
+            for (int flipBits = 0; flipBits < 8; ++flipBits) {
+                const std::array<bool, 3> flip{static_cast<bool>(flipBits & 1),
+                                               static_cast<bool>(flipBits & 2),
+                                               static_cast<bool>(flipBits & 4)};
+                const auto field =
+                    buildVoxelField(transformTestVoxels(base, permutation, flip), 4);
+                const auto legacy = extract(field);
+                const auto fixed = extract(field, candidate);
+                const bool ok =
+                    fixed.audit.nonManifoldEdges == 0 &&
+                    fixed.mesh.stats.degenerateTriangles == 0 &&
+                    fixed.mesh.stats.sharedFaceFallbacks == 0 &&
+                    fixed.mesh.vertices.size() == legacy.mesh.vertices.size() &&
+                    fixed.mesh.triangles.size() == legacy.mesh.triangles.size() &&
+                    fixed.audit.boundaryEdges == legacy.audit.boundaryEdges &&
+                    fixed.audit.misorientedEdges <= legacy.audit.misorientedEdges;
+                if (!ok) {
+                    ++orientationFailures;
+                }
+                if (legacy.audit.nonManifoldEdges > 0) {
+                    ++legacyDefects;
+                }
+            }
+        } while (std::next_permutation(permutation.begin(), permutation.end()));
+        require(orientationFailures == 0,
+                "conflict-local chord: candidate must remove every shared-face non-manifold edge "
+                "in all 48 orientations while preserving vertices, faces and boundary");
+        require(legacyDefects > 0,
+                "conflict-local chord: legacy fixture must reproduce the shared-face defect");
+    }
+
+    // Adjacent DP-infeasible pair: both loops share a face and are resolved in
+    // one joint cluster, with no fan fallback, while geometry is preserved.
+    {
+        const auto voxels = adjacentInfeasibleVoxels();
+        const auto field = buildVoxelField(voxels, 4);
+        const auto legacy = extract(field);
+        MarchingCubesOptions guarded;
+        guarded.forbidSharedFaceDiagonals = true;
+        const auto fallback = extract(field, guarded);
+        const auto fixed = extract(field, candidate);
+        require(fallback.mesh.stats.diagonalInfeasibleLoops == 2,
+                "conflict-local adjacent pair: guarded mode sees two infeasible loops");
+        require(fixed.mesh.stats.conflictLoops == 2 &&
+                    fixed.mesh.stats.conflictResolvedLoops == 2 &&
+                    fixed.mesh.stats.conflictClusters == 1 &&
+                    fixed.mesh.stats.conflictMaxClusterLoops == 2 &&
+                    fixed.mesh.stats.conflictSharedFaceDiagonals == 2,
+                "conflict-local adjacent pair: joint cluster resolves both loops");
+        require(fixed.mesh.stats.sharedFaceFallbacks == 0 &&
+                    fixed.audit.nonManifoldEdges == 0 &&
+                    fixed.mesh.stats.degenerateTriangles == 0,
+                "conflict-local adjacent pair: no fan fallback, non-manifold or degenerate face");
+        require(fixed.mesh.vertices.size() == legacy.mesh.vertices.size() &&
+                    fixed.mesh.triangles.size() == legacy.mesh.triangles.size() &&
+                    fixed.audit.boundaryEdges == legacy.audit.boundaryEdges,
+                "conflict-local adjacent pair: vertex, triangle and boundary counts preserved");
+        for (std::size_t index = 0; index < fixed.mesh.vertices.size(); ++index) {
+            requireNear(fixed.mesh.vertices[index].position.x,
+                        legacy.mesh.vertices[index].position.x, 1e-12,
+                        "conflict-local adjacent pair: vertex positions unchanged");
+            requireNear(fixed.mesh.vertices[index].position.y,
+                        legacy.mesh.vertices[index].position.y, 1e-12,
+                        "conflict-local adjacent pair: vertex positions unchanged");
+            requireNear(fixed.mesh.vertices[index].position.z,
+                        legacy.mesh.vertices[index].position.z, 1e-12,
+                        "conflict-local adjacent pair: vertex positions unchanged");
+        }
+        const auto block3 = extract(buildVoxelField(voxels, 3), candidate);
+        const auto block8 = extract(buildVoxelField(voxels, 8), candidate);
+        requireIdentical(fixed.mesh, block3.mesh,
+                         "conflict-local adjacent pair: block size 3 invariant");
+        requireIdentical(fixed.mesh, block8.mesh,
+                         "conflict-local adjacent pair: block size 8 invariant");
+        const auto again = extract(field, candidate);
+        requireIdentical(fixed.mesh, again.mesh, "conflict-local adjacent pair: deterministic");
+    }
+
+    // A single DP-infeasible loop is resolved locally, never fanned; budget 0
+    // fails closed with cell telemetry instead of emitting a defect.
+    {
+        const auto field = buildVoxelField(singleInfeasibleVoxels(), 4);
+        const auto fixed = extract(field, candidate);
+        require(fixed.mesh.stats.conflictLoops == 1 &&
+                    fixed.mesh.stats.conflictResolvedLoops == 1 &&
+                    fixed.mesh.stats.sharedFaceFallbacks == 0 &&
+                    fixed.audit.nonManifoldEdges == 0 &&
+                    fixed.mesh.triangles.size() == 6,
+                "conflict-local single loop: resolved to 6 triangles, 0 non-manifold / fallback");
+        MarchingCubesOptions noBudget = candidate;
+        noBudget.conflictSearchBudget = 0;
+        bool threwTelemetry = false;
+        try {
+            (void)extract(field, noBudget);
+        } catch (const std::runtime_error& error) {
+            const std::string message = error.what();
+            threwTelemetry = message.find("conflict-local triangulation") != std::string::npos &&
+                             message.find("cell (0,0,0)") != std::string::npos;
+        }
+        require(threwTelemetry,
+                "conflict-local budget 0: must fail closed with loop/cell telemetry");
+        MarchingCubesOptions invalid = candidate;
+        invalid.strictNoSharedFaceDiagonals = true;
+        expectThrow<std::invalid_argument>(
+            [&] { (void)extract(field, invalid); },
+            "conflict-local + strict: mutually exclusive configuration must throw");
+        MarchingCubesOptions feasibleBudget0 = candidate;
+        feasibleBudget0.conflictSearchBudget = 0;
+        const auto feasible = extract(buildVoxelField(sharedFaceChordVoxels(), 4),
+                                      feasibleBudget0);
+        require(feasible.audit.nonManifoldEdges == 0,
+                "conflict-local budget 0: feasible field still extracts without a search");
+    }
+
+    // Smooth/separated controls preserve closedness, components and the gap.
+    {
+        arcmesh::SampleOptions sampleOptions;
+        sampleOptions.voxelSize = 0.05;
+        const auto sphere = arcmesh::sampleField(
+            arcmesh::sphereField({0.0, 0.0, 0.0}, 0.9),
+            arcmesh::centeredWindow({0.0, 0.0, 0.0}, 48, 0.05), sampleOptions);
+        const auto legacy = extract(sphere);
+        const auto fixed = extract(sphere, candidate);
+        require(fixed.audit.boundaryEdges == 0 &&
+                    fixed.audit.nonManifoldEdges == 0 &&
+                    fixed.audit.components == 1 &&
+                    fixed.mesh.vertices.size() == legacy.mesh.vertices.size() &&
+                    fixed.mesh.triangles.size() == legacy.mesh.triangles.size(),
+                "conflict-local sphere control: closed manifold, same vertex/face counts");
+        const auto twoSpheres = [](double x, double y, double z) {
+            const double first =
+                std::sqrt((x + 0.8) * (x + 0.8) + y * y + z * z) - 0.55;
+            const double second =
+                std::sqrt((x - 0.75) * (x - 0.75) + y * y + z * z) - 0.18;
+            return first < second ? first : second;
+        };
+        const auto pair = arcmesh::sampleField(
+            twoSpheres, arcmesh::centeredWindow({0.0, 0.0, 0.0}, 64, 0.05), sampleOptions);
+        const auto fixedPair = extract(pair, candidate);
+        std::size_t gapVertices = 0;
+        for (const auto& vertex : fixedPair.mesh.vertices) {
+            const double radial =
+                std::sqrt(vertex.position.y * vertex.position.y +
+                          vertex.position.z * vertex.position.z);
+            if (vertex.position.x > -0.20 && vertex.position.x < 0.52 && radial < 0.30) {
+                ++gapVertices;
+            }
+        }
+        require(fixedPair.audit.components == 2 &&
+                    fixedPair.audit.boundaryEdges == 0 &&
+                    fixedPair.audit.nonManifoldEdges == 0 && gapVertices == 0,
+                "conflict-local two-sphere control: two closed pieces, gap preserved");
+    }
+    std::cout << "  conflict-local triangulation: shared-face chord, adjacent infeasible pair, "
+                 "single infeasible loop, fail-closed budget and smooth controls passed\n";
+}
+
+// A real DP-infeasible loop from the frozen scan1 pp-soft field (cell (-44,-29,297),
+// translated +64/+64/-288 to cell (20,35,9) in block (2,4,1)): no triangulation of its
+// 8-crossing loop avoids shared-face diagonals. Non-strict mode falls back (counted);
+// strict mode must throw with telemetry.
+void testStrictInfeasibleLoop()
+{
+    const std::array<double, 8> values{-0.2269974797964096, 1.0, 0.019949698820710182,
+                                       -0.1246442198753357, -0.5900385975837708, 1.0, 1.0,
+                                       -0.6097273826599121};
+    FusionResult field;
+    field.voxelSize = 1.0;
+    field.blockSize = 8;
+    field.truncation = 3.0;
+    FusionBlock block;
+    block.key = {2, 4, 1}; // base (16, 32, 8); cell (20,35,9) -> local (4,3,1)
+    block.voxels.assign(8 * 8 * 8, FusionVoxel{});
+    for (int corner = 0; corner < 8; ++corner) {
+        const int x = 20 + (corner & 1);
+        const int y = 35 + ((corner >> 1) & 1);
+        const int z = 9 + ((corner >> 2) & 1);
+        FusionVoxel voxel;
+        voxel.tsdf = static_cast<float>(values[static_cast<std::size_t>(corner)]);
+        voxel.weight = 1.0f;
+        block.voxels[static_cast<std::size_t>((z - 8) * 64 + (y - 32) * 8 + (x - 16))] = voxel;
+    }
+    field.blocks.push_back(std::move(block));
+
+    MarchingCubesOptions guarded;
+    guarded.forbidSharedFaceDiagonals = true;
+    const auto fallback = extract(field, guarded);
+    require(!fallback.mesh.triangles.empty(), "infeasible loop: non-strict still extracts");
+    require(fallback.mesh.stats.diagonalInfeasibleLoops == 1,
+            "infeasible loop: exactly one DP-infeasible loop, got " +
+                std::to_string(fallback.mesh.stats.diagonalInfeasibleLoops));
+    require(fallback.mesh.stats.sharedFaceFallbacks == 1,
+            "infeasible loop: one fallback, got " +
+                std::to_string(fallback.mesh.stats.sharedFaceFallbacks));
+
+    MarchingCubesOptions strict;
+    strict.strictNoSharedFaceDiagonals = true;
+    expectThrow<std::runtime_error>(
+        [&] { (void)extract(field, strict); },
+        "infeasible loop: strict mode must throw");
+    bool sawTelemetry = false;
+    try {
+        (void)extract(field, strict);
+    } catch (const std::exception& error) {
+        sawTelemetry = std::string(error.what()).find("20,35,9") != std::string::npos;
+    }
+    require(sawTelemetry, "infeasible loop: strict error must name the cell");
+    std::cout << "  infeasible loop: non-strict falls back once, strict throws with cell "
+                 "telemetry\n";
+}
+
+
+// --- Support-boundary diagonal-fan remedy ------------------------------------------------
+//
+// Minimal field: two face-disconnected cells around the grid edge x=0,y=0,z=0..1.
+// Both are slabs (z=0 inside, z=1 outside), so their quads share exactly the edge
+// crossing at (0.5, 0.5, 1.0): a two-fan boundary pinch. The cells between them are
+// either absent (unknown support) or, in the connected control, one is present so the
+// two sheets share a face and there is no pinch.
+
+std::int64_t floorDiv(std::int64_t value, std::int64_t divisor)
+{
+    std::int64_t quotient = value / divisor;
+    if ((value % divisor != 0) && ((value < 0) != (divisor < 0))) {
+        --quotient;
+    }
+    return quotient;
+}
+
+FusionResult diagonalFanField(bool includeSecondCell, bool includeAdjacentCell)
+{
+    FusionResult field;
+    field.voxelSize = 1.0;
+    field.blockSize = 4;
+    field.truncation = 2.0;
+    std::map<arcmesh::FusionBlockKey, FusionBlock> blocks;
+    auto set = [&](std::int64_t x, std::int64_t y, std::int64_t z, float value) {
+        const std::int64_t b = 4;
+        const arcmesh::FusionBlockKey key{floorDiv(x, b), floorDiv(y, b), floorDiv(z, b)};
+        auto [it, inserted] = blocks.try_emplace(key);
+        if (inserted) {
+            it->second.key = key;
+            it->second.voxels.assign(static_cast<std::size_t>(b * b * b), FusionVoxel{});
+        }
+        const std::int64_t lx = x - key.x * b;
+        const std::int64_t ly = y - key.y * b;
+        const std::int64_t lz = z - key.z * b;
+        const std::size_t index =
+            static_cast<std::size_t>((lz * b + ly) * b + lx);
+        it->second.voxels[index].tsdf = value;
+        it->second.voxels[index].weight = 1.0f;
+    };
+    auto slab = [&](std::int64_t x0, std::int64_t y0) {
+        for (std::int64_t x = x0; x <= x0 + 1; ++x) {
+            for (std::int64_t y = y0; y <= y0 + 1; ++y) {
+                set(x, y, 0, -1.0f);
+                set(x, y, 1, 1.0f);
+            }
+        }
+    };
+    slab(0, 0);
+    if (includeSecondCell) {
+        slab(-1, -1);
+    }
+    if (includeAdjacentCell) {
+        slab(0, -1);
+    }
+    for (auto& [key, block] : blocks) {
+        field.blocks.push_back(std::move(block));
+    }
+    return field;
+}
+
+std::size_t pinchedBoundaryVertices(const Mesh& mesh)
+{
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> edges;
+    for (const auto& t : mesh.triangles) {
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t a = t[k];
+            const std::uint32_t b = t[(k + 1) % 3];
+            ++edges[{std::min(a, b), std::max(a, b)}];
+        }
+    }
+    std::map<std::uint32_t, int> degree;
+    for (const auto& [edge, count] : edges) {
+        if (count == 1) {
+            ++degree[edge.first];
+            ++degree[edge.second];
+        }
+    }
+    std::size_t pinched = 0;
+    for (const auto& [vertex, value] : degree) {
+        (void)vertex;
+        if (value != 2) {
+            ++pinched;
+        }
+    }
+    return pinched;
+}
+
+void testDiagonalFanPinch()
+{
+    const FusionResult field = diagonalFanField(true, false);
+    const auto legacy = extract(field);
+    require(legacy.mesh.vertices.size() == 7, "diagonal fan: legacy has 7 vertices");
+    require(legacy.mesh.triangles.size() == 4, "diagonal fan: legacy has 4 triangles");
+    require(legacy.audit.boundaryEdges == 8, "diagonal fan: legacy has 8 boundary edges");
+    require(legacy.audit.nonManifoldEdges == 0, "diagonal fan: legacy has no non-manifold edges");
+    require(legacy.audit.components == 1, "diagonal fan: legacy is one component");
+    require(pinchedBoundaryVertices(legacy.mesh) == 1,
+            "diagonal fan: legacy has exactly one pinched boundary vertex");
+
+    MarchingCubesOptions splitOptions;
+    splitOptions.splitDiagonalEdgeFans = true;
+    const auto split = extract(field, splitOptions);
+    require(split.mesh.stats.diagonalFanSplits == 1, "diagonal fan: one split edge");
+    require(split.mesh.vertices.size() == 8, "diagonal fan: split has 8 vertices");
+    require(split.mesh.triangles.size() == 4, "diagonal fan: split keeps 4 triangles");
+    require(split.audit.boundaryEdges == 8, "diagonal fan: split keeps 8 boundary edges");
+    require(split.audit.nonManifoldEdges == 0, "diagonal fan: split is edge-manifold");
+    require(split.audit.components == 2, "diagonal fan: the two sheets separate");
+    require(pinchedBoundaryVertices(split.mesh) == 0,
+            "diagonal fan: split has no pinched boundary vertex");
+    const arcmesh::ObservedAudit contact = arcmesh::auditObservedEmbedding(split.mesh, {}, true);
+    require(contact.intersections == 0, "diagonal fan: split has no contact or crossing");
+    // The two copies sit at z = 1 +/- 0.01 (offset 0.02 -> half each side).
+    std::vector<double> z;
+    for (const auto& vertex : split.mesh.vertices) {
+        if (std::fabs(vertex.position.x - 0.5) < 1e-9 &&
+            std::fabs(vertex.position.y - 0.5) < 1e-9) {
+            z.push_back(vertex.position.z);
+        }
+    }
+    require(z.size() == 2, "diagonal fan: exactly two split copies at the shared edge");
+    requireNear(std::fabs(z[0] - z[1]), 0.02, 1e-6, "diagonal fan: copies are 0.02 apart");
+}
+
+void testDiagonalFanConnectedControl()
+{
+    const FusionResult field = diagonalFanField(true, true);
+    MarchingCubesOptions splitOptions;
+    splitOptions.splitDiagonalEdgeFans = true;
+    const auto split = extract(field, splitOptions);
+    require(split.mesh.stats.diagonalFanSplits == 0,
+            "connected control: adjacent cells are one sheet and must not split");
+    require(pinchedBoundaryVertices(split.mesh) == 0,
+            "connected control: no pinched boundary vertex");
+    const auto legacy = extract(field);
+    require(split.mesh.vertices.size() == legacy.mesh.vertices.size(),
+            "connected control: vertex count unchanged");
+    require(split.mesh.triangles.size() == legacy.mesh.triangles.size(),
+            "connected control: triangle count unchanged");
+}
+
+void testDiagonalFanUnknownControl()
+{
+    const FusionResult field = diagonalFanField(false, false);
+    MarchingCubesOptions splitOptions;
+    splitOptions.splitDiagonalEdgeFans = true;
+    const auto split = extract(field, splitOptions);
+    require(split.mesh.stats.diagonalFanSplits == 0,
+            "unknown control: a single supported cell must not split");
+    require(split.mesh.vertices.size() == 4, "unknown control: one quad has four vertices");
+    require(split.mesh.triangles.size() == 2, "unknown control: one quad has two triangles");
+    require(pinchedBoundaryVertices(split.mesh) == 0,
+            "unknown control: no pinched boundary vertex");
+}
+
+void testDiagonalFanOffsetValidation()
+{
+    const FusionResult field = diagonalFanField(true, false);
+    MarchingCubesOptions zero;
+    zero.splitDiagonalEdgeFans = true;
+    zero.diagonalFanOffset = 0.0;
+    expectThrow<std::invalid_argument>([&] { (void)extract(field, zero); },
+                                       "fan offset: zero must be refused");
+    MarchingCubesOptions tooLarge;
+    tooLarge.splitDiagonalEdgeFans = true;
+    tooLarge.diagonalFanOffset = 0.3;
+    expectThrow<std::invalid_argument>([&] { (void)extract(field, tooLarge); },
+                                       "fan offset: above a quarter voxel must be refused");
+}
+
+void testDiagonalFanOrdinarySphere()
+{
+    SceneOptions options;
+    options.samplesPerAxis = 32;
+    const FusionResult field = sampleScene(sphereScene({0.0, 0.0, 0.0}, 0.9), {}, options);
+    const auto legacy = extract(field);
+    MarchingCubesOptions splitOptions;
+    splitOptions.splitDiagonalEdgeFans = true;
+    const auto split = extract(field, splitOptions);
+    require(split.mesh.stats.diagonalFanSplits == 0,
+            "ordinary sphere: no diagonal fan at continuous support");
+    require(split.mesh.vertices.size() == legacy.mesh.vertices.size(),
+            "ordinary sphere: vertex count unchanged");
+    require(split.mesh.triangles.size() == legacy.mesh.triangles.size(),
+            "ordinary sphere: triangle count unchanged");
+    require(split.audit.boundaryEdges == legacy.audit.boundaryEdges,
+            "ordinary sphere: boundary edges unchanged");
+    require(split.audit.nonManifoldEdges == 0, "ordinary sphere: manifold");
+}
+
+void testDiagonalFanPlyRoundTrip()
+{
+    const FusionResult field = diagonalFanField(true, false);
+    MarchingCubesOptions splitOptions;
+    splitOptions.splitDiagonalEdgeFans = true;
+    const auto split = extract(field, splitOptions);
+    const auto path = std::filesystem::temp_directory_path() / "arcmesh-diagonal-fan-split.ply";
+    arcmesh::writePly(path, split.mesh);
+    const arcmesh::PlyReadResult read = arcmesh::readPly(path);
+    std::filesystem::remove(path);
+    require(read.mesh.vertices.size() == split.mesh.vertices.size(),
+            "fan round trip: vertex count survives float32 PLY");
+    require(read.mesh.triangles.size() == split.mesh.triangles.size(),
+            "fan round trip: triangle count survives float32 PLY");
+    require(pinchedBoundaryVertices(read.mesh) == 0,
+            "fan round trip: the split boundary stays unpinched at exported precision");
+    for (std::size_t i = 0; i < read.mesh.vertices.size(); ++i) {
+        requireNear(read.mesh.vertices[i].position.z, split.mesh.vertices[i].position.z, 1e-6,
+                    "fan round trip: split z survives float32 PLY");
+    }
+}
+
+FusionResult componentSupportField()
+{
+    FusionResult field;
+    field.voxelSize = 1.0;
+    field.blockSize = 4;
+    field.truncation = 2.0;
+    std::map<arcmesh::FusionBlockKey, FusionBlock> blocks;
+    auto set = [&](std::int64_t x, std::int64_t y, std::int64_t z, float value, float weight) {
+        const std::int64_t b = 4;
+        const arcmesh::FusionBlockKey key{floorDiv(x, b), floorDiv(y, b), floorDiv(z, b)};
+        auto [it, inserted] = blocks.try_emplace(key);
+        if (inserted) {
+            it->second.key = key;
+            it->second.voxels.assign(static_cast<std::size_t>(b * b * b), FusionVoxel{});
+        }
+        const std::int64_t lx = x - key.x * b;
+        const std::int64_t ly = y - key.y * b;
+        const std::int64_t lz = z - key.z * b;
+        FusionVoxel& voxel =
+            it->second.voxels[static_cast<std::size_t>((lz * b + ly) * b + lx)];
+        voxel.tsdf = value;
+        voxel.weight = weight;
+    };
+    auto slab = [&](std::int64_t x0, std::int64_t y0, std::int64_t size, float weight) {
+        for (std::int64_t x = x0; x < x0 + size; ++x) {
+            for (std::int64_t y = y0; y < y0 + size; ++y) {
+                set(x, y, 0, -1.0f, weight);
+                set(x, y, 1, 1.0f, weight);
+            }
+        }
+    };
+    // One larger, fully supported component; one small component with the same
+    // fused support; one low-weight island; one island outside every depth map.
+    slab(0, 0, 4, 2.0f);
+    slab(6, 0, 2, 2.0f);
+    slab(40, 0, 2, 0.5f);
+    for (auto& [key, block] : blocks) {
+        field.blocks.push_back(std::move(block));
+    }
+    return field;
+}
+
+std::vector<arcmesh::FusionView> constantDepthViews(double depth, std::size_t count)
+{
+    std::vector<arcmesh::SweepPixel> pixels(64 * 64);
+    for (arcmesh::SweepPixel& pixel : pixels) {
+        pixel.depth = depth;
+        pixel.inverseDepth = 1.0 / depth;
+        pixel.valid = true;
+    }
+    std::vector<arcmesh::FusionView> views;
+    static std::vector<std::vector<arcmesh::SweepPixel>> storage;
+    storage.assign(count, pixels);
+    for (std::size_t index = 0; index < count; ++index) {
+        arcmesh::Camera camera;
+        camera.id = index + 1;
+        camera.width = 64;
+        camera.height = 64;
+        camera.intrinsics.fx = 8.0;
+        camera.intrinsics.fy = 8.0;
+        camera.intrinsics.cx = 32.0;
+        camera.intrinsics.cy = 32.0;
+        camera.worldToCamera.translation = {0.0, 0.0, 5.0};
+        views.push_back({camera, storage[index].data(), nullptr});
+    }
+    return views;
+}
+
+void testComponentSupport()
+{
+    // Weight-supported components survive; a low-weight island with no depth
+    // support is removed.  The largest component is always kept.
+    {
+        const FusionResult field = componentSupportField();
+        auto extracted = extract(field);
+        require(extracted.audit.components == 3,
+                "component support: the fixture must extract three components, got " +
+                    std::to_string(extracted.audit.components));
+        arcmesh::ComponentSupportOptions options;
+        options.minWeight = 1.1f;
+        options.minDepthViews = 2;
+        arcmesh::ComponentSupportStats stats;
+        arcmesh::pruneUnsupportedComponents(field, extracted.mesh, {}, options, &stats);
+        const MeshAudit audit = arcmesh::auditMesh(extracted.mesh);
+        require(audit.components == 2,
+                "component support: exactly the low-support island is removed, got " +
+                    std::to_string(audit.components));
+        require(stats.componentsBefore == 3 && stats.componentsAfter == 2 &&
+                    stats.removedComponents == 1,
+                "component support: the count is recorded");
+        require(stats.removedFaces > 0 && stats.removedArea > 0.0,
+                "component support: removed faces and area are recorded");
+        require(stats.largestComponentFaceFraction > 0.5,
+                "component support: the largest component fraction is recorded");
+        require(audit.nonManifoldEdges == 0,
+                "component support: pruning does not create non-manifold edges");
+    }
+    // Two independent depth views retain a low-weight component; the island
+    // outside the views is still removed.  This is the small-supported-part
+    // control: support evidence wins over a weak fusion weight.
+    {
+        FusionResult field = componentSupportField();
+        // Lower every weight below the fusion floor so only depth support can
+        // keep the small component.
+        for (auto& block : field.blocks) {
+            for (auto& voxel : block.voxels) {
+                if (voxel.tsdf != 0.0f) {
+                    voxel.weight = 0.5f;
+                }
+            }
+        }
+        auto extracted = extract(field);
+        require(extracted.audit.components == 3,
+                "depth support: the fixture must extract three components");
+        const auto views = constantDepthViews(5.0, 2);
+        arcmesh::ComponentSupportOptions options;
+        options.minWeight = 1.1f;
+        options.minDepthViews = 2;
+        arcmesh::ComponentSupportStats stats;
+        arcmesh::pruneUnsupportedComponents(field, extracted.mesh, views, options, &stats);
+        const MeshAudit audit = arcmesh::auditMesh(extracted.mesh);
+        require(audit.components == 2,
+                "depth support: the depth-observed small part is retained and the far "
+                "island is removed, got " + std::to_string(audit.components));
+        require(stats.retainedByDepth == 1,
+                "depth support: one non-largest component is retained by depth, got " +
+                    std::to_string(stats.retainedByDepth));
+        require(stats.removedComponents == 1,
+                "depth support: the island outside every depth view is removed");
+    }
+}
+
+void testDebrisCleanup()
+{
+    const auto addBox = [](Mesh& mesh, arcmesh::Vec3 centre, double half) {
+        const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
+        for (int corner = 0; corner < 8; ++corner) {
+            arcmesh::MeshVertex vertex;
+            vertex.position = {centre.x + ((corner & 1) ? half : -half),
+                               centre.y + ((corner & 2) ? half : -half),
+                               centre.z + ((corner & 4) ? half : -half)};
+            vertex.normal = {0.0, 0.0, 1.0};
+            mesh.vertices.push_back(vertex);
+        }
+        const std::array<std::array<std::uint32_t, 3>, 12> faces{{
+            {0, 2, 1}, {1, 2, 3}, {4, 5, 6}, {5, 7, 6},
+            {0, 1, 4}, {1, 5, 4}, {2, 6, 3}, {3, 6, 7},
+            {0, 4, 2}, {2, 4, 6}, {1, 3, 5}, {3, 7, 5}}};
+        for (const auto& face : faces) {
+            mesh.triangles.push_back({base + face[0], base + face[1], base + face[2]});
+        }
+    };
+    const auto addFan = [](Mesh& mesh, arcmesh::Vec3 centre, double radius,
+                           std::size_t faces) {
+        const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
+        arcmesh::MeshVertex hub;
+        hub.position = centre;
+        hub.normal = {0.0, 0.0, 1.0};
+        mesh.vertices.push_back(hub);
+        for (std::size_t index = 0; index < faces; ++index) {
+            const double angle = 6.2831853071795864769 * static_cast<double>(index) /
+                                 static_cast<double>(faces);
+            arcmesh::MeshVertex rim;
+            rim.position = {centre.x + radius * std::cos(angle),
+                            centre.y + radius * std::sin(angle), centre.z};
+            rim.normal = {0.0, 0.0, 1.0};
+            mesh.vertices.push_back(rim);
+        }
+        for (std::size_t index = 0; index < faces; ++index) {
+            const std::uint32_t next =
+                base + 1 + static_cast<std::uint32_t>((index + 1) % faces);
+            mesh.triangles.push_back(
+                {base, base + 1 + static_cast<std::uint32_t>(index), next});
+        }
+    };
+
+    Mesh mesh;
+    addBox(mesh, {0.0, 0.0, 0.0}, 1.0);                  // largest: area 24
+    for (int index = 0; index < 3; ++index) {            // 12 faces, tiny area: debris
+        addBox(mesh, {4.0 + index, 0.0, 0.0}, 0.001);
+    }
+    addFan(mesh, {-4.0, 0.0, 0.0}, 0.5, 70);             // 70 faces, 3.3% area: kept
+    addFan(mesh, {-6.0, 0.0, 0.0}, 0.01, 100);           // 100 faces, tiny area: kept
+    addBox(mesh, {0.0, 4.0, 0.0}, 0.4);                  // 12 faces, 2.7% area: kept
+
+    const std::size_t facesBefore = mesh.triangles.size();
+    const std::size_t verticesBefore = mesh.vertices.size();
+    arcmesh::DebrisCleanupOptions options;
+    arcmesh::DebrisCleanupStats stats;
+    arcmesh::pruneDebrisComponents(mesh, options, &stats);
+    require(stats.componentsBefore == 7,
+            "debris cleanup: the fixture has seven components, got " +
+                std::to_string(stats.componentsBefore));
+    require(stats.removedComponents == 3,
+            "debris cleanup: exactly the three tiny boxes are removed, got " +
+                std::to_string(stats.removedComponents));
+    require(stats.removedFaces == 36,
+            "debris cleanup: three twelve-face boxes are removed");
+    require(stats.componentsAfter == 4, "debris cleanup: four components remain");
+    require(mesh.triangles.size() == facesBefore - 36,
+            "debris cleanup: removed faces are dropped");
+    require(mesh.vertices.size() == verticesBefore - 24,
+            "debris cleanup: removed-only vertices are dropped");
+    require(stats.removedArea > 0.0 && stats.removedArea < 1e-4,
+            "debris cleanup: removed area is recorded and tiny");
+    require(stats.largestArea > 23.9 && stats.largestArea < 24.1,
+            "debris cleanup: the largest box area is recorded");
+    const arcmesh::MeshAudit audit = arcmesh::auditMesh(mesh);
+    require(audit.components == 4, "debris cleanup: the compacted mesh has four components");
+    require(audit.largestComponentFaceFraction > 0.05,
+            "debris cleanup: the largest component is retained");
+
+    // Default options must not remove a real multi-component object when no
+    // component is both tiny by face count and tiny by area share.
+    Mesh conservative;
+    addBox(conservative, {0.0, 0.0, 0.0}, 1.0);
+    addBox(conservative, {4.0, 0.0, 0.0}, 0.5); // 75% of the largest area
+    const std::size_t conservativeFaces = conservative.triangles.size();
+    arcmesh::pruneDebrisComponents(conservative, options, &stats);
+    require(conservative.triangles.size() == conservativeFaces,
+            "debris cleanup: a material separate part is not removed");
+    require(stats.removedComponents == 0,
+            "debris cleanup: a material separate part is not counted as removed");
+
+    // Opt-in single-object retention: every non-largest component is removed even when it
+    // carries real faces and area; the largest component is retained unchanged.
+    Mesh keepLargest = conservative;
+    arcmesh::DebrisCleanupOptions keepOptions = options;
+    keepOptions.keepLargestOnly = true;
+    arcmesh::DebrisCleanupStats keepStats;
+    arcmesh::pruneDebrisComponents(keepLargest, keepOptions, &keepStats);
+    require(keepStats.componentsBefore == 2 && keepStats.componentsAfter == 1 &&
+                keepStats.removedComponents == 1,
+            "debris cleanup keep-largest: the material second part is removed");
+    require(keepLargest.triangles.size() == 12,
+            "debris cleanup keep-largest: only the largest box triangles remain");
+    const arcmesh::MeshAudit keptAudit = arcmesh::auditMesh(keepLargest);
+    require(keptAudit.components == 1 && keptAudit.largestComponentFaceFraction == 1.0,
+            "debris cleanup keep-largest: the compacted mesh is one component");
+    require(keepLargest.vertices.size() == 8,
+            "debris cleanup keep-largest: removed-only vertices are dropped");
+
+    // Byte-for-byte determinism on two copies.
+    Mesh first;
+    Mesh second;
+    for (Mesh* target : {&first, &second}) {
+        addBox(*target, {0.0, 0.0, 0.0}, 1.0);
+        addBox(*target, {4.0, 0.0, 0.0}, 0.001);
+        addFan(*target, {-4.0, 0.0, 0.0}, 0.5, 70);
+    }
+    arcmesh::pruneDebrisComponents(first, options, nullptr);
+    arcmesh::pruneDebrisComponents(second, options, nullptr);
+    require(first.vertices.size() == second.vertices.size() &&
+                first.triangles.size() == second.triangles.size(),
+            "debris cleanup: repeated cleanup has the same topology size");
+    for (std::size_t index = 0; index < first.vertices.size(); ++index) {
+        require(first.vertices[index].position.x == second.vertices[index].position.x &&
+                    first.vertices[index].position.y == second.vertices[index].position.y &&
+                    first.vertices[index].position.z == second.vertices[index].position.z,
+                "debris cleanup: retained vertices are copied byte-for-byte");
+    }
+    for (std::size_t index = 0; index < first.triangles.size(); ++index) {
+        require(first.triangles[index] == second.triangles[index],
+                "debris cleanup: retained triangle order is deterministic");
+    }
+
+    // A single-component mesh is untouched.
+    Mesh single;
+    addBox(single, {0.0, 0.0, 0.0}, 1.0);
+    const std::size_t singleFaces = single.triangles.size();
+    arcmesh::pruneDebrisComponents(single, options, &stats);
+    require(single.triangles.size() == singleFaces && stats.removedComponents == 0,
+            "debris cleanup: a single component is a no-op");
+}
+
 template <class Action>
 void run(std::string_view name, Action action)
 {
@@ -1000,7 +1943,18 @@ int main()
         run("huge offsets", testHugeOffsets);
         run("ply round trip", testPlyRoundTrip);
         run("free space policy", testFreeSpacePolicy);
+        run("shared face chord", testSharedFaceChord);
+        run("conflict-local triangulation", testConflictLocalTriangulation);
+        run("strict infeasible loop", testStrictInfeasibleLoop);
         run("validation", testValidation);
+        run("diagonal fan pinch", testDiagonalFanPinch);
+        run("diagonal fan connected control", testDiagonalFanConnectedControl);
+        run("diagonal fan unknown control", testDiagonalFanUnknownControl);
+        run("diagonal fan offset validation", testDiagonalFanOffsetValidation);
+        run("diagonal fan ordinary sphere", testDiagonalFanOrdinarySphere);
+        run("diagonal fan ply round trip", testDiagonalFanPlyRoundTrip);
+        run("component support", testComponentSupport);
+        run("debris cleanup", testDebrisCleanup);
         std::cout << "All marching cubes tests passed.\n";
         return 0;
     } catch (const std::exception& error) {

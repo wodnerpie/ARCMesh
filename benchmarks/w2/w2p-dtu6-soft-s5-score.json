@@ -1,0 +1,118 @@
+{
+  "mesh": "runs/w2p-dtu6-soft-s5-0054/mesh.ply",
+  "truth": "data/dtu-mvs-scan6-rect-w2dev/truth",
+  "units": "mm",
+  "alignment": "sim3 camera-center fit native->reference (Umeyama/Horn, positive scale, det(R)=+1), mesh vertices transformed after inference only",
+  "sim3_alignment": {
+    "method": "Umeyama scale + Horn quaternion on common registered camera centers (identical fit to tools/sfm_score.cpp); positive scale, det(R)=+1",
+    "n_cameras": 12,
+    "cameras": [
+      "view-001.png",
+      "view-005.png",
+      "view-009.png",
+      "view-013.png",
+      "view-017.png",
+      "view-021.png",
+      "view-025.png",
+      "view-029.png",
+      "view-033.png",
+      "view-037.png",
+      "view-041.png",
+      "view-045.png"
+    ],
+    "scale": 270.1507616770911,
+    "det_R": 1.0000000000000002,
+    "rotation": [
+      [
+        0.41287289962684826,
+        0.6674581612067655,
+        -0.6197060365949343
+      ],
+      [
+        -0.7750576633046732,
+        0.6148317523831761,
+        0.14583392888533442
+      ],
+      [
+        0.4783529944574596,
+        0.4200970355762065,
+        0.7711659311676478
+      ]
+    ],
+    "translation": [
+      416.593549101847,
+      -105.65802091606517,
+      141.56788217242453
+    ],
+    "center_residuals": [
+      2.3255795332235163,
+      2.2654926190421416,
+      1.5353671720597653,
+      3.291767483864469,
+      1.8016263518872602,
+      2.427734061937957,
+      1.003885806984915,
+      5.792086914367982,
+      2.049446702716971,
+      1.5418631904791225,
+      1.1647701885636483,
+      3.8774561343994374
+    ],
+    "center_residual_median": 2.2654926190421416,
+    "center_residual_max": 5.792086914367982,
+    "native_model": "runs/w1-supervisor-final-dtu6-gpu1",
+    "reference_model": "data/dtu-mvs-scan6-rect-w2dev/model"
+  },
+  "proxy": "predeclared NON-OFFICIAL dev proxy; ObsMask 3D mask NOT applied (official accuracy requires it); ground-plane filter applied for completeness per official convention; no fit to GT",
+  "mesh_sampled_area_mm2": 138549.19850134006,
+  "completeness": {
+    "n": 2993,
+    "source": "stl points above Plane1 ground plane, exact point-to-triangle (BVH, no cap), censored > cap-mm",
+    "cap_mm": 60.0,
+    "mean": 4.447676227126972,
+    "median": 2.8095674025940705,
+    "p90": 9.377342142147313,
+    "p95": 13.785608582634323,
+    "max": 58.195863882203206,
+    "censored_over_cap": 7,
+    "total": 3000
+  },
+  "accuracy": {
+    "n": 3000,
+    "source": "area-weighted mesh samples to nearest stl point (grid + expanding rings), censored if beyond ring cap",
+    "mean": 3.444057816994866,
+    "median": 2.50698686324912,
+    "p90": 7.712941181036767,
+    "p95": 8.358084224045008,
+    "max": 27.4742060683285,
+    "censored_over_cap": 0,
+    "total": 3000
+  },
+  "fscore_mm": {
+    "1.0": {
+      "tau_mm": 1.0,
+      "precision": 0.21666666666666667,
+      "recall_all_samples": 0.21533333333333332,
+      "f": 0.21599794238683126
+    },
+    "2.0": {
+      "tau_mm": 2.0,
+      "precision": 0.42233333333333334,
+      "recall_all_samples": 0.41633333333333333,
+      "f": 0.41931187069422365
+    },
+    "5.0": {
+      "tau_mm": 5.0,
+      "precision": 0.7166666666666667,
+      "recall_all_samples": 0.7583333333333333,
+      "f": 0.7369114877589453
+    },
+    "20.0": {
+      "tau_mm": 20.0,
+      "precision": 0.999,
+      "recall_all_samples": 0.9663333333333334,
+      "f": 0.9823951831750339
+    }
+  },
+  "seed": 12345
+}

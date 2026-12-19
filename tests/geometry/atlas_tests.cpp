@@ -1032,6 +1032,205 @@ void testDegenerateTrianglesValidator()
             "degenerate: the report carries the count, said: " + report);
 }
 
+// Hand-built layout in a 64x64 atlas (texel coordinates in `pool`), shaped so
+// every validateAtlas rule holds except possibly the within-chart overlap
+// rule: shared edges and vertex touches pass, positive-area intersections of
+// two UV triangles in one chart are rejected naming the overlap.
+AtlasLayout handLayout(const std::vector<std::pair<double, double>>& pool,
+                       const std::vector<std::array<std::uint32_t, 3>>& tris)
+{
+    AtlasLayout layout;
+    layout.width = 64;
+    layout.height = 64;
+    layout.requestedAtlasSize = 64;
+    layout.gutter = 4;
+    layout.texelsPerUnit = 1.0;
+    for (std::size_t i = 0; i < pool.size(); ++i) {
+        arcmesh::AtlasVertex vertex;
+        vertex.sourceVertex = static_cast<std::uint32_t>(i);
+        vertex.uv = {static_cast<float>(pool[i].first / 64.0),
+                     static_cast<float>(pool[i].second / 64.0)};
+        layout.vertices.push_back(vertex);
+    }
+    double rectArea = 0.0;
+    for (std::size_t slot = 0; slot < tris.size(); ++slot) {
+        layout.triangles.push_back(tris[slot]);
+        layout.chartTriangles.push_back(static_cast<std::uint32_t>(slot));
+        layout.sourceChart.push_back(0);
+        const double x0 = static_cast<double>(layout.vertices[tris[slot][0]].uv.u) * 64.0;
+        const double y0 = static_cast<double>(layout.vertices[tris[slot][0]].uv.v) * 64.0;
+        const double x1 = static_cast<double>(layout.vertices[tris[slot][1]].uv.u) * 64.0;
+        const double y1 = static_cast<double>(layout.vertices[tris[slot][1]].uv.v) * 64.0;
+        const double x2 = static_cast<double>(layout.vertices[tris[slot][2]].uv.u) * 64.0;
+        const double y2 = static_cast<double>(layout.vertices[tris[slot][2]].uv.v) * 64.0;
+        const double area = std::fabs(0.5 * ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)));
+        layout.triangleArea.push_back(static_cast<float>(area));
+        rectArea += area;
+    }
+    AtlasChart chart;
+    chart.firstTriangle = 0;
+    chart.triangleCount = static_cast<std::uint32_t>(tris.size());
+    chart.rect = {4, 4, 56, 56};
+    chart.worldArea = rectArea;
+    chart.texelArea = 56.0 * 56.0;
+    layout.charts.push_back(chart);
+    layout.coverage = 3136.0 / 4096.0;
+    layout.charting.charts = 1;
+    layout.charting.maxChartTriangles = static_cast<std::uint32_t>(tris.size());
+    layout.charting.meanChartTriangles = static_cast<double>(tris.size());
+    ++layout.charting.histogram[tris.size() <= 3 ? 1 : 2];
+    return layout;
+}
+
+void testWithinChartOverlapValidation()
+{
+    const auto clean = [](const std::vector<std::pair<double, double>>& pool,
+                          const std::vector<std::array<std::uint32_t, 3>>& tris,
+                          std::string_view label) {
+        requireValid(handLayout(pool, tris), label);
+    };
+    const auto overlaps = [](const std::vector<std::pair<double, double>>& pool,
+                             const std::vector<std::array<std::uint32_t, 3>>& tris,
+                             std::string_view label) {
+        const AtlasLayout layout = handLayout(pool, tris);
+        std::string error;
+        require(!arcmesh::validateAtlas(layout, &error),
+                std::string(label) + ": a positive-area UV overlap must be rejected");
+        require(error.find("overlap") != std::string::npos,
+                std::string(label) + ": the rejection names the overlap, said: " + error);
+    };
+    clean({{8, 8}, {24, 8}, {24, 24}, {8, 24}}, {{0, 1, 3}, {1, 2, 3}}, "overlap: shared edge");
+    clean({{8, 8}, {20, 8}, {8, 20}, {32, 20}, {20, 20}}, {{0, 1, 2}, {1, 3, 4}},
+          "overlap: vertex touch");
+    clean({{8, 8}, {40, 8}, {8, 40}, {16, 16}, {24, 24}}, {{0, 1, 2}, {3, 3, 4}},
+          "overlap: repeated-vertex zero-area triangle");
+    overlaps({{8, 8}, {32, 8}, {8, 32}}, {{0, 1, 2}, {0, 1, 2}}, "overlap: identical");
+    overlaps({{8, 8}, {40, 8}, {8, 40}, {16, 16}, {24, 16}, {16, 24}}, {{0, 1, 2}, {3, 4, 5}},
+             "overlap: nested");
+    overlaps({{8, 16}, {40, 16}, {24, 40}, {24, 8}, {40, 40}, {8, 40}}, {{0, 1, 2}, {3, 4, 5}},
+             "overlap: crossing");
+    overlaps({{8, 8}, {40, 8}, {8, 40}, {20, 20}, {20.5, 20}, {20, 20.5}}, {{0, 1, 2}, {3, 4, 5}},
+             "overlap: sub-texel nested");
+    overlaps({{8, 8}, {40, 8}, {8, 40}, {16, 16}, {64, 0}, {0, 64}}, {{0, 1, 2}, {3, 4, 5}},
+             "overlap: vertex on edge");
+    overlaps({{8, 8}, {32, 8}, {8, 32}, {16, 8}, {40, 8}, {16, 24}}, {{0, 1, 2}, {3, 4, 5}},
+             "overlap: partial edge same side");
+    // Two disjoint overlapping pairs in one chart: the identical pair holds
+    // slots 0-1 but the nested pair sits at smaller minX, so the sweep
+    // (and its banded fast path) must report slots 2 and 3 first.
+    {
+        const AtlasLayout layout = handLayout(
+            {{36, 36}, {56, 36}, {36, 56}, {8, 8}, {32, 8}, {8, 32}, {12, 12}, {20, 12}, {12, 20}},
+            {{0, 1, 2}, {0, 1, 2}, {3, 4, 5}, {6, 7, 8}});
+        std::string error;
+        require(!arcmesh::validateAtlas(layout, &error),
+                "overlap: two pairs must be rejected");
+        require(error.find("slots 2 and 3") != std::string::npos,
+                "overlap: the first hit in sweep order is slots 2 and 3, said: " + error);
+    }
+}
+
+// A two-turn helicoid projects successive turns onto the same footprint with
+// every triangle keeping positive projected area, so only the pairwise
+// overlap test can see the fold. The builder must split it into overlapping-
+// free charts (counted in overlapSplits); a flat grid must not split at all.
+void testOverlapFreeCharts()
+{
+    constexpr std::uint32_t kTheta = 64;
+    constexpr std::uint32_t kRadial = 10;
+    const double turns = 4.0 * 3.14159265358979323846;
+    const double pitch = 2.0 / turns;
+    Mesh helicoid;
+    const auto point = [pitch, turns](std::uint32_t i, std::uint32_t j) {
+        const double theta = turns * static_cast<double>(i) / kTheta;
+        const double r = 0.3 + 1.0 * static_cast<double>(j) / kRadial;
+        return std::pair<Vec3, Vec3>{{r * std::cos(theta), r * std::sin(theta), pitch * theta},
+                                     arcmesh::normalized(Vec3{pitch * std::sin(theta),
+                                                              -pitch * std::cos(theta), r})};
+    };
+    for (std::uint32_t i = 0; i <= kTheta; ++i) {
+        for (std::uint32_t j = 0; j <= kRadial; ++j) {
+            const auto [position, normal] = point(i, j);
+            helicoid.vertices.push_back({position, normal, 1.0f});
+        }
+    }
+    const auto index = [kRadial](std::uint32_t i, std::uint32_t j) { return i * (kRadial + 1) + j; };
+    const auto addTriOriented = [&helicoid, pitch](std::uint32_t a, std::uint32_t b,
+                                                   std::uint32_t c) {
+        std::array<std::uint32_t, 3> tri = {a, b, c};
+        const Vec3 centroid = (helicoid.vertices[a].position + helicoid.vertices[b].position +
+                               helicoid.vertices[c].position) /
+                              3.0;
+        const Vec3 geometric = arcmesh::cross(helicoid.vertices[b].position - helicoid.vertices[a].position,
+                                              helicoid.vertices[c].position - helicoid.vertices[a].position);
+        const double theta = std::atan2(centroid.y, centroid.x);
+        const double r = std::hypot(centroid.x, centroid.y);
+        const Vec3 wanted{pitch * std::sin(theta), -pitch * std::cos(theta), r};
+        if (arcmesh::dot(geometric, wanted) < 0.0) {
+            std::swap(tri[1], tri[2]);
+        }
+        helicoid.triangles.push_back(tri);
+    };
+    for (std::uint32_t i = 0; i < kTheta; ++i) {
+        for (std::uint32_t j = 0; j < kRadial; ++j) {
+            const std::uint32_t a = index(i, j);
+            const std::uint32_t b = index(i + 1, j);
+            const std::uint32_t c = index(i + 1, j + 1);
+            const std::uint32_t d = index(i, j + 1);
+            addTriOriented(a, b, c);
+            addTriOriented(a, c, d);
+        }
+    }
+    AtlasOptions options;
+    options.targetAtlasSize = 256;
+    options.gutter = 4;
+    const AtlasLayout folded = arcmesh::buildAtlas(helicoid, options);
+    requireUsable(folded, helicoid, "overlap builder: helicoid");
+    // Exact pins (atlas-perf-scale): the fast paths must not move a single
+    // acceptance decision on this mesh — chart count, split reasons and
+    // merge outcomes are all observable in the report.
+    require(folded.charts.size() == 12,
+            "overlap builder: the helicoid pins at 12 charts, got " +
+                std::to_string(folded.charts.size()));
+    require(folded.charting.overlapSplits == 4,
+            "overlap builder: the helicoid pins at 4 overlap splits, got " +
+                std::to_string(folded.charting.overlapSplits));
+    require(folded.charting.merged == 98,
+            "overlap builder: the helicoid pins at 98 merges, got " +
+                std::to_string(folded.charting.merged));
+    require(folded.charting.mergeRefusals == 14,
+            "overlap builder: the helicoid pins at 14 merge refusals, got " +
+                std::to_string(folded.charting.mergeRefusals));
+    require(folded.charts.size() > 1, "overlap builder: the helicoid must split into several charts");
+    require(folded.charting.overlapSplits > 0,
+            "overlap builder: the helicoid splits must be counted as overlap splits, got " +
+                std::to_string(folded.charting.overlapSplits));
+
+    MeshBuilder grid;
+    constexpr std::uint32_t kGrid = 12;
+    std::vector<std::uint32_t> ids;
+    for (std::uint32_t row = 0; row <= kGrid; ++row) {
+        for (std::uint32_t column = 0; column <= kGrid; ++column) {
+            ids.push_back(grid.add({static_cast<double>(column) * 0.25,
+                                    static_cast<double>(row) * 0.25, 0.0}));
+        }
+    }
+    for (std::uint32_t row = 0; row < kGrid; ++row) {
+        for (std::uint32_t column = 0; column < kGrid; ++column) {
+            const std::uint32_t a = ids[row * (kGrid + 1) + column];
+            const std::uint32_t b = a + 1;
+            const std::uint32_t c = a + kGrid + 1;
+            const std::uint32_t d = c + 1;
+            grid.quad(a, b, c, d);
+        }
+    }
+    const AtlasLayout flat = arcmesh::buildAtlas(grid.mesh, options);
+    requireUsable(flat, grid.mesh, "overlap builder: flat grid");
+    require(flat.charting.overlapSplits == 0,
+            "overlap builder: a flat grid has no overlap splits, got " +
+                std::to_string(flat.charting.overlapSplits));
+}
+
 // The two strings a layout exposes for a log line go into a JSON string, so they must not
 // carry a double quote or a backslash: those are the two characters a writer that does not
 // escape turns into an unparseable report, and the empty string on both sides of a stray
@@ -1169,6 +1368,62 @@ void testValidatorRejectsBrokenLayouts()
     });
 }
 
+// Rectangle-pair failures are reported in (chart, chart) lexicographic
+// order however they are enumerated internally (atlas-perf-scale x-sweep):
+// with two overlapping pairs the earlier pair is named, with only the later
+// pair broken it is named, and a gutter violation on the earlier pair beats
+// an overlap on the later one.
+void testValidatorRectangleOrder()
+{
+    const Mesh mesh = unitCube();
+    AtlasOptions options;
+    options.minChartTriangles = 1; // several charts to corrupt
+    const AtlasLayout clean = arcmesh::buildAtlas(mesh, options);
+    require(clean.charts.size() >= 4, "rect order: the cube gives several charts to corrupt");
+    requireValid(clean, "rect order");
+
+    const auto expectNamed = [&clean](AtlasLayout layout, const char* pairText,
+                                      const char* kindText, std::string_view label) {
+        std::string error;
+        require(!arcmesh::validateAtlas(layout, &error),
+                std::string(label) + ": the corrupt layout must be rejected");
+        require(error.find(pairText) != std::string::npos,
+                std::string(label) + ": the first failing pair is named, said: " + error);
+        require(error.find(kindText) != std::string::npos,
+                std::string(label) + ": the failure kind is named, said: " + error);
+        (void)clean;
+    };
+
+    {
+        AtlasLayout layout = clean;
+        layout.charts[1].rect[0] = layout.charts[0].rect[0];
+        layout.charts[1].rect[1] = layout.charts[0].rect[1];
+        layout.charts[3].rect[0] = layout.charts[2].rect[0];
+        layout.charts[3].rect[1] = layout.charts[2].rect[1];
+        expectNamed(layout, "chart 0 and chart 1", "rectangles overlap",
+                    "rect order: two overlapping pairs");
+    }
+    {
+        AtlasLayout layout = clean;
+        layout.charts[3].rect[0] = layout.charts[2].rect[0];
+        layout.charts[3].rect[1] = layout.charts[2].rect[1];
+        expectNamed(layout, "chart 2 and chart 3", "rectangles overlap",
+                    "rect order: only the later pair overlaps");
+    }
+    {
+        AtlasLayout layout = clean;
+        layout.charts[1].rect[0] = layout.charts[0].rect[0] + layout.charts[0].rect[2] + 1;
+        layout.charts[1].rect[1] = layout.charts[0].rect[1];
+        layout.charts[3].rect[0] = layout.charts[2].rect[0];
+        layout.charts[3].rect[1] = layout.charts[2].rect[1];
+        require(layout.charts[1].rect[0] + layout.charts[1].rect[2] + layout.gutter <=
+                    layout.width,
+                "rect order: the gutter-corrupt chart stays inside the atlas");
+        expectNamed(layout, "chart 0 and chart 1", "gutter",
+                    "rect order: gutter pair beats later overlap");
+    }
+}
+
 void testInvalidInput()
 {
     Mesh mesh = unitCube();
@@ -1249,7 +1504,10 @@ int main()
         run("requested density does not fit", testRequestedDensityDoesNotFit);
         run("uniform texel density", testUniformDensity);
         run("determinism", testDeterminism);
+        run("within-chart UV overlap validation", testWithinChartOverlapValidation);
+        run("overlap-free builder charts", testOverlapFreeCharts);
         run("validator rejects broken layouts", testValidatorRejectsBrokenLayouts);
+        run("validator rectangle order", testValidatorRectangleOrder);
         run("invalid input", testInvalidInput);
         run("noisy sphere", testNoisySphere);
         run("distortion at every atlas size", testDistortionAtEveryAtlasSize);

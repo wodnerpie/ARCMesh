@@ -148,6 +148,37 @@ Vec2 rampUvAtPixel(double pixelX, double pixelY, const Camera& camera)
     return {(worldX + 2.0) / 4.0, (worldY + 1.0) / 2.0};
 }
 
+// Independent radial undistortion: solves n * (1 + k1 |n|^2) = d by Newton
+// iteration (Jacobian (1 + k1 r^2) I + 2 k1 n n^T). The residual of the returned
+// point is reported so a test can require the solve itself to be exact.
+Vec2 undistortRadial(double distortedX, double distortedY, double k1, double& residual)
+{
+    double nx = distortedX;
+    double ny = distortedY;
+    for (int iteration = 0; iteration < 80; ++iteration) {
+        const double radius2 = nx * nx + ny * ny;
+        const double radial = 1.0 + k1 * radius2;
+        const double residualX = nx * radial - distortedX;
+        const double residualY = ny * radial - distortedY;
+        const double j00 = radial + 2.0 * k1 * nx * nx;
+        const double j01 = 2.0 * k1 * nx * ny;
+        const double j11 = radial + 2.0 * k1 * ny * ny;
+        const double determinant = j00 * j11 - j01 * j01;
+        require(std::fabs(determinant) > 1e-15, "Independent undistortion must not be singular.");
+        const double stepX = (residualX * j11 - residualY * j01) / determinant;
+        const double stepY = (residualY * j00 - residualX * j01) / determinant;
+        nx -= stepX;
+        ny -= stepY;
+        if (std::fabs(stepX) + std::fabs(stepY) < 1e-15) {
+            break;
+        }
+    }
+    const double radius2 = nx * nx + ny * ny;
+    const double radial = 1.0 + k1 * radius2;
+    residual = std::fabs(nx * radial - distortedX) + std::fabs(ny * radial - distortedY);
+    return {nx, ny};
+}
+
 // Screen-space affine (no perspective divide) UV at a pixel centre, the value a
 // naive rasteriser would produce; used only to show the test discriminates.
 Vec2 affineUvAtPixel(const Mesh& mesh, const AtlasLayout& layout, const Camera& camera,
@@ -231,12 +262,14 @@ void testSharedEdgeCoveredOnce()
     require(forward.coverage == backward.coverage,
             "Reversing triangle order must not change coverage.");
 
+    // The shared edge is the a-c diagonal (y = x in screen coordinates); the
+    // integer centres (0, 0) .. (7, 7) lie exactly on it.
     std::size_t onDiagonal = 0;
     for (std::uint32_t y = 0; y < 8; ++y) {
         for (std::uint32_t x = 0; x < 8; ++x) {
-            const double centreX = x + 0.5;
-            const double centreY = y + 0.5;
-            onDiagonal += std::fabs(centreX + centreY - 8.0) < 1e-12 ? 1 : 0;
+            const double centreX = static_cast<double>(x);
+            const double centreY = static_cast<double>(y);
+            onDiagonal += std::fabs(centreX - centreY) < 1e-12 ? 1 : 0;
         }
     }
     require(onDiagonal == 8, "The setup must put eight pixel centres exactly on the shared edge.");
@@ -293,7 +326,7 @@ void testPerspectiveCorrectUv()
     const RenderedView view = arcmesh::renderTextured(mesh, layout, texture, camera);
     require(coverageCount(view) > 20, "The tilted quad must cover a useful patch of pixels.");
 
-    const double samples[3][2] = {{30.5, 31.5}, {32.5, 33.5}, {28.5, 32.5}};
+    const double samples[3][2] = {{30.0, 31.0}, {32.0, 33.0}, {28.0, 32.0}};
     double worstPerspective = 0.0;
     double worstAffineGap = 0.0;
     for (const auto& sample : samples) {
@@ -469,6 +502,59 @@ void testUntexturedShading()
               << ") at intensity " << intensity << '\n';
 }
 
+void testSurfaceNormalsRender()
+{
+    // Camera rotated 35 degrees about y; quad sits in the camera frame at z = 3
+    // facing the camera, so its camera-frame normal is (0, 0, -1) everywhere.
+    const double radians = 35.0 * kPi / 180.0;
+    arcmesh::Mat3 rotation;
+    rotation.at(0, 0) = std::cos(radians);
+    rotation.at(0, 1) = 0.0;
+    rotation.at(0, 2) = std::sin(radians);
+    rotation.at(1, 0) = 0.0;
+    rotation.at(1, 1) = 1.0;
+    rotation.at(1, 2) = 0.0;
+    rotation.at(2, 0) = -std::sin(radians);
+    rotation.at(2, 1) = 0.0;
+    rotation.at(2, 2) = std::cos(radians);
+    Camera camera = squareCamera(64, 64, 8.0);
+    camera.worldToCamera.rotation = rotation;
+    camera.worldToCamera.translation = {0.0, 0.0, 0.0};
+    const auto toWorld = [&rotation](const Vec3& cameraPoint) {
+        return Vec3{
+            rotation.at(0, 0) * cameraPoint.x + rotation.at(1, 0) * cameraPoint.y +
+                rotation.at(2, 0) * cameraPoint.z,
+            rotation.at(0, 1) * cameraPoint.x + rotation.at(1, 1) * cameraPoint.y +
+                rotation.at(2, 1) * cameraPoint.z,
+            rotation.at(0, 2) * cameraPoint.x + rotation.at(1, 2) * cameraPoint.y +
+                rotation.at(2, 2) * cameraPoint.z};
+    };
+    const Vec3 worldNormal = toWorld({0.0, 0.0, -1.0});
+    const Mesh plane = arcmesh::testkit::quadMesh(
+        toWorld({-2.0, -2.0, 3.0}), toWorld({2.0, -2.0, 3.0}), toWorld({2.0, 2.0, 3.0}),
+        toWorld({-2.0, 2.0, 3.0}), worldNormal);
+    const RenderedView normals = arcmesh::renderSurfaceNormals(plane, camera);
+    const RenderedView lit = arcmesh::renderUntextured(plane, camera);
+    require(normals.coverage == lit.coverage, "Surface normals share the untextured coverage.");
+    require(normals.depth == lit.depth, "Surface normals share the untextured depth buffer.");
+    std::size_t checked = 0;
+    for (std::uint32_t y = 0; y < normals.height; ++y) {
+        for (std::uint32_t x = 0; x < normals.width; ++x) {
+            const std::size_t index = static_cast<std::size_t>(y) * normals.width + x;
+            if (normals.coverage[index] == 0) {
+                continue;
+            }
+            ++checked;
+            const float expected[3] = {0.0f, 0.0f, -1.0f};
+            requireColour(normals, x, y, expected, 2e-6,
+                          "Surface normals are unit camera-frame normals, unlit");
+        }
+    }
+    require(checked > 50, "The rotated quad must cover a measurable patch.");
+    std::cout << "  surface normals: " << checked
+              << " covered pixels carry camera-frame (0, 0, -1) unlit\n";
+}
+
 void testDistortedCameraMatchesPinhole()
 {
     const Mesh mesh = tiltedRampMesh();
@@ -500,8 +586,8 @@ void testDistortedCameraMatchesPinhole()
             if (distorted.coverage[index] == 0) {
                 continue;
             }
-            const double distortedX = (x + 0.5 - barrel.intrinsics.cx) / barrel.intrinsics.fx;
-            const double distortedY = (y + 0.5 - barrel.intrinsics.cy) / barrel.intrinsics.fy;
+            const double distortedX = (static_cast<double>(x) - barrel.intrinsics.cx) / barrel.intrinsics.fx;
+            const double distortedY = (static_cast<double>(y) - barrel.intrinsics.cy) / barrel.intrinsics.fy;
             double nx = distortedX;
             double ny = distortedY;
             for (int iteration = 0; iteration < 40; ++iteration) {
@@ -526,6 +612,241 @@ void testDistortedCameraMatchesPinhole()
     std::cout << "  distortion: zero-coefficient model identical to pinhole, k1 = -0.2 worst UV "
                  "error "
               << worst << " over " << compared << " pixels\n";
+}
+
+// Integer centres on a non-square, off-axis pinhole camera and on its
+// half-pixel-resized children (scaledIntrinsics x0.5 and x2): every interior
+// pixel's colour must be the analytic ramp UV on the integer ray and its depth
+// the analytic camera z, and pixels whose ray misses the quad by a margin must
+// stay uncovered.
+void testIntegerCentresNonSquareOffAxisAndResized()
+{
+    const Mesh mesh = tiltedRampMesh();
+    const AtlasLayout layout = arcmesh::testkit::planarAtlas(mesh, 128);
+    const Texture texture = rampTexture(128);
+    Camera base = unitScaleCamera(96, 48);
+    base.intrinsics.fx = 37.5;
+    base.intrinsics.fy = 53.25;
+    base.intrinsics.cx = 39.75;
+    base.intrinsics.cy = 19.25;
+    const Camera variants[3] = {
+        base,
+        [] {
+            Camera camera = unitScaleCamera(48, 24);
+            arcmesh::Intrinsics intrinsics;
+            intrinsics.fx = 37.5;
+            intrinsics.fy = 53.25;
+            intrinsics.cx = 39.75;
+            intrinsics.cy = 19.25;
+            camera.intrinsics = arcmesh::scaledIntrinsics(intrinsics, 0.5);
+            return camera;
+        }(),
+        [] {
+            Camera camera = unitScaleCamera(192, 96);
+            arcmesh::Intrinsics intrinsics;
+            intrinsics.fx = 37.5;
+            intrinsics.fy = 53.25;
+            intrinsics.cx = 39.75;
+            intrinsics.cy = 19.25;
+            camera.intrinsics = arcmesh::scaledIntrinsics(intrinsics, 2.0);
+            return camera;
+        }(),
+    };
+    const char* names[3] = {"96x48", "48x24 (x0.5)", "192x96 (x2)"};
+    for (int variant = 0; variant < 3; ++variant) {
+        const Camera& camera = variants[variant];
+        const RenderedView view = arcmesh::renderTextured(mesh, layout, texture, camera);
+        double worstColour = 0.0;
+        double worstDepthRel = 0.0;
+        std::size_t compared = 0;
+        for (std::uint32_t y = 0; y < view.height; ++y) {
+            for (std::uint32_t x = 0; x < view.width; ++x) {
+                const Vec2 expected = rampUvAtPixel(static_cast<double>(x), static_cast<double>(y), camera);
+                const std::size_t index = static_cast<std::size_t>(y) * view.width + x;
+                if (expected.x >= 0.02 && expected.x <= 0.98 && expected.y >= 0.02 &&
+                    expected.y <= 0.98) {
+                    require(view.coverage[index] != 0,
+                            "An interior integer ray must be covered on every camera variant.");
+                    worstColour = std::max(worstColour, std::fabs(view.rgb[index * 3 + 0] - expected.x));
+                    worstColour = std::max(worstColour, std::fabs(view.rgb[index * 3 + 1] - expected.y));
+                    const double dx = (static_cast<double>(x) - camera.intrinsics.cx) / camera.intrinsics.fx;
+                    const double expectedDepth = 4.0 / (1.0 - 0.5 * dx);
+                    worstDepthRel = std::max(worstDepthRel,
+                                             std::fabs(view.depth[index] - expectedDepth) / expectedDepth);
+                    ++compared;
+                } else if (expected.x < -0.02 || expected.x > 1.02 || expected.y < -0.02 ||
+                           expected.y > 1.02) {
+                    require(view.coverage[index] == 0,
+                            "A ray missing the quad by a margin must stay uncovered.");
+                }
+            }
+        }
+        require(compared > 80, "Each camera variant must compare a useful interior patch.");
+        require(worstColour < 2e-3,
+                "Rendered UV must match the analytic integer-ray UV on non-square/resized cameras.");
+        require(worstDepthRel < 1e-5,
+                "Rendered depth must match the analytic camera z on non-square/resized cameras.");
+        std::cout << "  integer centres " << names[variant] << ": worst UV error " << worstColour
+                  << ", worst depth rel error " << worstDepthRel << " over " << compared
+                  << " interior pixels\n";
+    }
+}
+
+// Edge-of-frame distortion: a subpixel triangle centred on the undistorted ray
+// of an edge pixel. For barrel distortion (k1 < 0) that ray's pinhole-space
+// position lies beyond the last pixel centre, so the triangle's whole
+// pinhole bounding box is outside the image extent; for pincushion
+// distortion (k1 > 0) the ray lies well inside the frame while the pixel
+// index is at the border. Neither may be clipped by the screen bounding box.
+void testDistortedEdgeOfFrameTriangles()
+{
+    struct Case {
+        const char* name;
+        std::uint32_t width;
+        std::uint32_t height;
+        double focal;
+        double k1;
+        std::uint32_t pixelX;
+        std::uint32_t pixelY;
+        bool barrelBeyondExtent;
+    };
+    const Case cases[2] = {
+        {"barrel k1=-0.35 f=64 pixel (63,31)", 64, 64, 64.0, -0.35, 63, 31, true},
+        {"pincushion k1=+0.45 f=32 pixel (0,31)", 64, 64, 32.0, 0.45, 0, 31, false},
+    };
+    for (const Case& testCase : cases) {
+        Camera camera = unitScaleCamera(testCase.width, testCase.height);
+        camera.intrinsics.model = CameraModel::radialTangential;
+        camera.intrinsics.fx = testCase.focal;
+        camera.intrinsics.fy = testCase.focal;
+        camera.intrinsics.cx = 0.5 * (static_cast<double>(testCase.width) - 1.0);
+        camera.intrinsics.cy = 0.5 * (static_cast<double>(testCase.height) - 1.0);
+        camera.intrinsics.k1 = testCase.k1;
+        const double distortedX = (static_cast<double>(testCase.pixelX) - camera.intrinsics.cx) /
+                                  camera.intrinsics.fx;
+        const double distortedY = (static_cast<double>(testCase.pixelY) - camera.intrinsics.cy) /
+                                  camera.intrinsics.fy;
+        double residual = 0.0;
+        const Vec2 normalised =
+            undistortRadial(distortedX, distortedY, testCase.k1, residual);
+        require(residual < 1e-12, "The independent edge-ray solve must be exact.");
+        const double qx = camera.intrinsics.fx * normalised.x + camera.intrinsics.cx;
+        const double qy = camera.intrinsics.fy * normalised.y + camera.intrinsics.cy;
+        const double displacementX = qx - static_cast<double>(testCase.pixelX);
+        if (testCase.barrelBeyondExtent) {
+            require(qx > static_cast<double>(testCase.width) - 1.0,
+                    "The barrel edge ray must lie beyond the last pixel centre in pinhole space.");
+            require(displacementX > 3.0, "The barrel edge displacement must exceed three pixels.");
+        } else {
+            require(qx > 5.0 && displacementX > 5.0,
+                    "The pincushion edge ray must lie well inside the frame, far from its pixel index.");
+        }
+        // Quantify the camera's whole displacement range over converged pixels.
+        double rangeMinX = 0.0;
+        double rangeMaxX = 0.0;
+        bool rangeSeen = false;
+        for (std::uint32_t y = 0; y < testCase.height; ++y) {
+            for (std::uint32_t x = 0; x < testCase.width; ++x) {
+                double pixelResidual = 0.0;
+                const Vec2 pixelNormalised = undistortRadial(
+                    (static_cast<double>(x) - camera.intrinsics.cx) / camera.intrinsics.fx,
+                    (static_cast<double>(y) - camera.intrinsics.cy) / camera.intrinsics.fy,
+                    testCase.k1, pixelResidual);
+                if (pixelResidual > 1e-9) {
+                    continue;
+                }
+                const double offset = camera.intrinsics.fx * pixelNormalised.x + camera.intrinsics.cx -
+                                      static_cast<double>(x);
+                rangeMinX = rangeSeen ? std::min(rangeMinX, offset) : offset;
+                rangeMaxX = rangeSeen ? std::max(rangeMaxX, offset) : offset;
+                rangeSeen = true;
+            }
+        }
+        require(rangeSeen, "The edge camera must have converged pixels.");
+        // Subpixel triangle (0.6 px across in pinhole space) at depth 2 on the ray.
+        const double depth = 2.0;
+        const double halfWorld = 0.3 * depth / testCase.focal;
+        const Vec3 centre{normalised.x * depth, normalised.y * depth, depth};
+        Mesh mesh;
+        mesh.vertices.push_back({centre + Vec3{-halfWorld, -halfWorld, 0.0}, {0.0, 0.0, -1.0}, 1.0f});
+        mesh.vertices.push_back({centre + Vec3{halfWorld, -halfWorld, 0.0}, {0.0, 0.0, -1.0}, 1.0f});
+        mesh.vertices.push_back({centre + Vec3{0.0, halfWorld, 0.0}, {0.0, 0.0, -1.0}, 1.0f});
+        mesh.triangles.push_back({0, 1, 2});
+        double minScreenX = 0.0;
+        double maxScreenX = 0.0;
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const Vec3& vertex = mesh.vertices[corner].position;
+            const double screenX = camera.intrinsics.fx * (vertex.x / vertex.z) + camera.intrinsics.cx;
+            if (corner == 0) {
+                minScreenX = screenX;
+                maxScreenX = screenX;
+            } else {
+                minScreenX = std::min(minScreenX, screenX);
+                maxScreenX = std::max(maxScreenX, screenX);
+            }
+        }
+        require(maxScreenX - minScreenX < 1.0, "The edge triangle must be subpixel in pinhole space.");
+        RasterOptions options;
+        options.backfaceCull = false;
+        const RenderedView view = arcmesh::renderUntextured(mesh, camera, options);
+        const std::size_t index = static_cast<std::size_t>(testCase.pixelY) * view.width + testCase.pixelX;
+        require(view.coverage[index] != 0,
+                "The edge pixel whose ray hits the subpixel triangle must be covered.");
+        require(coverageCount(view) == 1,
+                "Only the edge pixel on the subpixel triangle ray may be covered.");
+        requireNear(view.depth[index], depth, 1e-5 * depth,
+                    "The edge triangle depth must be the analytic camera z.");
+        std::cout << "  distorted edge " << testCase.name << ": ray q=(" << qx << ", " << qy
+                  << "), displacement x " << displacementX << " px, converged displacement range ["
+                  << rangeMinX << ", " << rangeMaxX << "] px, triangle pinhole x span ["
+                  << minScreenX << ", " << maxScreenX << "]\n";
+    }
+}
+
+// syntheticViewImage unprojects the raster depth at the pixel centre: the
+// albedo of every sampled pixel must be the rig albedo at the world point on
+// the integer ray through the tilted plane.
+void testSyntheticViewImageUsesIntegerCentres()
+{
+    const Mesh mesh = tiltedRampMesh();
+    const Camera camera = squareCamera(64, 64, 8.0);
+    const std::array<std::uint8_t, 2> axes{0, 1};
+    const arcmesh::SyntheticRigOptions rig;
+    const LinearImage image = arcmesh::syntheticViewImage(mesh, camera, axes, rig);
+    double worst = 0.0;
+    std::size_t compared = 0;
+    for (std::uint32_t y = 0; y < image.height; ++y) {
+        for (std::uint32_t x = 0; x < image.width; ++x) {
+            const double dx = (static_cast<double>(x) - camera.intrinsics.cx) / camera.intrinsics.fx;
+            const double dy = (static_cast<double>(y) - camera.intrinsics.cy) / camera.intrinsics.fy;
+            const double scale = 4.0 / (1.0 - 0.5 * dx);
+            const Vec3 world{scale * dx, scale * dy, scale};
+            const Vec2 uv{(world.x + 2.0) / 4.0, (world.y + 1.0) / 2.0};
+            const float* pixel = image.pixel(x, y);
+            if (uv.x >= 0.02 && uv.x <= 0.98 && uv.y >= 0.02 && uv.y <= 0.98) {
+                // Stay away from checker cell boundaries, where a sub-1e-9 world
+                // difference flips the board by design.
+                const double fracX = std::fabs(world.x * rig.cellsPerUnit -
+                                               std::floor(world.x * rig.cellsPerUnit));
+                const double fracY = std::fabs(world.y * rig.cellsPerUnit -
+                                               std::floor(world.y * rig.cellsPerUnit));
+                if (fracX < 0.08 || fracX > 0.92 || fracY < 0.08 || fracY > 0.92) {
+                    continue;
+                }
+                require(pixel[3] > 0.5f, "An interior synthetic pixel must be covered.");
+                const double expected = arcmesh::syntheticAlbedo(world, axes, rig);
+                worst = std::max(worst, std::fabs(static_cast<double>(pixel[0]) - expected));
+                ++compared;
+            } else if (uv.x < -0.02 || uv.x > 1.02 || uv.y < -0.02 || uv.y > 1.02) {
+                require(pixel[3] == 0.0f, "A ray missing the quad by a margin must stay transparent.");
+            }
+        }
+    }
+    require(compared > 20, "The synthetic image must compare a useful interior patch.");
+    require(worst < 1e-5,
+            "Synthetic albedo must be evaluated on the integer-centre ray, not a half-pixel ray.");
+    std::cout << "  synthetic integer centres: worst albedo error " << worst << " over " << compared
+              << " pixels\n";
 }
 
 void testRasterHandlesDegenerateInput()
@@ -1333,7 +1654,12 @@ int main()
         run("textured 2x2 atlas sampling", testTexturedQuadrants);
         run("hole painted magenta", testHolePaintedMagenta);
         run("untextured normal shading", testUntexturedShading);
+        run("surface normals render", testSurfaceNormalsRender);
         run("distorted camera equals pinhole", testDistortedCameraMatchesPinhole);
+        run("integer centres non-square off-axis resized",
+            testIntegerCentresNonSquareOffAxisAndResized);
+        run("distorted edge-of-frame triangles", testDistortedEdgeOfFrameTriangles);
+        run("synthetic view image integer centres", testSyntheticViewImageUsesIntegerCentres);
         run("degenerate input", testRasterHandlesDegenerateInput);
         run("metrics on a perfect bake", testMetricsOnPerfectBake);
         run("metrics on a wrong bake", testMetricsOnWrongBake);

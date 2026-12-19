@@ -22,6 +22,9 @@ struct MeshAudit {
     std::size_t repeatedIndexTriangles = 0;
     long long eulerCharacteristic = 0;  // V - E + F over vertices a triangle uses
     std::size_t components = 0;         // connected through triangle edges
+    std::size_t largestComponentFaces = 0;
+    double largestComponentFaceFraction = 0.0;
+    std::size_t componentsLe8Faces = 0; // disconnected fragments this small are audited, not pruned
     double signedVolume = 0.0;          // positive when the winding is outward
     std::vector<std::array<std::uint32_t, 2>> boundaryEdgeList;
 };

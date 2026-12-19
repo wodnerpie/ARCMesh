@@ -1,0 +1,40 @@
+{
+  "truth": {"kind": "sphere", "centre": [0, 0, 0], "radius": 1, "alignment": "identity"},
+  "units": "unitless model coordinates",
+  "accuracy": "60000 area-weighted mesh samples, seed 12345, absolute radial distance to the unit sphere",
+  "completeness": "50000 deterministic sphere samples, exact nearest-triangle distance, no search cap",
+  "runs": {
+    "baseline": {
+      "mesh": "runs/w2-synthv2-154138/mesh.ply",
+      "mesh_sha256": "7dc730605577089b703a511d9c861ba198810d16e0a18305fe6d68ab1b32fb23",
+      "sources_per_view": 2,
+      "minimum_support": 1,
+      "voxel": 0.02,
+      "accuracy": {"n": 60000, "mean": 0.2799763835823833, "median": 0.24169524273704407, "p90": 0.5835646367783621, "p95": 0.6753643255087025, "max": 1.062379287636246},
+      "completeness": {"n": 50000, "mean": 0.045398860938481236, "median": 0.04325584629096997, "p90": 0.07521304317033947, "p95": 0.08514255409756795, "max": 0.15378077585877986},
+      "completeness_censored_misses": 0,
+      "thresholds": [
+        {"tau": 0.02, "precision": 0.05391666666666667, "recall": 0.11684, "f": 0.07378480098385617},
+        {"tau": 0.04, "precision": 0.10668333333333334, "recall": 0.4416, "f": 0.17185041797124356},
+        {"tau": 0.1, "precision": 0.23716666666666666, "recall": 0.98656, "f": 0.38240426238974934}
+      ],
+      "corrected_depth": "benchmarks/w2/synthv2-depth-v3.json"
+    },
+    "higher_support": {
+      "mesh": "runs/w2-synth-c-152750/mesh.ply",
+      "mesh_sha256": "0e72c14df698991d5e60dced58a59e0971fd9542071d0aedd910c956fe51bd81",
+      "sources_per_view": 6,
+      "minimum_support": 2,
+      "voxel": 0.02,
+      "accuracy": {"n": 60000, "mean": 0.29593580244638135, "median": 0.26129408580671143, "p90": 0.609970314043949, "p95": 0.7071906686151695, "max": 1.068819243933806},
+      "completeness": {"n": 50000, "mean": 0.046366612597327904, "median": 0.04501437877206984, "p90": 0.07501686747392369, "p95": 0.08358532658119487, "max": 0.13297566635073496},
+      "completeness_censored_misses": 0,
+      "thresholds": [
+        {"tau": 0.02, "precision": 0.04591666666666667, "recall": 0.1044, "f": 0.06378135048231512},
+        {"tau": 0.04, "precision": 0.09278333333333333, "recall": 0.41022, "f": 0.15133728338447064},
+        {"tau": 0.1, "precision": 0.222, "recall": 0.98986, "f": 0.3626638720644299}
+      ],
+      "corrected_depth": "benchmarks/w2/synth-sphere-cand-depth-v3.json"
+    }
+  }
+}

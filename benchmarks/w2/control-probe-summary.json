@@ -1,0 +1,30 @@
+﻿{
+    "qpc_frequency_hz":  10000000,
+    "sampler_sha256":  "e24a90f9ceefb357311dd733d812b3170031783c3f3426fe95da2c69ca79a769",
+    "sampler_exit_code":  0,
+    "sampler_timed_out":  false,
+    "control_detected":  true,
+    "worker":  null,
+    "phases":  [
+                   {
+                       "name":  "control",
+                       "begin_qpc":  1768154662219,
+                       "end_qpc":  1768159052804
+                   }
+               ],
+    "stats":  [
+                  {
+                      "phase":  "control",
+                      "lane":  "control",
+                      "samples":  1,
+                      "max_completed_ms":  null,
+                      "count_ge_50ms":  0,
+                      "count_ge_200ms":  0,
+                      "timeouts":  1,
+                      "errors":  0,
+                      "max_wake_delay_ms":  0,
+                      "sampled_span_fraction":  0,
+                      "sufficient_coverage":  false
+                  }
+              ]
+}

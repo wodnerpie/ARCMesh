@@ -1,0 +1,62 @@
+{
+  "runs/w2-base-140040/mesh.ply": {
+    "path": "runs/w2-base-140040/mesh.ply",
+    "vertices": 87232,
+    "triangles": 115206,
+    "edges": 195344,
+    "boundary_edges": 45114,
+    "non_manifold_edges": 22,
+    "misoriented_edges": 2311,
+    "euler_characteristic": 7094,
+    "components": 6434,
+    "signed_volume": -753.3366567196741,
+    "watertight": false,
+    "bounds": {
+      "min": [
+        -30.30194854736328,
+        -9.509723663330078,
+        -14.405844688415527
+      ],
+      "max": [
+        8.774216651916504,
+        26.044063568115234,
+        32.642337799072266
+      ],
+      "size": [
+        39.076165199279785,
+        35.55378723144531,
+        47.04818248748779
+      ]
+    }
+  },
+  "runs/w2-obj-141031/mesh.ply": {
+    "path": "runs/w2-obj-141031/mesh.ply",
+    "vertices": 139934,
+    "triangles": 202846,
+    "edges": 323251,
+    "boundary_edges": 38224,
+    "non_manifold_edges": 130,
+    "misoriented_edges": 7305,
+    "euler_characteristic": 19529,
+    "components": 12732,
+    "signed_volume": -18.958617747281327,
+    "watertight": false,
+    "bounds": {
+      "min": [
+        -9.309455871582031,
+        -3.2614240646362305,
+        -2.77168345451355
+      ],
+      "max": [
+        3.38761305809021,
+        10.4428071975708,
+        10.050851821899414
+      ],
+      "size": [
+        12.697068929672241,
+        13.704231262207031,
+        12.822535276412964
+      ]
+    }
+  }
+}

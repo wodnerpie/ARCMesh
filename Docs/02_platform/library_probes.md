@@ -6,6 +6,8 @@ These opt-in probes run on the Arc A770 on Level Zero. The regular ARC Mesh buil
 
 Verified the Intel oneAPI Windows package **oneDNN 3.11.2**, source hash `e1f4a614a0b27b8f0b5d7deadd56fc9b6864bbeb`. The probe checks that the oneDNN GPU engine and stream retain the selected SYCL device, context and queue. It binds USM explicitly and supplies the queried scratchpad, if any.
 
+Installation note (read-only check 2026-12-03): oneDNN 3.11.2 is installed on this host as the standalone **2026.0** component (`oneAPI/dnnl/2026.0`, `DNNL_VERSION 3.11.2`; 2024.2 ships 3.5.0). There is **no `dnnl/2026.1`** under the pinned 2026.1 unified kit — its installed components are compiler, oneMKL, ocloc, deep-learning-essentials and the toolkit metapackage — so oneDNN being present on this host does not imply inclusion by the current unified kit installer, per the [official oneAPI 2026 toolkit release notes](https://www.intel.com/content/www/us/en/developer/articles/release-notes/oneapi-toolkit/2026.html). Likewise, Intel [Advisor is a standalone component since 2026.0](https://www.intel.com/content/www/us/en/developer/articles/release-notes/oneapi-toolkit/2026.html) (installed here as 2026.0.0 build 616522), and VTune Profiler 2026.2.0 build 632324 is installed separately; 2026.2 tool improvements are not in the pinned 2026.1 compiler. Production residency integration (weights/activations/gradients/optimizer slots resident across steps) is the open T036 prerequisite, not established by this probe.
+
 | Workload | Coverage | Implementation | Largest reported scratchpad |
 |---|---|---|---:|
 | Matmul, 31×32 by 32×48 | FP32 and BF16 inputs, FP32 outputs; forward, dX and dW via separate matmuls | `jit:gemm:any` | 0 bytes |
@@ -48,3 +50,33 @@ The library build and probe passed natively. `dumpbin /DEPENDENTS` showed the SY
 Both candidates remain optional. Keep SYCL/oneDNN matmul as the fallback for the fused MLP. Higher-order derivatives and production optimizer/checkpoint state need separate validation.
 
 The optional Embree/DXR visibility probe is deferred to the mesh visibility work. No GPU ray tracing capability is asserted by this milestone.
+
+## What to measure next on the release path
+
+The qualified scan1/scan6 RGB-only development runs report Align at
+174.56/203.69 s and geometry-only Reconstruct at 33.32/26.51 s (stage
+wall times; the monitor accounts for startup separately). Within Align,
+matching takes 64.94/64.75 s and extraction 3.49/3.93 s. The W3 scan1
+Preserve gaps replay spends 293.43 s in Atlas, 357.56 s in Bake and
+302.50 s in Export, skipping the earlier geometry stages. See
+`D:/ARCMesh-w5-native-pacing/receipts/align-scan1-pacing-workload.log`,
+its scan6 counterpart, and
+`D:/ARCMesh-w3-photosonly-export/replay2/runs/scan1-preserve/manifest.json`.
+These development runs establish where to profile; they are not a
+held-out throughput measurement.
+
+Both Bake and Export call `rebuildAtlas` in
+[`src/app/reconstruct.cpp`](../../src/app/reconstruct.cpp), which
+reruns charting and checks the layout digest each time. Profile those
+rebuilds separately from baking and GLB serialization. Test reusing a
+verified layout before adding a parallel library. Any reuse must
+preserve the layout digest, the bake inputs, resume/refusal behavior
+and the Blender-validated GLB.
+
+| Toolkit | Adoption decision |
+|---|---|
+| oneDNN and VTune | Continue the opt-in A770 residency and GPU offload checks in [T036](../04_learning/native_training.md#t036-gpu-residency-prerequisite-open). Keep SYCL event timing and explicit copy accounting. |
+| PTI View | Test on the installed Windows/Level Zero stack with known-byte copies before using it to assess transfers in the resident loop. A compiled trace and VTune kernel attribution alone cannot establish residency. |
+| oneTBB | Candidate for independent CPU chart/bake work after profiling and removing repeated charting. Compare wall time at identical output and measure desktop contention. |
+| Intel IPP | No adoption for scan1 extraction on this evidence: that entire stage is 3.49 s versus 953.50 s of post-geometry export. Revisit only when profiling isolates preprocessing in a representative workload. |
+| oneMKL and oneDPL | Defer replacing existing kernels. Measure oneMKL as a dense-math control on supported resident shapes, and oneDPL only when scan/compaction is a measured bottleneck. Include copies, layout conversion and host synchronization in the comparison. |

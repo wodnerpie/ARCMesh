@@ -6,7 +6,7 @@ References: [oneAPI GPU optimization workflow](https://www.intel.com/content/www
 
 1. Log driver/OS/toolkit/clock/power, temperature, actual memory budget, CPU and RAM. Keep desktop workload constant for repeatable experiments. Warm up JIT and library primitive caches, separate first-run time from steady state.
 2. Synthetic microbenchmarks: H2D/D2H and device copy bandwidth, aligned/strided/gather latency, random hash throughput, FP16/BF16 GEMM at actual network shapes, sparse atomics, scans and launch overhead. Use device event profiling plus wall time (synchronization and transfers count). Report measured performance, not spec-based guesses.
-3. Try Intel VTune GPU offload/hotspots if Windows driver/toolkit supports them; verify available metrics. PTI/unitrace platform support varies; use only supported Windows builds. Fall back to SYCL event profiling and instrumented counters. Windows Task Manager GPU engine views and DXGI can supplement but do not prove XMX/RT instructions. If hardware counter access is unavailable, label evidence accordingly.
+3. Use SYCL event profiling and instrumented counters as the baseline. VTune **2026.2.0 build 632324** is installed; `vtune -help collect` lists `xpu-offload` and `gpu-hotspots`. Start with a bounded `xpu-offload` trace to check which data this Windows driver exposes before relying on GPU hardware counters. The installed PTI 1.0 package contains a View DLL; no `unitrace.exe` was found in that package. Task Manager and DXGI can supplement the trace but do not prove XMX/RT instructions. T036 residency requires transfer accounting as well as profiling and both desktop probes.
 4. Measure kernel correctness every time a tuning candidate changes. Use output checksums or error norms against reference, then speed. Capture numerical errors, memory and time jointly.
 
 ## T003 kernel suite and XMX evidence
@@ -27,6 +27,13 @@ On the verified A770 runtime the FP16 row reports separate fixed and maximum dim
 The [checked-in measurement](../../benchmarks/kernels/t003-a770-windows.json) recorded exact CPU parity for every case and 16 static `dpas.8x8` instructions in the XMX kernel. In that run the ESIMD transform's device p50 was 25.8 µs versus 46.3 µs for the scalar transform. XMX GEMM took 100.4 µs versus 33.3 µs for plain SYCL on this shape. This establishes the specialized path and a baseline for tuning.
 
 ## Autotuning plan
+
+The T036 convolution smoke confirmed that VTune `xpu-offload` can
+attribute Level Zero kernels on this Windows/A770 driver. Its `summary`
+report separated the 24 convolution launches from 16 device reorders.
+Keep end-to-end wall time, host submission, and device events separate:
+an event returned by oneDNN may time a completion marker instead of the
+library's internal kernels. See the [T036 evidence](../04_learning/native_training.md#t036-gpu-residency-prerequisite-open).
 
 Create a tuning cache keyed by device ID, driver, compiler, kernel hash, precision, shape bucket. Tune workgroup sizes (e.g. 64/128/256 if valid), supported subgroup sizes, XMX tile/padding, register vs local storage, cache tile size, ray batch, reduction strategy and fusion boundary. Hold out representative inputs; no tuning solely on toy GEMMs. Store raw measurements, p50/p95 and variance; reject unstable results. Tuning must not change quality parameters without separate evaluation.
 
@@ -57,6 +64,8 @@ The runner records a five-second idle window, the lifetime of the workload (60-s
 - **Sweep isolation:** `-HighResOnly` selects the 2048×1536, 96-plane sweep test. `workload.log.stderr.txt` contains `sweep_begin_qpc` and `sweep_end_qpc` on the same clock, after the fixture images are rendered on the CPU. This separates the actual sweep from the process lifetime.
 
 With low priority already enabled, the Debug sweep caused 51 taskbar timeouts in the full test and 46 in a single isolated sweep. The positive yield was sleeping with another dispatch still queued. Draining the entire batch before the same yield eliminated taskbar and graphics timeouts in both retests. The isolated sweep took 18.60 s instead of 16.05 s, with the same valid pixel count and 204 MiB peak tracked device memory. The full test still passed, although two graphics round trips exceeded 50 ms. See the [paired measurements](../../benchmarks/kernels/desktop-pacing-windows.json) for sample counts, scope and limits. Use the probe again when evaluating sustained GPU work; these short tests do not cover remote display or training.
+
+Desktop responsiveness is a long-run verification and worker-stop rule, not a shipped scheduling dependency: for each quality mode whose job outlives the probe window, the same two lanes run alongside it, and the owned worker is stopped when either lane times out or either lane loses coverage, instead of continuing unattended. The existing probe bounds (200 ms taskbar round trip, 50/200 ms reporting bands) are measurement definitions, not a new product latency target, and a decision uses the measured distribution together with the job's own progress and completion. Desktop protections (watchdog, driver settings, priority behaviour) stay enabled, and remote streaming is not an accepted substitute for local responsiveness.
 
 ## Energy and budget
 

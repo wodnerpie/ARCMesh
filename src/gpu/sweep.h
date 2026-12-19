@@ -1,5 +1,14 @@
 #pragma once
 
+// This kernel implements the projected-patch (plane-warped) scorer: every
+// patch offset is unprojected on the fronto-parallel hypothesis plane and
+// projected into the source, matching scoreDepthHypothesis. The dense app
+// keys its GPU cache/fingerprint pairing off this macro (see
+// ARCMESH_GPU_SWEEP_PROJECTED_PATCHES consumers in the app): define it when
+// and only when the sweep below uses projected patches, never for the legacy
+// translated-patch sampling it replaced.
+#define ARCMESH_GPU_SWEEP_PROJECTED_PATCHES 1
+
 #include "geometry/camera.h"
 #include "geometry/sweep.h"
 #include "runtime.h"
@@ -42,6 +51,13 @@ struct GpuSweepOptions {
     // holds that over ragged first launches, 1 to 95 rows of 96, at 160 and at
     // 150 pixels wide, where a row is not a multiple of the sub-group width.
     LaunchPacing pacing{};
+    // Remaining CPU SweepOptions scoring semantics, mirroring
+    // scoreDepthHypothesis. Defaults preserve the historical GPU behaviour
+    // exactly (mean over every supporting source, no facing test), so
+    // existing callers are unaffected. Wide-patch fallback is not offered:
+    // flat patches are always rejected as on the CPU default path.
+    std::uint32_t bestSources = 0; // >1: cost is the mean of the smallest bestSources source costs
+    bool planeFacingCheck = false; // centre-only fronto-plane facing test per source
 };
 
 // Invalid-reason codes stored in GpuSweepPixel::reason.
@@ -74,6 +90,10 @@ struct GpuSweepStats {
     double maxPlaneStep = 0.0;
     std::uint64_t peakOwnedBytes = 0; // DeviceContext owned bytes while running
     double seconds = 0.0;
+    // Device/host breakdown of the same call window as `seconds` (which is
+    // unchanged whole-call wall time, not device time). Appended last so
+    // every field above keeps its offset; see gpu/kernel_telemetry.h.
+    KernelTimeStats telemetry;
 };
 
 struct GpuSweepResult {
@@ -89,9 +109,12 @@ struct GpuSweepResult {
 // work item sweeps all planes for one reference pixel and reduces to
 // best/second cost, support and plane index. Device memory is O(W*H) state
 // plus the images — never a D*H*W cost volume. Depth conventions match the
-// CPU sweep (reference camera-z, planes uniform in inverse depth); the math
-// is float32, so compare against sweepPlanes with the parity tolerances used
-// in tests/gpu/sweep.cpp.
+// CPU sweep (reference camera-z, planes uniform in inverse depth), and patch
+// sampling is the same plane-warped sampling as scoreDepthHypothesis: every
+// patch offset is unprojected on the fronto-parallel plane at the hypothesis
+// depth and projected into each source, including camera distortion on both
+// sides. The math is float32, so compare against sweepPlanes with the parity
+// tolerances used in tests/gpu/sweep.cpp.
 [[nodiscard]] GpuSweepResult sweepPlanesGpu(DeviceContext& context,
                                             const Camera& reference,
                                             const GpuSweepImage& referenceImage,

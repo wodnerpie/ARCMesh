@@ -1,0 +1,57 @@
+{
+  "_superseded": "superseded by synth-sphere-score-v2.json: old completeness was hits-only (missed samples dropped from denominator); same frozen mesh re-scored with the all-sample scorer",
+  "run_dir": "runs/w2-synth-151838",
+  "truth": "analytic sphere centre (0,0,0) radius 1.0, identity alignment, no observation mask, unitless units",
+  "method": "accuracy = area-proportional triangle sampling (N=60000, seed 12345), distance ||p|-R|; completeness = 50000 fibonacci sphere points to nearest mesh vertex (hash grid)",
+  "accuracy": {
+    "n": 60000,
+    "mean": 0.2799763835823833,
+    "median": 0.24169524273704407,
+    "p90": 0.5835646367783621,
+    "p95": 0.6753643255087025,
+    "max": 1.062379287636246
+  },
+  "completeness": {
+    "n": 42737,
+    "mean": 0.04063414301275533,
+    "median": 0.039274787630806926,
+    "p90": 0.06579314826170915,
+    "p95": 0.07340456744913235,
+    "max": 0.11675285373099513
+  },
+  "concentration": {
+    "components": 13166,
+    "largest_triangle_share": 0.0014045547704699525,
+    "top10_share": 0.009638398807561665
+  },
+  "fscore": {
+    "0.01": {
+      "precision": 0.024233333333333332,
+      "recall": 0.03016121861618738,
+      "f": 0.026874267303236703,
+      "tau_units": 0.01,
+      "tau_voxels": 0.5
+    },
+    "0.02": {
+      "precision": 0.05391666666666667,
+      "recall": 0.13426305075227554,
+      "f": 0.07693726244623969,
+      "tau_units": 0.02,
+      "tau_voxels": 1.0
+    },
+    "0.04": {
+      "precision": 0.10668333333333334,
+      "recall": 0.5156187846596626,
+      "f": 0.1767885054101459,
+      "tau_units": 0.04,
+      "tau_voxels": 2.0
+    },
+    "0.1": {
+      "precision": 0.23716666666666666,
+      "recall": 0.998853452511875,
+      "f": 0.38331858866208934,
+      "tau_units": 0.1,
+      "tau_voxels": 5.0
+    }
+  }
+}

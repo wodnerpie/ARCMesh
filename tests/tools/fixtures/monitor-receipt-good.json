@@ -1,0 +1,45 @@
+{
+  "schema": "arcmesh-monitored-a770-v1",
+  "decision": "admit",
+  "lease": {
+    "name": "Global\\ARCMeshW4MonitoredJobLease",
+    "acquired": true,
+    "released": true
+  },
+  "workload": "Align",
+  "arguments": "align --images <INPUT>/images --output <RUN>/native/align --device gpu --dense-pacing --json",
+  "command": [],
+  "started_utc": "2026-12-08T00:00:00Z",
+  "elapsed_seconds": 1.0,
+  "timeout_seconds": 1800,
+  "timed_out": false,
+  "monitor_exit_code": 0,
+  "owned_job_active_processes_after": 0,
+  "owned_zero": true,
+  "worker": {
+    "workload": "Align",
+    "arguments": "align --images <INPUT>/images --output <RUN>/native/align --device gpu --dense-pacing --json",
+    "pid": 1000,
+    "exit_code": 0,
+    "timed_out": false,
+    "stop_reason": null,
+    "timeout_seconds": 1800,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "sampler_exit_code": 0,
+  "sampler_timed_out": false,
+  "probe_phases": [
+    {"name": "idle", "begin_qpc": 1, "end_qpc": 2},
+    {"name": "load", "begin_qpc": 3, "end_qpc": 4},
+    {"name": "recovery", "begin_qpc": 5, "end_qpc": 6}
+  ],
+  "probe_stats": [
+    {"phase": "idle", "lane": "ui", "samples": 50, "timeouts": 0, "errors": 0, "sampled_span_fraction": 0.99, "sufficient_coverage": true},
+    {"phase": "idle", "lane": "graphics", "samples": 50, "timeouts": 0, "errors": 0, "sampled_span_fraction": 0.99, "sufficient_coverage": true},
+    {"phase": "load", "lane": "ui", "samples": 500, "timeouts": 0, "errors": 0, "sampled_span_fraction": 0.99, "sufficient_coverage": true},
+    {"phase": "load", "lane": "graphics", "samples": 500, "timeouts": 0, "errors": 0, "sampled_span_fraction": 0.99, "sufficient_coverage": true},
+    {"phase": "recovery", "lane": "ui", "samples": 20, "timeouts": 0, "errors": 0, "sampled_span_fraction": 0.99, "sufficient_coverage": true},
+    {"phase": "recovery", "lane": "graphics", "samples": 20, "timeouts": 0, "errors": 0, "sampled_span_fraction": 0.99, "sufficient_coverage": true}
+  ],
+  "note": "Synthetic recorded-schema fixture for receipt validation. No real monitor, GPU or data is represented."
+}

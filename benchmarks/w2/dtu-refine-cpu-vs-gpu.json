@@ -1,0 +1,95 @@
+{
+ "cpu_dir": "runs/w2-dtu-r3c-1715/depth-refined",
+ "gpu_dir": "runs/w2-dtu-gref-1905/depth-refined",
+ "per_view": {
+  "1": {
+   "valid_mismatch": 262,
+   "both_valid": 114245,
+   "depth_diff_median": 0.7886605345664748,
+   "depth_diff_p95": 334.45660557304836,
+   "depth_diff_max": 564.6431329055171
+  },
+  "5": {
+   "valid_mismatch": 265,
+   "both_valid": 116407,
+   "depth_diff_median": 4.097165210713513,
+   "depth_diff_p95": 298.15127662787506,
+   "depth_diff_max": 509.4695566397463
+  },
+  "9": {
+   "valid_mismatch": 113,
+   "both_valid": 116071,
+   "depth_diff_median": 0.6176047793394446,
+   "depth_diff_p95": 300.0496886051669,
+   "depth_diff_max": 563.5476434035639
+  },
+  "13": {
+   "valid_mismatch": 190,
+   "both_valid": 114835,
+   "depth_diff_median": 3.0777092340889567,
+   "depth_diff_p95": 345.74754361626117,
+   "depth_diff_max": 564.6431634230952
+  },
+  "17": {
+   "valid_mismatch": 188,
+   "both_valid": 116338,
+   "depth_diff_median": 0.6118112703418319,
+   "depth_diff_p95": 297.6136570289529,
+   "depth_diff_max": 564.6431634230952
+  },
+  "21": {
+   "valid_mismatch": 173,
+   "both_valid": 116507,
+   "depth_diff_median": 0.6217710657808766,
+   "depth_diff_p95": 284.30248635561384,
+   "depth_diff_max": 564.6431634230952
+  },
+  "25": {
+   "valid_mismatch": 96,
+   "both_valid": 115974,
+   "depth_diff_median": 0.6887544459431183,
+   "depth_diff_p95": 284.16809520191873,
+   "depth_diff_max": 564.1310322593796
+  },
+  "29": {
+   "valid_mismatch": 123,
+   "both_valid": 115804,
+   "depth_diff_median": 14.289612602312616,
+   "depth_diff_p95": 326.45482249423014,
+   "depth_diff_max": 537.4836480422357
+  },
+  "33": {
+   "valid_mismatch": 173,
+   "both_valid": 116101,
+   "depth_diff_median": 0.5463957324075182,
+   "depth_diff_p95": 311.30820785840274,
+   "depth_diff_max": 564.6431634230952
+  },
+  "37": {
+   "valid_mismatch": 219,
+   "both_valid": 116231,
+   "depth_diff_median": 0.5116863363863331,
+   "depth_diff_p95": 294.5061950683593,
+   "depth_diff_max": 564.6431634230952
+  },
+  "41": {
+   "valid_mismatch": 234,
+   "both_valid": 115445,
+   "depth_diff_median": 0.5440070923127678,
+   "depth_diff_p95": 284.73584355421076,
+   "depth_diff_max": 564.6431634230952
+  },
+  "45": {
+   "valid_mismatch": 268,
+   "both_valid": 116367,
+   "depth_diff_median": 0.6429312981562703,
+   "depth_diff_p95": 323.818359375,
+   "depth_diff_max": 564.6431634230952
+  }
+ },
+ "totals": {
+  "both_valid_pairs": 1390325,
+  "max_depth_diff_mm": 564.6431634230952,
+  "pixels_with_valid_flag_mismatch": 2304
+ }
+}

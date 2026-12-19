@@ -2,6 +2,7 @@
 #include "geometry/bvh.h"
 #include "geometry/camera.h"
 #include "geometry/marching_cubes.h"
+#include "geometry/metrics.h"
 #include "testkit/bake_scene.h"
 #include "testkit/sweep_scene.h"
 
@@ -359,6 +360,42 @@ void testBackFaceRejected()
     }
     std::cout << "  rejected backface " << stats.rejectedBackface << ", valid "
               << stats.validTexels << '\n';
+}
+
+// Every vertex normal zero: the blended normal is exactly zero on every
+// texel. The bake falls back to the triangle's geometric normal and paints;
+// the evaluator must apply the same fallback or it re-tests the chosen view
+// against a zero vector and counts every painted texel as backface leakage.
+// The grid winding is flipped so the geometric normal faces the camera.
+void testZeroNormalFallbackAgreement()
+{
+    AlignedPlaneSetup setup;
+    auto scene = makeAlignedPlane(setup);
+    for (auto& vertex : scene.mesh.vertices) {
+        vertex.normal = Vec3{};
+    }
+    // The bake reads world corners through the atlas slots, so flip the slot
+    // corner order (world and UV together) to face the geometric normal at
+    // the camera.
+    for (auto& triangle : scene.layout.triangles) {
+        std::swap(triangle[1], triangle[2]);
+    }
+    std::vector<BakeSourceView> views{{scene.camera, &scene.pyramid, scene.depth.data()}};
+    BakeStats stats;
+    const Texture texture = bakeTexture(scene.mesh, scene.layout, views.data(), views.size(), {},
+                                        &stats);
+    require(stats.validTexels == 4096,
+            "The bake's geometric fallback must paint the whole plane, valid " +
+                std::to_string(stats.validTexels));
+    const TextureMetrics metrics =
+        evaluateTexture(scene.mesh, scene.layout, texture, views.data(), views.size(), nullptr, 0);
+    require(metrics.observedTexels == 4096, "Every painted texel is observed.");
+    require(metrics.leakedTexels == 0,
+            "The evaluator must use the bake's geometric fallback at an exactly-zero blend, "
+            "leaked " +
+                std::to_string(metrics.leakedTexels));
+    std::cout << "  zero-normal valid " << stats.validTexels << ", leaked "
+              << metrics.leakedTexels << '\n';
 }
 
 // A camera looking away from the plane: everything is behind its camera plane.
@@ -1337,6 +1374,7 @@ int main()
         run("visibility reasons", testVisibilityReasons);
         run("plane exact colour", testPlaneExactColour);
         run("back face rejected", testBackFaceRejected);
+        run("zero-normal fallback agreement", testZeroNormalFallbackAgreement);
         run("behind camera rejected", testBehindCameraRejected);
         run("frustum edge", testFrustumEdge);
         run("depth map occlusion", testDepthMapOcclusion);

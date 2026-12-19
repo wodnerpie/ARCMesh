@@ -1,0 +1,196 @@
+{
+  "_superseded": "superseded by synth-sphere-cand-depth-v3.json (+ supervisor full score): same scorer bugs as synthv2-score.json; mesh metrics recomputed by the supervisor's exact-BVH job, depth section invalid",
+  "mesh": "runs/w2-synth-c-152750/mesh.ply",
+  "vertices": 114230,
+  "triangles": 142194,
+  "truth": {
+    "kind": "sphere",
+    "centre": [
+      0,
+      0,
+      0
+    ],
+    "radius": 1.0
+  },
+  "samples": {
+    "accuracy_n": 60000,
+    "completeness_n": 50000,
+    "seed": 12345
+  },
+  "accuracy_all_samples": {
+    "n": 60000,
+    "mean": 0.29593580244638135,
+    "median": 0.26129408580671143,
+    "p90": 0.609970314043949,
+    "p95": 0.7071906686151695,
+    "max": 1.068819243933806
+  },
+  "completeness_all_samples": {
+    "n": 50000,
+    "mean": 0.046366612597327904,
+    "median": 0.04501437877206984,
+    "p90": 0.07501686747392369,
+    "p95": 0.08358532658119487,
+    "max": 0.13297566635073496
+  },
+  "completeness_censored_misses": 0,
+  "completeness_total": 50000,
+  "fscore": {
+    "0.02": {
+      "tau": 0.02,
+      "precision": 0.04591666666666667,
+      "recall_all_samples": 0.1044,
+      "f": 0.06378135048231512
+    },
+    "0.04": {
+      "tau": 0.04,
+      "precision": 0.09278333333333333,
+      "recall_all_samples": 0.41022,
+      "f": 0.15133728338447064
+    },
+    "0.1": {
+      "tau": 0.1,
+      "precision": 0.222,
+      "recall_all_samples": 0.98986,
+      "f": 0.3626638720644299
+    }
+  },
+  "depth_analysis": {
+    "1": {
+      "truth_foreground_pixels": 0,
+      "depth_error_over_valid_hits": {
+        "n": 0
+      },
+      "predicted_on_background": 41006,
+      "missed_foreground": 0
+    },
+    "2": {
+      "truth_foreground_pixels": 0,
+      "depth_error_over_valid_hits": {
+        "n": 0
+      },
+      "predicted_on_background": 50659,
+      "missed_foreground": 0
+    },
+    "3": {
+      "truth_foreground_pixels": 262144,
+      "depth_error_over_valid_hits": {
+        "n": 62200,
+        "mean": 1.1569060835126141,
+        "median": 1.2804355656577446,
+        "p90": 2.2398795874781428,
+        "p95": 2.33311827238996,
+        "max": 2.38275494925033
+      },
+      "predicted_on_background": 0,
+      "missed_foreground": 199944
+    },
+    "4": {
+      "truth_foreground_pixels": 47391,
+      "depth_error_over_valid_hits": {
+        "n": 567,
+        "mean": 0.6236109967177781,
+        "median": 0.5274186230348281,
+        "p90": 1.179675661022609,
+        "p95": 1.585740167391552,
+        "max": 1.9595139179964631
+      },
+      "predicted_on_background": 64231,
+      "missed_foreground": 46824
+    },
+    "5": {
+      "truth_foreground_pixels": 175314,
+      "depth_error_over_valid_hits": {
+        "n": 33389,
+        "mean": 0.9353277207973023,
+        "median": 0.6705910615451067,
+        "p90": 2.0722594807297003,
+        "p95": 2.2018325800032916,
+        "max": 2.5904367014495504
+      },
+      "predicted_on_background": 2849,
+      "missed_foreground": 141925
+    },
+    "6": {
+      "truth_foreground_pixels": 262144,
+      "depth_error_over_valid_hits": {
+        "n": 66340,
+        "mean": 0.9551563383953922,
+        "median": 0.7747392615405371,
+        "p90": 2.172217752498938,
+        "p95": 2.277657287830652,
+        "max": 2.4226014581311537
+      },
+      "predicted_on_background": 0,
+      "missed_foreground": 195804
+    },
+    "7": {
+      "truth_foreground_pixels": 200667,
+      "depth_error_over_valid_hits": {
+        "n": 58054,
+        "mean": 0.9327622606613467,
+        "median": 0.6522003451630405,
+        "p90": 2.1150773485737586,
+        "p95": 2.276140188877541,
+        "max": 2.5660024559896857
+      },
+      "predicted_on_background": 5317,
+      "missed_foreground": 142613
+    },
+    "8": {
+      "truth_foreground_pixels": 262144,
+      "depth_error_over_valid_hits": {
+        "n": 45855,
+        "mean": 1.0907070906858705,
+        "median": 0.9944130238643505,
+        "p90": 2.2234385275074873,
+        "p95": 2.3313792266509803,
+        "max": 2.410775700058
+      },
+      "predicted_on_background": 0,
+      "missed_foreground": 216289
+    },
+    "9": {
+      "truth_foreground_pixels": 81752,
+      "depth_error_over_valid_hits": {
+        "n": 6992,
+        "mean": 0.5462353409316364,
+        "median": 0.32158852503132995,
+        "p90": 1.5043062159057183,
+        "p95": 1.7732788200039495,
+        "max": 2.5172301050698103
+      },
+      "predicted_on_background": 54447,
+      "missed_foreground": 74760
+    },
+    "10": {
+      "truth_foreground_pixels": 33045,
+      "depth_error_over_valid_hits": {
+        "n": 0
+      },
+      "predicted_on_background": 58660,
+      "missed_foreground": 33045
+    },
+    "11": {
+      "truth_foreground_pixels": 212810,
+      "depth_error_over_valid_hits": {
+        "n": 59413,
+        "mean": 0.9700911914766329,
+        "median": 0.7153636584275702,
+        "p90": 2.1498474221141235,
+        "p95": 2.2761888862893866,
+        "max": 2.5622007755110796
+      },
+      "predicted_on_background": 4284,
+      "missed_foreground": 153397
+    },
+    "12": {
+      "truth_foreground_pixels": 22271,
+      "depth_error_over_valid_hits": {
+        "n": 0
+      },
+      "predicted_on_background": 47169,
+      "missed_foreground": 22271
+    }
+  }
+}

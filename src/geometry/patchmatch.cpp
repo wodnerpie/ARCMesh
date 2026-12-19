@@ -1,10 +1,16 @@
+#include "geometry/dense_workers.h"
 #include "geometry/patchmatch.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <barrier>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace arcmesh {
 namespace {
@@ -155,6 +161,98 @@ void validatePatchMatchInputs(const Camera& reference, const SweepImage& referen
     }
 }
 
+// Runs body(row) for every row, in parallel over rows when workers > 1.
+// Rows are handed out through an atomic counter; each row body writes only
+// row-local state, so the result is identical for any worker count. The
+// first worker exception (in slot order) is rethrown after the join.
+template <typename Body>
+void parallelRowLoop(std::uint32_t rowCount, std::uint32_t workers, Body&& body)
+{
+    if (workers <= 1 || rowCount == 0) {
+        for (std::uint32_t row = 0; row < rowCount; ++row) {
+            body(row);
+        }
+        return;
+    }
+    std::atomic<std::uint32_t> nextRow{0};
+    std::vector<std::exception_ptr> errors(workers);
+    auto worker = [&](std::size_t slot) {
+        try {
+            for (;;) {
+                const std::uint32_t row = nextRow.fetch_add(1);
+                if (row >= rowCount) {
+                    break;
+                }
+                body(row);
+            }
+        } catch (...) {
+            errors[slot] = std::current_exception();
+        }
+    };
+    detail::runDenseTeam(workers, worker);
+    for (const auto& error : errors) {
+        if (error != nullptr) {
+            std::rethrow_exception(error);
+        }
+    }
+}
+
+// One checkerboard color pass. Pixels are processed row by row with a
+// barrier between rows: within a row, same-color pixels are two apart and
+// never read each other's state, while the diagonal neighbors in the row
+// above must already hold their updated state and those in the row below
+// their previous-pass state - exactly the serial scan-order semantics. The
+// partition of each row across workers must not change results, and with
+// the barrier it cannot. pixelBody(x, y) runs for every pixel of this color.
+template <typename Body>
+void parallelColorPass(std::uint32_t width, std::uint32_t height, std::uint32_t color,
+                       std::uint32_t workers, Body&& pixelBody)
+{
+    if (workers <= 1) {
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                if ((x + y) % 2 != color) {
+                    continue;
+                }
+                pixelBody(x, y);
+            }
+        }
+        return;
+    }
+    std::barrier sync{static_cast<std::ptrdiff_t>(workers)};
+    std::vector<std::exception_ptr> errors(workers);
+    auto worker = [&](std::size_t slot) {
+        bool failed = false;
+        for (std::uint32_t y = 0; y < height; ++y) {
+            if (!failed) {
+                try {
+                    const std::uint32_t x0 = (color + y) % 2;
+                    const std::uint32_t count = x0 < width ? (width - 1 - x0) / 2 + 1 : 0;
+                    const std::uint32_t base = count / workers;
+                    const std::uint32_t rem = count % workers;
+                    const std::uint32_t begin =
+                        static_cast<std::uint32_t>(slot) * base +
+                        std::min(static_cast<std::uint32_t>(slot), rem);
+                    const std::uint32_t length = base + (slot < rem ? 1 : 0);
+                    for (std::uint32_t i = begin; i < begin + length; ++i) {
+                        pixelBody(x0 + 2 * i, y);
+                    }
+                } catch (...) {
+                    errors[slot] = std::current_exception();
+                    failed = true;
+                }
+            }
+            sync.arrive_and_wait();
+        }
+    };
+    detail::runDenseTeam(workers, worker);
+    for (const auto& error : errors) {
+        if (error != nullptr) {
+            std::rethrow_exception(error);
+        }
+    }
+}
+
 } // namespace
 
 PatchMatchResult patchMatch(const Camera& reference, const SweepImage& referenceImage,
@@ -172,6 +270,7 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
     scoreOptions.flatVarianceEpsilon = options.flatVarianceEpsilon;
     scoreOptions.occlusionCheck = options.occlusionCheck;
     scoreOptions.occlusionMargin = options.occlusionMargin;
+    scoreOptions.planeFacingCheck = options.facingCheck;
 
     const std::uint32_t width = reference.width;
     const std::uint32_t height = reference.height;
@@ -184,29 +283,31 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
     result.height = height;
     result.stats.pixelCount = count;
     result.pixels.assign(count, PatchMatchPixel{});
+    const std::uint32_t workers = detail::denseWorkerCount(count);
+
 
     std::vector<ReferencePatch> patches(count);
     std::vector<Vec3> rays(count);
     std::vector<HypothesisState> state(count);
     std::vector<char> usable(count, 0); // interior and non-flat
 
-    for (std::uint32_t y = 0; y < height; ++y) {
+    // Per-pixel initialization is independent per pixel (counter RNG keyed
+    // by pixel index), so rows run in parallel; the border/flat/low-support
+    // counts are integer tallies recomputed afterwards in index order.
+    parallelRowLoop(height, workers, [&](std::uint32_t y) {
         for (std::uint32_t x = 0; x < width; ++x) {
             const std::size_t index = static_cast<std::size_t>(y) * width + x;
             patches[index] = makeReferencePatch(reference, referenceImage, options.patchRadius,
                                                 options.flatVarianceEpsilon, x, y);
             if (patches[index].border) {
-                ++result.stats.borderCount;
                 continue;
             }
             if (patches[index].flat) {
-                ++result.stats.flatCount;
                 continue;
             }
             bool rayValid = false;
             rays[index] = pixelRay(reference, x, y, rayValid);
             if (!rayValid) {
-                ++result.stats.lowSupportCount;
                 continue;
             }
             usable[index] = 1;
@@ -232,12 +333,22 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
             const double depth = hypothesis.d / dot(hypothesis.normal, rays[index]);
             const HypothesisScore score =
                 scorePlaneHypothesis(reference, patches[index], sources, scoreOptions,
-                                     hypothesis.normal, hypothesis.d);
+                                     hypothesis.normal, hypothesis.d,
+                                     options.trimWorstSource, options.bestSources);
             hypothesis.support = score.support;
             hypothesis.cost = score.support > 0 ? score.cost
                                                 : std::numeric_limits<double>::infinity();
             // secondCost stays infinity until a distinct runner-up is seen.
             hypothesis.secondCost = std::numeric_limits<double>::infinity();
+        }
+    });
+    for (std::size_t index = 0; index < count; ++index) {
+        if (patches[index].border) {
+            ++result.stats.borderCount;
+        } else if (patches[index].flat) {
+            ++result.stats.flatCount;
+        } else if (usable[index] == 0) {
+            ++result.stats.lowSupportCount;
         }
     }
 
@@ -254,14 +365,11 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
         const double delta = options.perturbationInverseDepth * decay;
         const double alpha = options.perturbationNormalAngle * decay;
         for (std::uint32_t color = 0; color < 2; ++color) {
-            for (std::uint32_t y = 0; y < height; ++y) {
-                for (std::uint32_t x = 0; x < width; ++x) {
-                    if ((x + y) % 2 != color) {
-                        continue;
-                    }
+            parallelColorPass(width, height, color, workers,
+                              [&](std::uint32_t x, std::uint32_t y) {
                     const std::size_t index = static_cast<std::size_t>(y) * width + x;
                     if (usable[index] == 0) {
-                        continue;
+                        return;
                     }
                     HypothesisState& current = state[index];
                     const Vec3& ray = rays[index];
@@ -271,9 +379,9 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
                         Vec3 normal;
                         double d;
                     };
-                    std::vector<Candidate> candidates;
-                    candidates.reserve(8);
-                    candidates.push_back({current.normal, current.d});
+                    std::array<Candidate, 13> candidates{};
+                    std::size_t candidateCount = 0;
+                    candidates[candidateCount++] = {current.normal, current.d};
                     // Propagate the neighbor planes (same plane in the
                     // reference camera frame; its depth here is re-evaluated).
                     for (const auto& offset : neighborOffsets) {
@@ -297,15 +405,15 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
                         if (rho < rhoMin || rho > rhoMax) {
                             continue;
                         }
-                        candidates.push_back({neighbor.normal, neighbor.d});
+                        candidates[candidateCount++] = {neighbor.normal, neighbor.d};
                     }
                     std::uint32_t slot = 10; // seeds used slots 0..2 at init
                     // Decaying inverse-depth perturbations of the current plane.
                     for (int sign = -1; sign <= 1; sign += 2) {
                         const double rho = std::clamp(rhoCurrent * (1.0 + sign * delta), rhoMin,
                                                       rhoMax);
-                        candidates.push_back(
-                            {current.normal, dot(current.normal, ray) / rho});
+                        candidates[candidateCount++] =
+                            {current.normal, dot(current.normal, ray) / rho};
                         ++slot;
                     }
                     // Decaying normal perturbation (plane offset d kept).
@@ -321,8 +429,8 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
                             if (dot(perturbed, ray) > 0.05) {
                                 // Rotate the plane around the pixel's 3D point:
                                 // keep this pixel's inverse depth fixed.
-                                candidates.push_back(
-                                    {perturbed, dot(perturbed, ray) / rhoCurrent});
+                                candidates[candidateCount++] =
+                                    {perturbed, dot(perturbed, ray) / rhoCurrent};
                             }
                         }
                     }
@@ -336,7 +444,7 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
                         const Vec3 normal = normalized(Vec3{ray.x + options.seedNormalTilt * a,
                                                            ray.y + options.seedNormalTilt * b,
                                                            ray.z});
-                        candidates.push_back({normal, dot(normal, ray) / rho});
+                        candidates[candidateCount++] = {normal, dot(normal, ray) / rho};
                     }
 
                     // Score every candidate; the runner-up (secondCost) only
@@ -348,9 +456,10 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
                         std::uint32_t support;
                         Candidate candidate;
                     };
-                    std::vector<Scored> scored;
-                    scored.reserve(candidates.size());
-                    for (const auto& candidate : candidates) {
+                    std::array<Scored, 13> scored{};
+                    std::size_t scoredCount = 0;
+                    for (std::size_t ci = 0; ci < candidateCount; ++ci) {
+                        const auto& candidate = candidates[ci];
                         const double denominator = dot(candidate.normal, ray);
                         if (denominator <= 1e-9) {
                             continue;
@@ -361,16 +470,19 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
                         }
                         const HypothesisScore score =
                             scorePlaneHypothesis(reference, patches[index], sources, scoreOptions,
-                                                 candidate.normal, candidate.d);
-                        scored.push_back({score.support > 0 ? score.cost
-                                                            : std::numeric_limits<double>::infinity(),
-                                          denominator / candidate.d, score.support, candidate});
+                                                 candidate.normal, candidate.d,
+                                                 options.trimWorstSource, options.bestSources);
+                        scored[scoredCount++] = {score.support > 0 ? score.cost
+                                                                             : std::numeric_limits<double>::infinity(),
+                                                     denominator / candidate.d, score.support,
+                                                     candidate};
                     }
                     double bestCost = current.cost;
                     double bestRho = rhoCurrent;
                     Candidate best = {current.normal, current.d};
                     std::uint32_t bestSupport = current.support;
-                    for (const auto& entry : scored) {
+                    for (std::size_t si = 0; si < scoredCount; ++si) {
+                        const auto& entry = scored[si];
                         if (entry.cost < bestCost) {
                             bestCost = entry.cost;
                             bestRho = entry.rho;
@@ -381,7 +493,8 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
                     double secondCost = std::numeric_limits<double>::infinity();
                     const double separation =
                         options.ambiguityDepthFraction * std::max(bestRho, 1e-12);
-                    for (const auto& entry : scored) {
+                    for (std::size_t si = 0; si < scoredCount; ++si) {
+                        const auto& entry = scored[si];
                         if (std::fabs(entry.rho - bestRho) > separation && entry.cost < secondCost) {
                             secondCost = entry.cost;
                         }
@@ -397,8 +510,7 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
                     if (std::isfinite(secondCost)) {
                         current.secondCost = std::min(current.secondCost, secondCost);
                     }
-                }
-            }
+                              });
         }
         // Convergence: stop when the mean finite cost barely moves.
         double meanCost = 0.0;
@@ -422,8 +534,11 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
     result.stats.iterationsRun = iterationsRun;
 
     // Finalization: depth/normal from the winning plane, geometry-consistency
-    // votes against the source depth maps, confidence, validity.
-    for (std::uint32_t y = 0; y < height; ++y) {
+    // votes against the source depth maps, confidence, validity. Each pixel
+    // is independent (reads only its own hypothesis state), so rows run in
+    // parallel; the statistics are recomputed afterwards in row-major order
+    // from the stored pixel fields, the serial accumulation order.
+    parallelRowLoop(height, workers, [&](std::uint32_t y) {
         for (std::uint32_t x = 0; x < width; ++x) {
             const std::size_t index = static_cast<std::size_t>(y) * width + x;
             PatchMatchPixel& pixel = result.pixels[index];
@@ -436,7 +551,6 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
             const double depth = denominator > 1e-9 ? hypothesis.d / denominator : 0.0;
             if (!std::isfinite(depth) || depth < options.minDepth || depth > options.maxDepth ||
                 hypothesis.support < options.minSupport) {
-                ++result.stats.lowSupportCount;
                 continue;
             }
 
@@ -513,16 +627,26 @@ PatchMatchResult patchMatch(const Camera& reference, const SweepImage& reference
             pixel.consistentViews = consistentViews;
             pixel.confidence = confidence;
             pixel.consistent = consistent;
-            ++result.stats.validCount;
-            result.stats.meanCost += hypothesis.cost;
-            result.stats.meanSupport += static_cast<double>(hypothesis.support);
-            result.stats.meanConfidence += confidence;
-            if (!consistent) {
-                ++result.stats.inconsistentCount;
-            }
-            if (confidence < 0.5) {
-                ++result.stats.lowConfidenceCount;
-            }
+        }
+    });
+    for (std::size_t index = 0; index < count; ++index) {
+        if (usable[index] == 0) {
+            continue;
+        }
+        const PatchMatchPixel& pixel = result.pixels[index];
+        if (!pixel.valid) {
+            ++result.stats.lowSupportCount;
+            continue;
+        }
+        ++result.stats.validCount;
+        result.stats.meanCost += pixel.cost;
+        result.stats.meanSupport += static_cast<double>(pixel.support);
+        result.stats.meanConfidence += pixel.confidence;
+        if (!pixel.consistent) {
+            ++result.stats.inconsistentCount;
+        }
+        if (pixel.confidence < 0.5) {
+            ++result.stats.lowConfidenceCount;
         }
     }
     if (result.stats.validCount > 0) {

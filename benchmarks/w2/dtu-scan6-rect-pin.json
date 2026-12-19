@@ -1,0 +1,61 @@
+{
+ "fixture": "E:/AI/ARCMesh\\data/dtu-mvs-scan6-rect-w2dev",
+ "scan": "DTU scan6, rectified light-3, views [1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45]",
+ "poses": "shared cal18 pos_*.txt, cx_file = cx_matlab - 0.5 (same corrected convention as scan1)",
+ "stl": "stl006_total.ply 3279989 pts",
+ "obs": "ObsMask6_10.mat + Plane6.mat in truth/",
+ "depth_bounds_mm": [
+  345.0597039263788,
+  909.7028558059077
+ ],
+ "projection_check": {
+  "1": [
+   15131,
+   16995
+  ],
+  "5": [
+   15754,
+   16995
+  ],
+  "9": [
+   16003,
+   16995
+  ],
+  "13": [
+   14978,
+   16995
+  ],
+  "17": [
+   15837,
+   16995
+  ],
+  "21": [
+   15103,
+   16995
+  ],
+  "25": [
+   15589,
+   16995
+  ],
+  "29": [
+   14638,
+   16995
+  ],
+  "33": [
+   15437,
+   16995
+  ],
+  "37": [
+   15141,
+   16995
+  ],
+  "41": [
+   15322,
+   16995
+  ],
+  "45": [
+   15512,
+   16995
+  ]
+ }
+}

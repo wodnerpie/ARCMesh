@@ -2,6 +2,8 @@
 
 Do not start by downloading terabytes. First build a small diverse corpus, verify access/license, local parsing, calibration quality and training throughput. A dataset with ground-truth geometry can still supply RGB-only training **if labels are physically excluded**; reserve distinct scenes and labels for validation/test. Dataset terms may restrict commercial usage, derivative weights or redistribution. Review exact terms, not just code license.
 
+**The first release is object-first.** It reconstructs small static objects, so object-centric sources lead: CO3D, uCO3D, OmniObject3D, DTU-style controlled scans and the owner's own object captures are enough to train and evaluate it, with a frozen object cohort chosen from real captures. Broad scene datasets stay in this catalog because the product is intended to generalize later; they are not a first-release prerequisite and are not a reason to bulk-download. The [cohort plan](../09_roadmap/w5_object_benchmark_spec.md) defines how captures are selected, and the [object comparison](../07_validation/metrics.md#object-release-comparison-against-the-local-reference) fixes how they are scored.
+
 | Source | Useful content | Proposed use / caution |
 |---|---|---|
 | [CO3D](https://ai.meta.com/datasets/CO3D-dataset/), [code](https://github.com/facebookresearch/co3d) | object-centric multi-view sequences | RGB object training; ignore supplied depth/point clouds in strict track; split instance/category |

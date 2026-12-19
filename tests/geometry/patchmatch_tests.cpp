@@ -1,4 +1,5 @@
 #include "geometry/patchmatch.h"
+#include "geometry/dense_workers.h"
 #include "geometry/sweep.h"
 #include "testkit/sweep_scene.h"
 
@@ -19,6 +20,7 @@ using arcmesh::Camera;
 using arcmesh::PatchMatchOptions;
 using arcmesh::PatchMatchResult;
 using arcmesh::SweepImage;
+using arcmesh::SweepOptions;
 using arcmesh::SweepResult;
 using arcmesh::SweepSourceView;
 using arcmesh::Vec3;
@@ -195,6 +197,43 @@ void testTwoViewPlaneExact()
 }
 
 // Input validation.
+void testTrimWorstSource()
+{
+    const Camera cam0 = testCamera(0, 0.0);
+    const Camera cam1 = testCamera(1, 0.4);
+    const Camera cam2 = testCamera(2, -0.4);
+    const Camera cam3 = testCamera(3, 0.8);
+    const std::vector<Surface> plane{{{0.0, 0.0, 1.0}, 2.0}};
+    const std::vector<Surface> outlier{{{0.0, 0.0, 1.0}, 2.6}};
+    const auto image0 = renderSurfaces(cam0, plane);
+    const auto image1 = renderSurfaces(cam1, plane);
+    const auto image2 = renderSurfaces(cam2, plane);
+    const auto image3 = renderSurfaces(cam3, outlier);
+    const SweepOptions options = defaultOptions(1.5, 2.5);
+    const auto patch = arcmesh::makeReferencePatch(
+        cam0, sweepImage(image0), options.patchRadius, options.flatVarianceEpsilon, 80, 60);
+    const std::vector<SweepSourceView> three{{cam1, sweepImage(image1)},
+                                             {cam2, sweepImage(image2)},
+                                             {cam3, sweepImage(image3)}};
+    const auto mean = arcmesh::scorePlaneHypothesis(cam0, patch, three, options,
+                                                    {0.0, 0.0, 1.0}, 2.0, false);
+    const auto trim = arcmesh::scorePlaneHypothesis(cam0, patch, three, options,
+                                                    {0.0, 0.0, 1.0}, 2.0, true);
+    require(mean.support == 3, "trim test: three supporting sources");
+    require(trim.support == 3, "trim test: trim keeps the support count");
+    require(trim.cost < mean.cost - 1e-6,
+            "trim test: dropping the outlier source lowers the cost");
+
+    const std::vector<SweepSourceView> two{{cam1, sweepImage(image1)},
+                                           {cam3, sweepImage(image3)}};
+    const auto twoMean = arcmesh::scorePlaneHypothesis(cam0, patch, two, options,
+                                                       {0.0, 0.0, 1.0}, 2.0, false);
+    const auto twoTrim = arcmesh::scorePlaneHypothesis(cam0, patch, two, options,
+                                                       {0.0, 0.0, 1.0}, 2.0, true);
+    requireNear(twoTrim.cost, twoMean.cost, 1e-12,
+                "trim test: two sources keep the mean");
+}
+
 void testInvalidInputs()
 {
     const Camera cam0 = testCamera(0, 0.0);
@@ -753,6 +792,82 @@ void run(std::string_view name, Action action)
 
 } // namespace
 
+// Parallel determinism: at 200x200 PatchMatch crosses its row-parallel
+// threshold (init, checkerboard passes, finalization), so two runs must
+// agree bit for bit. Guards the row-barrier pass semantics (diagonal reads
+// must observe the same updated/unupdated state as the serial scan) and
+// the serial statistics reductions.
+void testParallelDeterminism()
+{
+    const Camera cam0 = testCamera(0, 0.0, 0.0, 200, 200);
+    const Camera cam1 = testCamera(1, 0.4, 0.0, 200, 200);
+    const std::vector<Surface> surfaces{{{0.0, 0.0, 1.0}, 2.0}};
+    const auto image0 = renderSurfaces(cam0, surfaces);
+    const auto image1 = renderSurfaces(cam1, surfaces);
+    const auto map1 = analyticDepthMap(cam1, surfaces);
+    const SweepSourceView source{cam1, sweepImage(image1, 200, 200), map1.data()};
+    const SweepResult sweep =
+        arcmesh::sweepPlanes(cam0, sweepImage(image0, 200, 200),
+                             {{cam1, sweepImage(image1, 200, 200)}}, defaultOptions(1.5, 2.5));
+    PatchMatchOptions options;
+    options.minDepth = 1.5;
+    options.maxDepth = 2.5;
+    options.iterations = 8;
+    const PatchMatchResult first =
+        arcmesh::patchMatch(cam0, sweepImage(image0, 200, 200), {source}, options, &sweep);
+    const PatchMatchResult second =
+        arcmesh::patchMatch(cam0, sweepImage(image0, 200, 200), {source}, options, &sweep);
+    require(first.stats.iterationsRun == second.stats.iterationsRun &&
+                first.stats.validCount == second.stats.validCount &&
+                first.stats.borderCount == second.stats.borderCount &&
+                first.stats.flatCount == second.stats.flatCount &&
+                first.stats.lowSupportCount == second.stats.lowSupportCount &&
+                first.stats.inconsistentCount == second.stats.inconsistentCount &&
+                first.stats.lowConfidenceCount == second.stats.lowConfidenceCount &&
+                first.stats.meanCost == second.stats.meanCost &&
+                first.stats.meanSupport == second.stats.meanSupport &&
+                first.stats.meanConfidence == second.stats.meanConfidence,
+            "Parallel PatchMatch statistics must be identical across runs.");
+    require(first.pixels.size() == second.pixels.size(), "Parallel PatchMatch pixel count.");
+    for (std::size_t i = 0; i < first.pixels.size(); ++i) {
+        const auto& a = first.pixels[i];
+        const auto& b = second.pixels[i];
+        require(a.valid == b.valid && a.consistent == b.consistent &&
+                    a.support == b.support && a.consistentViews == b.consistentViews &&
+                    a.depth == b.depth && a.inverseDepth == b.inverseDepth &&
+                    a.normal.x == b.normal.x && a.normal.y == b.normal.y &&
+                    a.normal.z == b.normal.z && a.cost == b.cost &&
+                    a.secondCost == b.secondCost && a.confidence == b.confidence,
+                "Parallel PatchMatch pixels must be identical across runs.");
+    }
+}
+
+void testPartialLaunch()
+{
+    for (int failAt = 0; failAt < 3; ++failAt) {
+        std::atomic<int> entered{0};
+        std::atomic<int> finished{0};
+        auto worker = [&](std::size_t) { ++entered; };
+        int launched = 0;
+        try {
+            arcmesh::detail::runDenseTeam(4, worker, [&](auto task) {
+                if (launched++ == failAt) {
+                    throw std::runtime_error("launch failed");
+                }
+                return std::jthread([&, task] {
+                    task();
+                    ++finished;
+                });
+            });
+        } catch (const std::runtime_error& error) {
+            require(std::string_view(error.what()) == "launch failed", "Wrong launch error");
+            require(entered == 0 && finished == failAt, "Partial team entered or leaked");
+            continue;
+        }
+        require(false, "Missing launch error");
+    }
+}
+
 int main()
 {
     try {
@@ -763,7 +878,10 @@ int main()
         run("geometry consistency votes", testGeometryConsistency);
         run("occlusion maps reject", testOcclusionMapsReject);
         run("confidence ambiguity", testConfidenceAmbiguity);
+        run("trim worst source", testTrimWorstSource);
         run("invalid inputs", testInvalidInputs);
+        run("partial team cancellation and join", testPartialLaunch);
+        run("parallel determinism (200x200)", testParallelDeterminism);
         std::cout << "All PatchMatch tests passed.\n";
         return 0;
     } catch (const std::exception& error) {

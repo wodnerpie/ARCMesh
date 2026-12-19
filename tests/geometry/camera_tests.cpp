@@ -1,4 +1,5 @@
 #include "geometry/camera.h"
+#include "geometry/capture_envelope.h"
 #include "geometry/math.h"
 #include "geometry/se3.h"
 #include "geometry/synthetic.h"
@@ -562,6 +563,139 @@ void testSimilarityEquivariance()
     }
 }
 
+void testCaptureEnvelope()
+{
+    const auto fibonacci = [](std::size_t count) {
+        std::vector<Vec3> directions;
+        directions.reserve(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            const double fraction = (static_cast<double>(index) + 0.5) /
+                                    static_cast<double>(count);
+            const double z = 1.0 - 2.0 * fraction;
+            const double radius = std::sqrt(std::max(0.0, 1.0 - z * z));
+            const double phi = static_cast<double>(index) * 2.399963229728653;
+            directions.push_back({radius * std::cos(phi), z, radius * std::sin(phi)});
+        }
+        return directions;
+    };
+    const auto rings = [](std::size_t count, const std::vector<double>& elevations,
+                          const std::vector<double>& offsets) {
+        std::vector<Vec3> directions;
+        const std::size_t per = (count + elevations.size() - 1) / elevations.size();
+        for (std::size_t ring = 0; ring < elevations.size(); ++ring) {
+            const double elevation = elevations[ring] * 3.14159265358979323846 / 180.0;
+            for (std::size_t step = 0; step < per && directions.size() < count; ++step) {
+                const double azimuth =
+                    (offsets[ring] + 360.0 * static_cast<double>(step) /
+                                           static_cast<double>(per)) *
+                    3.14159265358979323846 / 180.0;
+                directions.push_back({std::cos(elevation) * std::cos(azimuth),
+                                      std::sin(elevation),
+                                      std::cos(elevation) * std::sin(azimuth)});
+            }
+        }
+        return directions;
+    };
+    const auto centres = [](const std::vector<Vec3>& directions) {
+        std::vector<Vec3> result;
+        result.reserve(directions.size());
+        for (const Vec3& direction : directions) {
+            result.push_back(direction * 3.0);
+        }
+        return result;
+    };
+
+    arcmesh::CaptureEnvelopeOptions options;
+    // A well-covered three-ring capture is inside the frozen envelope.
+    const std::vector<Vec3> good =
+        centres(rings(36, {-55.0, 0.0, 55.0}, {0.0, 15.0, 0.0}));
+    const arcmesh::CaptureEnvelopeMetrics goodMetrics =
+        arcmesh::measureCaptureCoverage(good, {0.0, 0.0, 0.0});
+    require(goodMetrics.views == 36, "capture envelope: every good view is usable");
+    require(goodMetrics.nearestNeighborMaxDeg <= 35.0,
+            "capture envelope: good ring nearest-neighbour is within 35 degrees");
+    require(goodMetrics.coveringRadiusDeg <= 35.0,
+            "capture envelope: good ring covering radius is within 35 degrees");
+    std::string reason;
+    require(arcmesh::captureEnvelopePasses(goodMetrics, options, &reason),
+            "capture envelope: good ring passes: " + reason);
+    require(reason.empty(), "capture envelope: pass leaves no reason");
+
+    // A two-ring capture leaves the bottom cap unseen; covering radius exposes it.
+    const std::vector<Vec3> twoRings =
+        centres(rings(24, {28.0, -18.0}, {0.0, 180.0}));
+    const arcmesh::CaptureEnvelopeMetrics capMetrics =
+        arcmesh::measureCaptureCoverage(twoRings, {0.0, 0.0, 0.0});
+    require(capMetrics.coveringRadiusDeg > 60.0,
+            "capture envelope: the two-ring cap is measured as a large gap");
+    require(!arcmesh::captureEnvelopePasses(capMetrics, options, &reason),
+            "capture envelope: an unseen cap is refused");
+    require(reason.find("covering") != std::string::npos,
+            "capture envelope: the cap refusal names the covering radius: " + reason);
+
+    // A uniform but sparse sphere has no unseen cap yet no close pair either.
+    const std::vector<Vec3> sparse = centres(fibonacci(24));
+    const arcmesh::CaptureEnvelopeMetrics sparseMetrics =
+        arcmesh::measureCaptureCoverage(sparse, {0.0, 0.0, 0.0});
+    require(sparseMetrics.coveringRadiusDeg <= 35.0,
+            "capture envelope: the sparse sphere still covers the sphere");
+    require(sparseMetrics.nearestNeighborMaxDeg > 35.0,
+            "capture envelope: the sparse sphere has a wide nearest-neighbour angle");
+    require(!arcmesh::captureEnvelopePasses(sparseMetrics, options, &reason),
+            "capture envelope: a sparse sphere is refused");
+    require(reason.find("nearest") != std::string::npos,
+            "capture envelope: the sparse refusal names the nearest-neighbour angle: " + reason);
+
+    // The two bounds are independent: loosening the nearest-neighbour bound
+    // admits the same capture without touching the coverage check.
+    arcmesh::CaptureEnvelopeOptions loose = options;
+    loose.maximumNearestNeighborDeg = 40.0;
+    require(arcmesh::captureEnvelopePasses(sparseMetrics, loose, &reason),
+            "capture envelope: the nearest-neighbour bound is the deciding clause");
+
+    // Too few views is refused even when the directions themselves cover.
+    const std::vector<Vec3> few = centres(fibonacci(8));
+    const arcmesh::CaptureEnvelopeMetrics fewMetrics =
+        arcmesh::measureCaptureCoverage(few, {0.0, 0.0, 0.0});
+    require(!arcmesh::captureEnvelopePasses(fewMetrics, options, &reason),
+            "capture envelope: a low view count is refused");
+    require(reason.find("views") != std::string::npos,
+            "capture envelope: the view refusal names the count: " + reason);
+
+    // Degenerate inputs never pass.
+    const arcmesh::CaptureEnvelopeMetrics one =
+        arcmesh::measureCaptureCoverage({{0.0, 0.0, 3.0}}, {0.0, 0.0, 0.0});
+    require(one.views == 1 && one.nearestNeighborMaxDeg == 180.0 &&
+                one.coveringRadiusDeg == 180.0,
+            "capture envelope: one direction is a 180-degree sentinel");
+    require(!arcmesh::captureEnvelopePasses(one, options, &reason),
+            "capture envelope: one direction is refused");
+
+    // The object centre is the coordinate median, so a few far sparse points
+    // cannot move it.
+    const Vec3 centre = arcmesh::medianPoint({{0.0, 0.0, 0.0},
+                                              {0.0, 0.0, 0.0},
+                                              {0.0, 0.0, 0.0},
+                                              {1.0, 2.0, 3.0},
+                                              {-1.0, -2.0, -3.0},
+                                              {100.0, -80.0, 60.0},
+                                              {-100.0, 80.0, -60.0}});
+    requireNear(centre.x, 0.0, 1e-12, "capture envelope: median x ignores the outlier");
+    requireNear(centre.y, 0.0, 1e-12, "capture envelope: median y ignores the outlier");
+    requireNear(centre.z, 0.0, 1e-12, "capture envelope: median z ignores the outlier");
+    require(arcmesh::medianPoint({}).x == 0.0 &&
+                arcmesh::medianPoint({}).y == 0.0 &&
+                arcmesh::medianPoint({}).z == 0.0,
+            "capture envelope: an empty point set has the zero centre");
+
+    // The measurement is deterministic.
+    const arcmesh::CaptureEnvelopeMetrics repeat =
+        arcmesh::measureCaptureCoverage(good, {0.0, 0.0, 0.0});
+    require(repeat.nearestNeighborMaxDeg == goodMetrics.nearestNeighborMaxDeg &&
+                repeat.coveringRadiusDeg == goodMetrics.coveringRadiusDeg,
+            "capture envelope: repeated measurement is identical");
+}
+
 template <class Action>
 void run(std::string_view name, Action action)
 {
@@ -583,6 +717,7 @@ int main()
         run("randomized projection round trips", testRandomizedRoundTrips);
         run("similarity equivariance", testSimilarityEquivariance);
         run("synthetic plane and sphere", testSyntheticScenes);
+        run("capture envelope", testCaptureEnvelope);
         std::cout << "All camera geometry tests passed.\n";
         return 0;
     } catch (const std::exception& error) {

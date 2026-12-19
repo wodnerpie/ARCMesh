@@ -1,0 +1,433 @@
+{
+  "schema_version": 1,
+  "workstream": "W2 object reconstruction - first real small-object dense geometry + fused surface baseline on the local Intel Arc A770 (development capture, not release acceptance)",
+  "recorded_utc": "2026-11-30",
+  "environment": {
+    "device": "Intel Arc A770 16 GB, Level Zero driver 1.17.39894+6, WDDM 3.2, Windows 11 Pro 26300.10075",
+    "build": "windows-relwithdebinfo, arcmesh.exe RelWithDebInfo, IntelLLVM 2026.1.0, CMAKE_EXIT_0 on the --geometry-only change",
+    "memory_note": "peak_bytes in stage records is the per-stage tracked peak the stage measured (USM/field/mesh buffers), not total process RSS and not VRAM; the A770 WDDM budget was ~16.2 GB with ~11.3 GB tracked limit at doctor time and no OOM/reset occurred"
+  },
+  "fixture": {
+    "pin": "benchmarks/w2/fixture-pin.json",
+    "capture": "uCO3D dev birdhouse clip 19-55404-77391 (CC BY 4.0), 72 PNG frames 676x1200 8-bit RGB in data/t031-uco3d-pilot/dev/frames-dense72, 29,147,613 bytes total, per-frame sha256 in the pin",
+    "camera_model": "local CPU COLMAP 4.2.1 text model runs/t031-uco3d-denser.GuJ0gH/dev/text: 49/72 frames registered, 1 SIMPLE_RADIAL camera f=964.396 cx=338 cy=600 k=-0.026149, 2604 sparse points; W2 DEVELOPMENT FIXTURE via reconstruct --model only - W1 photos-only alignment remains open (2/12 on the real trial) and is not claimed here",
+    "views": "12 pinned ids [4,16,19,21,25,26,29,30,33,39,43,48], greedy farthest-point on camera-center azimuth, max azimuth gap 97.64 deg (the model itself has a 90.9 deg gap; frames 050-072 did not register)",
+    "independent_3d_truth": "none local (uCO3D annotations not downloaded; local ETH3D fixture is two-view scene eval-only). Proxies only: sparse-track reprojection, multi-view support/free-space consistency, topology/bounds, analytic T021 anchor. No photometric or sparse-COLMAP agreement is presented as independent 3D accuracy; no RealityCapture parity claim."
+  },
+  "runs": [
+    {
+      "name": "baseline full (frozen config)",
+      "run_dir": "runs/w2-base-140040",
+      "config": "scale 0.25, planes 64, patch 2, min-support 1, sources-per-view 2, voxel derived, atlas 1024, gutter 4, texels-per-unit derived; 12 pinned views",
+      "monitor": "cold worker stopped by the runner at worker_timeout 230 s (probe runs/desktop-probe-20261130T130043Z-2fdabb25: ui 2316 samples, graphics 2316, 0 timeouts, 0 errors, sufficient coverage); completed by one resume under the probe (runs/desktop-probe-20261130T130554Z-7c2f75d5, RUN_EXIT_0, ui 2058 / graphics 2058 samples, 0 timeouts/errors)",
+      "result": "ok=true; stage seconds sum to ~340 s across two probe-monitored segments (cold segment stopped at worker_timeout 230 s after atlas; resume completed bake/export/audit in its own 201.9 s): 12 depth stages 1.95-2.80 s each, fuse 4.86 s, extract 1.85 s, atlas 100.79 s, bake 101.31 s, export 100.44 s, audit 0.15 s; mesh.ply sha256 ae46c9c9f25b4641ea6788d7d8859352effab1c28e189b460212abd285d8bc3d, 87,232 vertices / 115,206 triangles, 6,434 components (native audit), 45,114 boundary edges, 22 non-manifold, 4,623 misoriented, euler 7,094, signed volume -753.34, bounds 39.08 x 35.55 x 47.05 model units, watertight=false; voxel derived 0.141929501 (20,634 blocks, ceiling not reached); depth ranges from sparse 5-95% quantiles were [1.73..32.49] per view (background included); sparse-check medians 0.13-2.79; texture metrics: coverage 0.662, triangle coverage 0.421, no-view texels 52,978, leakage 46 texels (0.12%), sharpness 0.913; peak per-stage bytes: fuse 126.8 MB, bake 54.8 MB",
+      "evidence": [
+        "benchmarks/w2/baseline-report.json",
+        "benchmarks/w2/baseline-manifest.json",
+        "benchmarks/w2/baseline-audit.json",
+        "benchmarks/w2/baseline-voxel.json",
+        "benchmarks/w2/baseline-texture.json",
+        "benchmarks/w2/baseline-freeze.json",
+        "benchmarks/w2/baseline-cold-probe-summary.json",
+        "benchmarks/w2/baseline-resume-probe-summary.json"
+      ]
+    },
+    {
+      "name": "geometry-only cold (new --geometry-only endpoint), exact baseline geometry settings",
+      "run_dir": "runs/w2-geo-143017",
+      "monitor": "runs/desktop-probe-20261130T133020Z-ee80891d, RUN_EXIT_0, load phase ui 385 / graphics 385 samples, 0 timeouts, 0 errors, sufficient_coverage=true, passed the new per-lane acceptance check",
+      "result": "ok=true in 36.84 s with 16 stages (load-model, 12x depth, fuse, extract, audit; atlas/bake/export not declared); mesh.ply sha256 ae46c9c9f25b4641ea6788d7d8859352effab1c28e189b460212abd285d8bc3d - BYTE-IDENTICAL to the full baseline run, comparability fields equal (model digest 158e3e8ec90cdad3, same voxel plan), proving the endpoint changes nothing about geometry and skips ~300 s of texture stages",
+      "evidence": [
+        "benchmarks/w2/geometry-only-report.json",
+        "benchmarks/w2/geometry-only-freeze.json",
+        "benchmarks/w2/geometry-only-audit.json",
+        "benchmarks/w2/geometry-only-probe-summary.json"
+      ]
+    },
+    {
+      "name": "full -> geometry-only resume on the baseline run dir",
+      "run_dir": "runs/w2-base-140040 (reused)",
+      "monitor": "plain CLI (no GPU work, all stages skipped), RUN_EXIT_0",
+      "result": "ok=true in 0.0009 s, 16/16 geometry stages skipped with matching fingerprints; sha256 of atlas.json, texture.amtex, model.glb, texture.json verified unchanged afterwards (downstream artifacts not overwritten). The manifest is rewritten to the declared subset; a later full resume re-runs the texture stages deterministically.",
+      "evidence": [
+        ".tools/scratch/w2-geo-resume-on-full.log",
+        ".tools/scratch/before.sha"
+      ]
+    },
+    {
+      "name": "candidate: fixed object depth range [3.5, 10.0] (sparse quantile analysis), otherwise equal",
+      "run_dir": "runs/w2-obj-141031",
+      "monitor": "runs/desktop-probe-20261130T131034Z-cc6ec1b6: cold worker stopped at worker_timeout 230 s after extract (ui 2315 / graphics 2315 samples, 0 timeouts/errors, full coverage); atlas/bake/export/audit never ran and were NOT repeated",
+      "result": "NOT an improvement claim: derived voxel changed to 0.05599 (blocks 12,192), mesh 139,934 vertices / 202,846 triangles, bounds 12.70 x 13.70 x 12.82; sparse-check medians got WORSE on background-dominated views (11-17 units vs 0.13-2.79) because the check still scores background tracks - the metric itself is confounded, recorded as a defect of the check, not of the range",
+      "evidence": [
+        "benchmarks/w2/candidate-objrange-manifest.json",
+        "benchmarks/w2/candidate-probe-summary.json"
+      ]
+    },
+    {
+      "name": "equal-voxel characterization: depth range [3.5, 10.0] at the baseline voxel 0.14192950078080174, geometry-only",
+      "run_dir": "runs/w2-eqv-143140",
+      "monitor": "runs/desktop-probe-20261130T133143Z-1ae41690, RUN_EXIT_0, load ui 344 / graphics 344 samples, 0 timeouts/errors, sufficient coverage",
+      "result": "ok=true in 32.99 s; voxel used 0.141929501 requested (1,506 blocks), mesh sha256 28c85b748857543d2d87f15f5635ad883e6e3fd858637d23feb1ecaed217ae25, 18,155 vertices / 25,053 triangles, native audit 1,913 components, 5,611 boundary edges, 14 non-manifold, signed volume -10.876, bounds 11.11 x 12.08 x 10.68. At UNCHANGED voxel, restricting the depth range to the object cluster shrinks the fused volume from room scale (39.1 x 35.6 x 47.0) to object scale (11.1 x 12.1 x 10.7) and removes background - but the surface stays fragmented (offline component analysis: largest component 0.05% of triangles, no component >= 100 tris, confidence p50 0.248 vs 0.379 baseline). No independent labels exist, so background removal is not scored as accuracy.",
+      "evidence": [
+        "benchmarks/w2/eqvoxel-report.json",
+        "benchmarks/w2/eqvoxel-audit.json",
+        "benchmarks/w2/eqvoxel-objrange-freeze.json",
+        "benchmarks/w2/eqvoxel-probe-summary.json",
+        "benchmarks/w2/component-analysis.json",
+        "benchmarks/w2/mesh-audit-offline.json"
+      ]
+    }
+  ],
+  "bounded_gpu_check": {
+    "command": "arcmesh.exe sweep --model runs/t031-uco3d-denser.GuJ0gH/dev/text --images data/t031-uco3d-pilot/dev/frames-dense72 --reference 4 --sources 16,19 --planes 64 --patch 2 --min-support 1 --scale 0.25 --device both --json (RUN_EXIT_0)",
+    "result": "GPU sweep 0.867 s vs CPU 1.743 s on view 4 at 169x300, 64 planes; parity valid_mismatch 0, max depth diff 7.66e-07, max cost diff 0.102; GPU peak owned 3,448,072 bytes; depth range [3.467, 24.966] from sparse quantiles (same background-wide range as the reconstruct path)",
+    "evidence": [
+      "benchmarks/w2/sweep-gpu-birdhouse.json"
+    ]
+  },
+  "probe_runner_changes": {
+    "file": "tools/run_desktop_probe.ps1",
+    "reconstruct_workload": "new -Workload Reconstruct with -ReconstructArgs running arcmesh.exe; WorkerTimeoutSeconds range widened to 1..1800",
+    "stop_rule": "owned worker is stopped on worker timeout, sampler death, per-lane timeout, per-lane error, per-lane staleness > 5 s, never-started lane past a 10 s grace, or unreadable samples; stop_reason recorded in summary.json worker block",
+    "acceptance": "after the run, every required lane must have load-phase sufficient_coverage with 0 timeouts and 0 errors (a timeout finishing around worker exit is still counted); otherwise the script throws after summary.json is written",
+    "validation": "-HealthSelfTest 9/9 PASS (single-lane loss, never-started, timeout, error, malformed/partial rows, grace) with no probe/worker/desktop stall; -NoWorkload RUN_EXIT_0 (idle lanes healthy); -SelfTest RUN_EXIT_0 (positive control detected, timeouts=1); Sweep/PatchMatch paths unchanged",
+    "stop_rule_demonstrations": [
+      "runs/desktop-probe-20261130T132541Z-2bf45f97 stopped on lane_never_started:ui (bug, fixed with the grace window; kept as evidence)",
+      "runs/desktop-probe-20261130T132705Z-46631f69 stopped on lane_error:ui from a mid-write partial CSV row (fixed by skipping empty-status rows; kept as evidence)"
+    ],
+    "gpu_pacing_audit": "src/gpu/sweep.cpp and src/gpu/patchmatch.cpp submit through LaunchPacer with context.wait per batch and drain-before-positive-yield; src/gpu/fusion.cpp slices launches into ~20 ms dispatches - the reconstruct path itself runs sweep/fuse on the CPU reference (geometry/sweep.cpp, geometry/fusion.cpp), so the monitored runs above were CPU-bound with the A770 otherwise idle"
+  },
+  "code_changes": [
+    "src/app/reconstruct.cpp: optional --geometry-only declares the graph minus atlas/bake/export; geometry stage fingerprints, default graph and freeze comparability config unchanged (the flag is not part of the comparability config string); --freeze works in both modes; JSON report gains configuration.geometry_only; CMAKE_EXIT_0; legacy arcmesh_pipeline_tests all PASS (RUN_EXIT_0; note: the 'first run measured a duration' assertion is timing-flaky on this machine, pre-existing, pipeline.cpp untouched); CLI misuse returns RUN_EXIT_1 with usage",
+    "tools/run_desktop_probe.ps1: per-lane health/stop logic, acceptance check, Reconstruct workload, -HealthSelfTest (see above)",
+    "src/app/reconstruct.cpp + src/app/surface_stage.{h,cpp}: new --device cpu|gpu (default cpu). gpu routes the per-view plane sweep through sweepPlanesGpu and fusion through fuseViewsGpu on ONE shared lazily-created DeviceContext (discoverArcDevices; no silent fallback - a gpu request without a device fails clearly). GPU fusion output is regrouped into the identical FusionResult block shape, so extract/audit stay host-side in both modes. Only gpu runs change the sweep/fuse fingerprints (';device=gpu'): CPU fingerprints are byte-unchanged (earlier CPU records still skip), and switching backend re-runs the affected stages plus dependants (verified: gpu dir resumed with --device cpu re-ran depth/fuse on cpu and reproduced the CPU audit exactly, RUN_EXIT_0). Per-stage detail records backend, physical device name, device seconds and device peak bytes alongside host peak_bytes.",
+    "src/gpu/fusion.cpp: host validation cap raised 8 -> 32 views (the kernel loops viewCount over a device metadata buffer, so the count is not structural); comment updated; arcmesh_gpu_fusion_tests and arcmesh_gpu_sweep_tests all PASS after the change (RUN_EXIT_0), CMAKE_EXIT_0"
+  ],
+  "gpu_device_run": {
+    "run_dir": "runs/w2-gpu-145013",
+    "command": "reconstruct --model runs/t031-uco3d-denser.GuJ0gH/dev/text --images data/t031-uco3d-pilot/dev/frames-dense72 --run runs/w2-gpu-145013 --views 4,16,19,21,25,26,29,30,33,39,43,48 --scale 0.25 --planes 64 --patch 2 --min-support 1 --sources-per-view 2 --voxel 0 --atlas 1024 --gutter 4 --texels-per-unit 0 --geometry-only --device gpu --budget-seconds 600 --budget-memory-mib 12288 --freeze benchmarks/w2/gpu-geometry-only-freeze.json --json",
+    "monitor": "runs/desktop-probe-20261130T135016Z-a0d80bc4, RUN_EXIT_0, load phase ui 121 / graphics 121 samples, 0 timeouts, 0 errors, sufficient_coverage=true (worst completed: ui 1.8 ms, graphics 30.6 ms), acceptance check passed; one GPU workload only",
+    "result": "ok=true in 9.38 s (vs 36.84 s for the same-input CPU geometry-only run runs/w2-geo-143017, ~3.9x). 12 depth stages 0.28-1.03 s each (device sweep 0.08-0.71 s, device peak 3,448,072 bytes each, 'Intel(R) Arc(TM) A770 Graphics' recorded per stage); fuse backend gpu, device fusion 1.238 s, device peak 300,433,764 bytes (~286 MiB), host stage peak unchanged semantics; extract 1.69 s and audit 0.15 s remain host-side by design; voxel derived identical 0.141929500781",
+    "cpu_vs_gpu_numeric": "benchmarks/w2/cpu-vs-gpu-compare.json: valid masks identical on all 12 views (0 mismatches of 571,484 valid pixels); 6,025 of them (1.05%) have cpu cost <= 0.01 (the T013 unambiguous-argmin proxy - a proxy, not proof of near-ties; cause not attributed without cost-margin examination): 5,928 plane-exact (98.4%, per-view 90.2-100%), 31 off-by-one, 66 far, max matched depth diff 24.53 units, max matched cost diff 0.65. mesh GPU 86,954 V / 114,830 T / 6,400 comp / vol -753.2597 vs CPU 87,232 / 115,206 / 6,434 / -753.3367 (tris -0.33%, vol -0.01%); one directed sampled GPU->CPU vertex distance mean 0.009, p50 2.4e-7, p95 6.8e-5, max 2.05 - one directed sample + similar topology is NOT quality parity. NOT freeze-hash comparable by design: GPU fingerprints differ, comparison is numeric/topological. Backend switch exercised GPU->CPU (runs/w2-switch-145421, CPU audit reproduced) plus same-backend CPU replay (16/16 skipped); CPU->GPU not separately executed. Probe lanes covered these bounded 9-37 s runs, not long-job certification",
+    "evidence": [
+      "benchmarks/w2/gpu-report.json",
+      "benchmarks/w2/gpu-manifest.json",
+      "benchmarks/w2/gpu-audit.json",
+      "benchmarks/w2/gpu-voxel.json",
+      "benchmarks/w2/gpu-probe-summary.json",
+      "benchmarks/w2/gpu-geometry-only-freeze.json",
+      "benchmarks/w2/cpu-vs-gpu-compare.json"
+    ],
+    "backend_switch_check": "runs/w2-switch-145421 (copy of the gpu run resumed with --device cpu): depth-4 and fuse re-ran with backend cpu, extract/audit re-ran as dependants, audit reproduced the CPU numbers exactly (signed volume -753.336657); RUN_EXIT_0. Earlier failure evidence kept: runs/w2-gpu-144729 stopped at fuse with 'At most 8 views are supported' before the cap was raised (manifest in the run dir).",
+    "limits": "GPU sweep/fusion math is float32 vs the CPU float64 reference - differences are argmin flips on near-tied costs and band-edge voxels, measured above; no stage was silently truncated or fallen back (the >8-view case failed loudly until the validated cap was raised to 32 and the kernel tests re-passed); extract/audit are host stages in both modes; the reconstruct GPU path uses LaunchPacer with drain-before-yield inside the proven kernels; tracked peak_bytes remains per-stage host bytes, device peaks are reported separately in stage details"
+  },
+  "conclusions": [
+    "A reproducible first real small-object dense geometry + fused surface baseline now exists on the pinned uCO3D birdhouse dev capture through the normal CLI: reconstruct --model ... 12 pinned views, ok=true, byte-identical mesh across the full cold run and the geometry-only cold run (sha256 ae46c9c9...), resume skips with matching fingerprints, downstream artifacts untouched by geometry-only",
+    "Observed W2 defects on the real object: (1) per-view depth ranges from sparse 5-95% quantiles include far background ([1.7..32.5]), which coarsens the derived voxel to 0.142 and fuses a room-scale shell (bounds 39x47 units, 6,434 components, mostly dust at that voxel); (2) the sparse-track check scores background points too, so its medians are confounded when the object is a minority of the frame; (3) at unchanged voxel the object-range restriction removes background but the surface stays fragmented; (4) atlas/bake/export dominate the full run's stage seconds (atlas 100.8 + bake 101.3 + export 100.4 of the ~340 s sum) - the --geometry-only endpoint cuts the measured loop to 36.8 s CPU / 9.4 s GPU",
+    "Desktop responsiveness: every monitored reconstruct segment ran with both probe lanes at full coverage, 0 timeouts, 0 errors (worst completed ui round trip 5.3 ms, graphics 17.9 ms); two stop-rule firings (one real bug in my first loop, one partial-CSV artifact) both stopped the owned worker as designed and were fixed and re-validated",
+    "NOT claimed: W2 release acceptance, RealityCapture parity, independent 3D accuracy (no independent object geometry local), photos-only alignment (W1 open), watertightness, or any improvement from the depth-range change"
+  ],
+  "budget_memory_semantics": "--budget-memory-mib bounds the runner's HOST stage peak_bytes records (pipeline.cpp, unchanged) and, on --device gpu, is also passed as the DeviceContext MemoryLimits owned-bytes ceiling enforced in allocateBytes before allocation (GpuError outOfBudget). Verified: --budget-memory-mib 64 let the 12 GPU sweeps run and failed fuse cleanly (runs/w2-budget-150013, RUN_EXIT_1, 'GPU allocation exceeds the available budget...'); host estimates alone never bound VRAM. No pipeline API change for telemetry.",
+  "quality_experiments": {
+    "metric": "evaluation-only object band [3.5,10.0] from the fixture-pin sparse quantiles; eval views 4/25/30/48; valid fraction, object-band fraction of valid, mean support, mesh object-band area fraction, native audit topology; same 12 views, same explicit voxel 0.14192950078080174, --geometry-only --device gpu, fresh probe-monitored run dirs (E1 122 and E2 162 samples/lane, 0 timeouts/errors, RUN_EXIT_0); no independent geometry locally - consistency proxy, not accuracy",
+    "runs": {
+      "E0_baseline_s025_src2_sup1": {
+        "run_dir": "runs/w2-gpu-145013",
+        "valid_frac": [
+          0.92,
+          0.94,
+          0.94,
+          0.93
+        ],
+        "obj_band_pct_valid": [
+          0.82,
+          0.45,
+          0.46,
+          0.41
+        ],
+        "mean_support": 1.6,
+        "mesh_obj_area_pct": [
+          0.84,
+          0.29,
+          0.23,
+          0.41
+        ],
+        "tris": 114830,
+        "components": 6400,
+        "volume": -753.3
+      },
+      "E1_s025_src4_sup2": {
+        "run_dir": "runs/w2-e1-150219",
+        "valid_frac": [
+          0.4,
+          0.83,
+          0.83,
+          0.3
+        ],
+        "obj_band_pct_valid": [
+          0.87,
+          0.45,
+          0.5,
+          0.57
+        ],
+        "mean_support": 3.3,
+        "mesh_obj_area_pct": [
+          0.51,
+          0.2,
+          0.2,
+          0.29
+        ],
+        "tris": 114736,
+        "components": 5028,
+        "volume": -717.5,
+        "outcome": "NEGATIVE on coverage: support ~2x but valid fraction collapses on views 4/48 and object-band area lower on 3/4 views - NOT promoted"
+      },
+      "E2_s050_src2_sup1": {
+        "run_dir": "runs/w2-e2-150251",
+        "valid_frac": [
+          0.89,
+          0.91,
+          0.92,
+          0.89
+        ],
+        "obj_band_pct_valid": [
+          0.82,
+          0.49,
+          0.48,
+          0.37
+        ],
+        "mean_support": 1.6,
+        "mesh_obj_area_pct": [
+          0.83,
+          0.43,
+          0.34,
+          0.35
+        ],
+        "tris": 38329,
+        "components": 5281,
+        "volume": -114.6,
+        "outcome": "repeatable quantitative difference (background volume -6.6x, tris -3x at same coverage, obj-band area better on 3/4 views) but triangle/volume reduction alone is NOT claimed as quality; no uniform metric-valid improvement promoted"
+      }
+    },
+    "evidence": [
+      "benchmarks/w2/quality-compare.json",
+      "benchmarks/w2/e1-manifest.json",
+      "benchmarks/w2/e1-audit.json",
+      "benchmarks/w2/e2-manifest.json",
+      "benchmarks/w2/e2-audit.json",
+      "benchmarks/w2/e1-probe-summary.json",
+      "benchmarks/w2/e2-probe-summary.json"
+    ],
+    "blocker_next": "no independent object geometry locally (uCO3D annotations not downloaded; ETH3D fixture is two-view scene eval-only): acquire a modest licensed controlled object capture with independent geometry under the data policy, or silhouette eval on frozen views; next measured options: scale 0.5 x sources 3/min-support 2, or finer voxel on the object band, same frozen metrics"
+  },
+  "replay": [
+    ".tools/build.cmd --build --preset windows-relwithdebinfo --target arcmesh   (CMAKE_EXIT_0)",
+    ".tools/run.cmd \"build\\\\windows-relwithdebinfo\\\\arcmesh_pipeline_tests.exe\"   (RUN_EXIT_0)",
+    ".tools/run.cmd powershell -NoProfile -NonInteractive -File tools/run_desktop_probe.ps1 -HealthSelfTest   (RUN_EXIT_0, 9/9)",
+    ".tools/run.cmd powershell -NoProfile -NonInteractive -File tools/run_desktop_probe.ps1 -NoWorkload   (RUN_EXIT_0)",
+    ".tools/run.cmd powershell -NoProfile -NonInteractive -File tools/run_desktop_probe.ps1 -SelfTest   (RUN_EXIT_0)",
+    ".tools/run.cmd powershell -NoProfile -NonInteractive -File tools/run_desktop_probe.ps1 -Workload Reconstruct -WorkerTimeoutSeconds 150 -ReconstructArgs \"reconstruct --model runs/t031-uco3d-denser.GuJ0gH/dev/text --images data/t031-uco3d-pilot/dev/frames-dense72 --run <fresh dir> --views 4,16,19,21,25,26,29,30,33,39,43,48 --scale 0.25 --planes 64 --patch 2 --min-support 1 --sources-per-view 2 --voxel 0 --atlas 1024 --gutter 4 --texels-per-unit 0 --geometry-only --budget-seconds 600 --budget-memory-mib 12288 --freeze <out.json> --json\"   (RUN_EXIT_0; mesh sha256 must equal ae46c9c9f25b4641ea6788d7d8859352effab1c28e189b460212abd285d8bc3d at these settings)"
+  ],
+  "independent_geometry_checkpoint": {
+    "fixture": "data/w2-synth-sphere-v2 (arcmesh synth-capture, analytic sphere r=1 centre 0, 12 golden-angle PINHOLE 512x512 views, poses only, truth.json separate from inputs, declared depth bounds [1.65,4.35] predetermined from the rig, unitless, identity alignment, no mask needed at inference). v2 regenerated data/w2-synth-sphere after the fixture-contract fixes; generation is deterministic (same seed) so runs/w2-synthv2-154138 reproduced the runs/w2-synth-151838 mesh BYTE-IDENTICAL (sha256 7dc730605577089b703a511d9c861ba198810d16e0a18305fe6d68ab1b32fb23) in a fresh run dir - a reproducibility data point. The PNG writer applies the sRGB transfer (linearToSrgb8, src/image/encode.cpp:408) and the decoder always sRGB-decodes 8-bit PNGs (decode.cpp:462), so the roundtrip is the proper inverse pair - identity up to 8-bit quantization (standard sRGB PNG; an older 'stores linear data / monotonic remap' note was outdated and is corrected here). renderUntextured samples pixel centres x+0.5/y+0.5 (src/geometry/raster.cpp) and the COLMAP text import subtracts 0.5 from the principal point (src/colmap/model.cpp:136), so AMDP-stored intrinsics use INTEGER pixel centres; the scorer therefore uses integer x,y with stored intrinsics, exactly equal to x+0.5 with the file intrinsics. A symmetric centroid cannot exclude a flip, so the flip/off-by-half check is instead done by an off-axis analytic ray reprojection in the scorer self-test plus a direct camera-space ray truth computed from the COLMAP params (independent of the stored AMDP camera). Fixture contract fixes: sphere-only (box/torus refused, truth always unit sphere), refuses an existing --out (RUN_EXIT_1, verified on data/w2-synth-sphere), input validation (size/depth/texture-scale bounds), CLI documented in help. Independent real GT acquisition capped: official DTU MVS page slow/unreliable from this host, Middlebury exposes calibrated photos only (no scan truth, online eval closed); no bulk download - analytic anchor used instead.",
+    "runs": {
+      "baseline_synth_s12_src2_sup1": {
+        "run_dir": "runs/w2-synth-151838 (mesh byte-identical to runs/w2-synthv2-154138, sha256 7dc73060...)",
+        "voxel": 0.02,
+        "mesh_score": "benchmarks/w2/synth-sphere-mesh-v3.json",
+        "device": "gpu",
+        "probe": "RUN_EXIT_0, 122/121 samples per lane, 0 timeouts/errors",
+        "accuracy_all_samples": {
+          "n": 60000,
+          "mean": 0.28,
+          "median": 0.2417,
+          "p90": 0.5836,
+          "p95": 0.6754,
+          "max": 1.0624
+        },
+        "completeness_all_samples": {
+          "n": 50000,
+          "censored_misses": 0,
+          "mean": 0.0454,
+          "median": 0.0433,
+          "p90": 0.0752,
+          "p95": 0.0851,
+          "max": 0.1538
+        },
+        "f_tau": {
+          "0.02": {
+            "precision": 0.0539,
+            "recall": 0.1168,
+            "f": 0.0738
+          },
+          "0.04": {
+            "precision": 0.1067,
+            "recall": 0.4416,
+            "f": 0.1719
+          },
+          "0.1": {
+            "precision": 0.2372,
+            "recall": 0.9866,
+            "f": 0.3824
+          }
+        },
+        "mesh": "98249 V / 139546 T / 13166 comp / vol -0.0062"
+      },
+      "candidate_synth_s12_src6_sup2": {
+        "run_dir": "runs/w2-synth-c-152750 (sha256 0e72c14d...)",
+        "mesh_score": "benchmarks/w2/synth-sphere-mesh-v3.json",
+        "voxel": 0.02,
+        "device": "gpu",
+        "probe": "RUN_EXIT_0",
+        "accuracy_all_samples": {
+          "n": 60000,
+          "mean": 0.2959,
+          "median": 0.2613,
+          "p95": 0.7072,
+          "max": 1.0688
+        },
+        "completeness_all_samples": {
+          "n": 50000,
+          "censored_misses": 0,
+          "mean": 0.0464,
+          "median": 0.045,
+          "p95": 0.0836,
+          "max": 0.133
+        },
+        "f_tau": {
+          "0.02": {
+            "precision": 0.0459,
+            "recall": 0.1044,
+            "f": 0.0638
+          },
+          "0.04": {
+            "precision": 0.0928,
+            "recall": 0.4102,
+            "f": 0.1513
+          },
+          "0.1": {
+            "precision": 0.222,
+            "recall": 0.9899,
+            "f": 0.3627
+          }
+        },
+        "mesh": "114230 V / 142194 T / 15277 comp / vol -0.0641",
+        "outcome": "NEGATIVE at every tau with the valid all-sample scorer (f 0.3627 vs 0.3824 at tau 0.1) - NOT promoted"
+      }
+    },
+    "scoring": "tools/score_w2_mesh.py --self-test passed. Accuracy uses 60000 area-weighted mesh samples (seed 12345) and analytic radial distance. Completeness uses all 50000 deterministic sphere samples and exact point-to-triangle distance with no search cap. F thresholds are 0.02, 0.04 and 0.1 model units. The completed CPU rescoring is recorded in benchmarks/w2/synth-sphere-mesh-v3.json. Those records use the corrected mesh distances only; the linked depth records separately use the corrected integer pixel centers and camera-space intersection. Earlier hits-only and centroid-grid/wrong-ray JSONs are marked superseded.",
+    "depth_analysis_summary": "corrected per-view results (benchmarks/w2/synthv2-depth-v3.json, identical for the byte-identical v1 run; candidate in synth-sphere-cand-depth-v3.json): EVERY one of the 12 views has exactly 100900 truth-foreground pixels (rig symmetry; exact geometric camera-z bounds [2, 8/3] at distance 3), 90547-100132 valid hits, 2880 predicted-on-background, 768-10353 missed-foreground, and hits+missed==fg on every view. Median camera-z error over valid hits is 0.386-0.842 per view (view 1: 0.7096, max 2.35; candidate view 1: 0.853) vs the true surface z in [2, 2.667]. The earlier 'zero-hit views / full-frame foreground' picture was an artifact of the wrong ray math and is retracted. The sweep samples planes uniformly in INVERSE depth, so camera-z plane spacing is nonuniform; the observed median error is still far larger than the local plane spacing, so the defect is matching-driven depth error on the wide-baseline textured rig - whether wide baselines or the periodic checkerboard dominates is NOT proven by this data. Fusion averages these depths, producing spurious surface (the accuracy/completeness asymmetry in the mesh metrics).",
+    "conclusion": "The controlled sphere has substantial depth error before fusion: per-view median camera-z error 0.39\u20130.84 over valid foreground hits. The higher-support candidate decreased F at all three tolerances, so the baseline remains in place. The experiment does not isolate the cause of the errors or establish real-object accuracy.",
+    "gpu_refusal_fix": "GpuError caught in sweep/fuse stage bodies -> stage failure with actionable next_step (raise --budget-memory-mib or smaller --scale/fewer --views/coarser --voxel); device single-allocation max not conflated with user budget; verified --budget-memory-mib 64: fuse failed cleanly, no mesh/field published, RUN_EXIT_1 (runs/w2-budget2-151807); CMAKE_EXIT_0; runner API unchanged",
+    "evidence": [
+      "benchmarks/w2/synth-truth.json",
+      "benchmarks/w2/synth-sphere-score.json",
+      "benchmarks/w2/synth-sphere-cand-score.json",
+      "benchmarks/w2/synth-sphere-score-v2.json",
+      "benchmarks/w2/synth-sphere-cand-score-v2.json",
+      "benchmarks/w2/synthv2-score.json",
+      "benchmarks/w2/synth-sphere-depth-v3.json",
+      "benchmarks/w2/synthv2-depth-v3.json",
+      "benchmarks/w2/synth-sphere-mesh-v3.json",
+      "benchmarks/w2/synth-sphere-cand-depth-v3.json",
+      "benchmarks/w2/synth-manifest.json",
+      "benchmarks/w2/synthc-manifest.json",
+      "benchmarks/w2/synth-audit.json",
+      "benchmarks/w2/synthc-audit.json",
+      "benchmarks/w2/synth-probe-summary.json",
+      "benchmarks/w2/synthc-probe-summary.json",
+      "benchmarks/w2/budget64-fixed-manifest.json",
+      "benchmarks/w2/budget64-fixed-probe-summary.json",
+      "data/w2-synth-sphere/"
+    ]
+  },
+  "texture_isolation_experiment": {
+    "question": "does the periodic checkerboard contribute to the large pre-fusion depth errors on the analytic rig?",
+    "change": "opt-in fixture-generator texture only: SyntheticRigOptions.nonrepeatingTexture (default false, default capture byte-identical to v2: model files + all 12 PNGs verified identical) and synth-capture --texture checker|hash; CMAKE_EXIT_0; no production stereo change",
+    "fixtures": "baseline data/w2-synth-sphere-v2 (image manifest sha256 40528e03...) vs candidate data/w2-synth-sphere-v3-hash (manifest 2e8333b7...); model cameras.txt/images.txt/points3D.txt byte-identical between them (same 12 poses/intrinsics, declared bounds [1.65,4.35])",
+    "run": "runs/w2-synthv3hash-153200, same settings as baseline (scale 1, planes 64, patch 2, min-support 1, sources 2, voxel 0.02, depth 1.65..4.35, --geometry-only --device gpu), probe runs/desktop-probe-20261130T153151Z-01fb4e04: RUN_EXIT_0, 9.61 s, ui/graphics 121 samples each, 0 timeouts/0 errors, full coverage (benchmarks/w2/synthv3hash-probe-summary.json); mesh sha256 086d973b..., 75440 V / 94102 T / 11079 comp",
+    "frozen_metrics_outcome": "benchmarks/w2/synth-hash-experiment.json + benchmarks/w2/synth-hash-depth-compare.json: per-view fg = 100900 everywhere, consistency ok; mean of per-view median depth errors 0.5936 -> 0.5275 (-11%), mean of per-view p95 errors 2.0597 -> 1.9738 (-4%), total valid hits 1168673 -> 879819 (-25%, coverage worse)",
+    "verdict": "decision rule not met (needed >=30% median reduction on most views and not-lower mesh F): hash texture NOT adopted, checker remains default; periodic texture is not established as the dominant cause. Mesh F not rescored per the frozen rule. Next discriminating check: per-pixel cost and margin (secondCost-cost) at the exact analytic depth vs chosen plane, then closer rig / tighter per-view range.",
+    "mesh_scores_v3": "benchmarks/w2/synth-sphere-mesh-v3.json (assembled exact-BVH scores): baseline runs/w2-synthv2-154138 F@0.02/0.04/0.1 = 0.0738/0.1719/0.3824, accuracy median 0.2417, completeness median 0.0433 (0 censored); candidate src6/sup2 = 0.0638/0.1513/0.3627 - negative, defaults kept"
+  },
+  "dtu_scan1_dev_fixture": {
+    "acquisition": "bounded HTTP-range reads of https://roboimagedata2.compute.dtu.dk/data/MVS/SampleSet.zip (total 6905656531 bytes, ETag 19b9bf4d3-5652d3a88539d, Last-Modified 2018-02-14); every range answered 206 with verified Content-Range/ETag; ZIP64 central directory (2115 members at offset 6905362731) parsed first; 73 members fetched individually with per-member CRC32 verification (~109 MB total, no bulk download). Tools: .tools/scratch/remote_zip.py, dtu_fetch.py. Attribution: Jensen, Dahl, Vogiatzis, Tola, Aanaes, 'Large Scale Multi-view Stereopsis Evaluation', CVPR 2014 (citeware per ReadMe.txt); local personal-project evaluation only, raw data under git-ignored data/, no redistribution.",
+    "fixture": "data/dtu-mvs-scan1-w2dev: 12 pinned views [1,5,9,13,17,21,25,29,33,37,41,45] of DTU scan1 light setting 3 (most diffuse per ReadMe), 1600x1200 PNGs; poses-only COLMAP model exported from Calibration/cal18/pos_001..049.txt (3x4 P, RQ-decomposed to K/R/t, detR=+1, fx~2892, cx~823 cy~619, MATLAB 1-based cx written as-is = repo convention after the -0.5 import), mm, stl/left-camera world frame; points3D.txt empty (no truth in solver inputs); truth kept separate in truth/ (stl001_total.ply 2880879 pts + ObsMask1_10.mat + Plane1.mat). Projection verification: stl cloud projected into all 12 views, 87-94% of subsampled points inside the image, detR=1 - see benchmarks/w2/dtu-scan1-pin.json. Capture-only declared depth bounds [345.06, 909.70] mm from camera-center distances.",
+    "run": "runs/w2-dtu-scan1-1606: reconstruct --geometry-only --device gpu, scale 0.25, planes 64, patch 2, min-support 1, sources 2, voxel 0 (derived 1.738 mm, 54600 blocks, no coarsening), depth bounds as above; RUN_EXIT_0, ok=true 18.39 s, 16/16 stages; probe runs/desktop-probe-20261130T154939Z-6335e908 (copy benchmarks/w2/dtu-scan1-probe-summary.json): worker exit 0, load phase ui/graphics 223 samples each, 0 timeouts/0 errors, sufficient_coverage both lanes, worst graphics 30.6 ms; one GPU workload. Mesh sha256 4e1dbd4e..., 167559 V / 258191 T / 10518 components, bounds 632x538x552 mm.",
+    "score": "benchmarks/w2/dtu-scan1-score.json (indicative N=3000/3000, seed 12345, predeclared NON-OFFICIAL proxy: completeness = stl points above Plane1 ground plane to exact mesh triangles via the BVH, 60 mm censor; accuracy = area-weighted mesh samples to nearest stl point; units mm, identity alignment): completeness median 0.968 mm, p95 3.83 mm, max 18.2 mm, 0 censored; accuracy median 2.93 mm, p90 58.7 mm, max 243 mm (spurious far surface); F: 0.363 @1 mm, 0.553 @2 mm, 0.782 @5 mm, 0.900 @20 mm. Replay: python -B .tools/scratch/score_dtu.py runs/w2-dtu-scan1-1606 benchmarks/w2/dtu-scan1-score.json (larger N needs more than the 300 s shell cap).",
+    "reading": "first independent real-object geometry on a calibrated A770 run: the object surface is recovered at ~1 mm median completeness (voxel 1.74 mm), but accuracy is dragged down by spurious/fragmented surface far from the object (10,518 components) - same defect class as the birdhouse baseline. NOT a release/parity claim; W2 release gate still requires broader independent quality and sustained evidence; W1 open.",
+    "rectified_corrected_baseline": {
+      "fixture": "data/dtu-mvs-scan1-rect-w2dev: 12 rect_XXX_3_r5000.png (bounded range/CRC fetch ~31 MB), same pos_*.txt poses, cx_file = cx_matlab - 0.5 (provisional Cleaned fixture had a +0.5 px bias, kept as evidence). Convention: sweep unprojects INTEGER x,y (geometry/sweep.cpp:211, gpu/sweep.cpp:247) and import subtracts 0.5 (colmap/model.cpp:136), so cx_file = cx_matlab - 0.5 given the dataset's one-based pixel centres (documented MATLAB convention, not reprojection-provable; 0-based would differ by exactly 1 px). P reimport residual 2.3e-10 px over 12 views; supervisor independent projection of 1440 visible points through the original pos matrices vs exported intrinsics/quaternions: max 0.0023546 px (conditional on one-based); skew -0.00025 px, shared PINHOLE fx 2892.33 fy 2883.18, 1600x1200; pin benchmarks/w2/dtu-scan1-rect-pin.json",
+      "run": "runs/w2-dtu-rect-1612, same views/settings, derived voxel identical 1.7380469120604543, RUN_EXIT_0 ok 19.06 s, mesh sha256 75c70964..., 167927 V / 258171 T / 10690 comp; probe runs/desktop-probe-20261130T161059Z-cf51ecc1 (copy benchmarks/w2/dtu-rect-probe-summary.json): worker exit 0, load 243 samples/lane, 0 timeouts/errors, full coverage, one GPU worker",
+      "score": "benchmarks/w2/dtu-rect-score.json via maintained tools/score_dtu_mesh.py (N=3000/3000 seed 12345, declared censoring, no silent substitution, ObsMask omitted and documented): completeness median 0.946 mm (p95 3.82, max 18.5, 0 censored), accuracy median 2.879 mm (p90 54.0, max 246 mm), F 0.360/0.541/0.789/0.905 at 1/2/5/20 mm. Provisional Cleaned under the same measure: 0.968/2.930 mm, F@5 0.782 - within N=3000 sampling noise; rectified adopted as corrected baseline, no quality change claimed from the image swap",
+      "next": "one direct lever against the spurious far-surface tail (paired support/consistency) at identical voxel 1.738 mm, full precision/recall tradeoff, promote only if demonstrated"
+    },
+    "consistency_experiment": {
+      "code": "opt-in --consistency N pre-fusion stage in src/app/reconstruct.cpp (default 0; default fingerprints verified unchanged: baseline run resumes 16/16 skipped, mesh hash 75c70964... identical; CMAKE_EXIT_0); integer-pixel unproject, positive-z reprojection into all other views, bilinear camera-z, tol = 2x derived voxel fixed, keep iff agree>=N and agree>contradict, missing counted separately, raw depth preserved, filtered copies in depth-consistent/ + consistency.json",
+      "plan_frozen_first": "benchmarks/w2/dtu-consistency-plan.json (success criteria declared before candidate scores)",
+      "candidate": "runs/w2-dtu-cons-1630 --consistency 2, RUN_EXIT_0 8.76 s, probe runs/desktop-probe-20261130T163501Z-baa0d389 (0 timeouts/errors, copy benchmarks/w2/dtu-cons-probe-summary.json), voxel identical 1.7380469120604543, mesh e5e9d9af... 898V/911T; coverage 8605/1392714 kept (0.62%), 1243589 insufficient-agree, 140520 contradicted",
+      "score": "benchmarks/w2/dtu-cons-score.json (same scorer N=3000/3000 seed 12345): accuracy median 0.355 mm p90 1.150 mm (baseline 2.879/53.972) but completeness median 21.197 mm, F@5mm 0.175 vs 0.789",
+      "verdict": "NEGATIVE per frozen criteria - not promoted, defaults kept. Insight: at 2x-voxel tolerance the agreement test selects accurate surface but the per-view depths disagree almost everywhere; the stray tail is mostly unsupported-not-contradicted. Next: looser fixed tolerance or per-view refinement before agreement.",
+      "pin_note_corrected": "benchmarks/w2/dtu-scan1-rect-pin.json: sweep unprojects INTEGER x,y (geometry/sweep.cpp:211, gpu/sweep.cpp:247), import subtracts 0.5, cx_file = cx_DTU - 0.5 conditional on one-based DTU pixel centres (dataset-documented convention, not reprojection-provable; 0-based would differ by exactly 1 px); supervisor independent repro max 0.0023546 px conditional on one-based; 2.3e-10 is only the RQ self-check"
+    },
+    "milestone_candidate": null
+  },
+  "w2_milestone_candidate": {
+    "candidate": "reconstruct --refine 8 --consistency 2 --consistency-local-tol (experimental flags, default off) on rectified DTU scan1, 12 pinned views, voxel 1.7380469120604543",
+    "run": "runs/w2-dtu-r3c-1715, mesh sha256 67a85dd4cd6d1043fe7164f5669e090c0ea490edbd31356014d8840db0c1ed24, 73,084 V / 122,395 T / 1,705 comp",
+    "gate_vs_baseline": "accuracy p90 53.972 -> 5.511 mm; precision@5mm 0.6647 -> 0.884; recall@5mm 0.9707 -> 0.983; completeness median 0.946 -> 0.422 mm; F@5mm 0.789 -> 0.931 - frozen gate CLEARED (p90<53.972, prec5>0.6647, rec5>=0.961, comp median<=1.146)",
+    "evidence": [
+      "benchmarks/w2/dtu-r3c-score.json",
+      "benchmarks/w2/dtu-r3c-probe-summary.json",
+      "benchmarks/w2/dtu-consistency-plan.json",
+      "benchmarks/w2/bh-r3c-probe-summary.json",
+      "benchmarks/w2/synth-r3c-probe-summary.json"
+    ],
+    "status": "experimental candidate, not a default/preset promotion; synth-rig negative recorded; W1 open; release gate needs broader independent captures + sustained monitored GPU evidence"
+  },
+  "w2_milestone_gpu_refine_generalization": {
+    "recorded_utc": "2026-11-30T19:25Z",
+    "change": "--refine N on --device gpu routes through arcmesh::patchMatchGpu (shared DeviceContext, one GPU job); refine fingerprint gains ;device=gpu|cpu; CPU path preserved; zero-surface handling fixed at fuse (clean StageOutcome when all depth maps empty, stale field/mesh removed) and extract (exception/empty-mesh -> clean failure, stale mesh.ply removed). Build CMAKE_EXIT_0 both presets; pipeline/gpu/refiner tests RUN_EXIT_0.",
+    "scan1_gpu_refine": "runs/w2-dtu-gref-1905 RUN_EXIT_0 cold single monitored segment worker wall 28.27 s (CPU refine ~570 s wall over two segments, >20x), mesh 96b4a4708c74d3e3..., probe dtu-gref-probe-summary.json 283 samples/lane 0 timeouts/errors; gate CLEARED (p90 5.336, prec5 0.8837, rec5 0.9833, comp median 0.460 mm, F5 0.931); CPU-vs-GPU depth parity median diff 0.79 mm (dtu-refine-cpu-vs-gpu.json)",
+    "scan6_generalization": "disjoint DTU scan6, no tuning on it: data/dtu-mvs-scan6-rect-w2dev (CRC-verified bounded fetch, pin dtu-scan6-rect-pin.json); baseline runs/w2-dtu6-base-1920 worker wall 20.22 s, mesh 879e0295... prec5 0.7237/rec5 0.9670/F 0.8278, acc p90 48.431, comp median 0.9345; candidate runs/w2-dtu6-r3c-1925 worker wall 22.23 s cold, mesh 96a3f0e3... prec5 0.9343/rec5 0.9783/F 0.9558, acc p90 3.604, comp median 0.5277 - every metric improved on the second measured object at identical voxel/settings/scorer (dtu6-{base,r3c}-{score,probe-summary}.json)",
+    "zero_surface": "runs/w2-synth-empty-1921 (--consistency 12): RUN_EXIT_1, fuse failed cleanly 'all depth maps are empty', no field/mesh published, probe synth-empty-probe-summary.json 102 samples/lane 0/0; runs/w2-synth-r3c-fix-1914 shows the normal path still succeeds (exit 0, mesh published)",
+    "evidence": [
+      "benchmarks/w2/dtu-consistency-plan.json (gpu_refine_and_scan6_generalization)",
+      "benchmarks/w2/dtu-gref-{score,probe-summary}.json",
+      "benchmarks/w2/dtu-refine-cpu-vs-gpu.json",
+      "benchmarks/w2/dtu6-*.json",
+      "benchmarks/w2/synth-empty-probe-summary.json"
+    ],
+    "status": "experimental flags only, no default promotion; two dev scans, non-official scorer proxy, no release/parity claim; W1 photos-only, broader independent quality and sustained GPU acceptance remain open"
+  },
+  "w2_photos_only_milestone": {
+    "recorded_utc": "2026-11-30T15:35Z",
+    "spec": "Docs/09_roadmap/w2_photos_only_geometry_spec.md",
+    "inputs": "native W1 models only (hash-verified pairs): runs/w1-supervisor-wait-guard-dtu1, runs/w1-supervisor-final-dtu6-gpu1, runs/w1-supervisor-final-wide30-gpu1; RGB runs/w1-own-dtu-scan1-all12 (= rectified fixture images), data/dtu-mvs-scan6-rect-w2dev/images, runs/w1-own-wide30; no rig bounds/units/masks/reference intrinsics in inference; automatic sparse depth ranges, derived voxels",
+    "eval_seam": "tools/score_dtu_mesh.py --align-cameras: one positive-scale det(R)=+1 Sim(3) on common camera centers (Umeyama/Horn), mesh-only post-inference transform; --self-test PASS; scale identical to arcmesh_sfm_score fit (335.0088912 / 270.1507617); identity-mode calibrated scores preserved; benchmarks/w2/sim3-seam-evidence.json",
+    "arms_sim3_mm": {
+      "scan1": {
+        "auto": "p90 78.32 r5 .821 F5 .388 compmed 2.20",
+        "r3c_hard": "p90 9.81 r5 .532 F5 .544 compmed 4.27",
+        "c1": "p90 10.88 r5 .563 F5 .514 compmed 3.85",
+        "soft": "p90 9.38 r5 .606 F5 .599 compmed 3.76"
+      },
+      "scan6": {
+        "auto": "p90 56.89 r5 .888 F5 .545 compmed 1.94",
+        "r3c_hard": "p90 8.59 r5 .559 F5 .586 compmed 3.73",
+        "soft": "p90 8.00 r5 .736 F5 .718 compmed 2.70"
+      }
+    },
+    "change": "experimental --consistency-soft: agreement-fraction per-pixel weights to depth-consistent/<id>.conf.f32, carried by the existing FusionView.confidence seam (CPU+GPU), extraction minWeight=1.0 in soft mode only; soft-only fingerprints; CMAKE_EXIT_0 both presets; pipeline/gpu/refiner tests RUN_EXIT_0; soft resume 29/29 skipped RUN_EXIT_0",
+    "verdict": "soft is the strongest measured candidate (p90 and F@5 better than native auto on both objects, partial recall recovery vs hard filter) but misses rec@5>=0.95 dev target and the vs-auto correction criteria (recall within 1pp, comp median within 0.2mm): NO promotion, defaults unchanged. Measured blocker: W1 per-camera pose error (center residual <=7.78mm, rot <=0.86 deg) bounds native accuracy and starves agreement votes at voxel tolerances; that is W1 scope. Next: W1 pose accuracy or pose-uncertainty-aware W2 fusion",
+    "evidence": [
+      "benchmarks/w2/w2p-summary.json",
+      "benchmarks/w2/w2p-*-score.json",
+      "benchmarks/w2/w2p-*-probe-summary.json",
+      "benchmarks/w2/sim3-seam-evidence.json",
+      "runs/w2p-*"
+    ],
+    "probes": "every arm: one A770 worker, dual-lane taskbar/D3D11, load phase 0 timeouts/0 errors, full coverage, worker exit 0"
+  }
+}

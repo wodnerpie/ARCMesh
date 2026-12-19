@@ -151,6 +151,47 @@ void testManyInFlightStillFinishes()
     }
 }
 
+// A learned seed (previous pass over the same item count) replaces the
+// floor start, clamped to the same floor/total bounds, so a repeated dense
+// pass does not re-spend its first launches calibrating from one row.
+void testSeededPacerStartsAtSeed()
+{
+    const LaunchPacing pacing{milliseconds(20), 1, 8192};
+    LaunchPacer seeded(208, pacing, 52);
+    require(seeded.sliceSize() == 52, "seeded pacer starts at the learned slice");
+    LaunchPacer unseeded(208, pacing);
+    require(unseeded.sliceSize() < 52, "unseeded pacer still starts at the floor");
+    LaunchPacer oversized(208, pacing, 100000);
+    require(oversized.sliceSize() == 208, "seed is clamped to the pass total");
+    LaunchPacer undersized(576, LaunchPacing{milliseconds(8), 64, 512}, 1);
+    require(undersized.sliceSize() >= 64, "seed is clamped up to the slice floor");
+    LaunchPacer empty(0, pacing, 52);
+    require(empty.sliceSize() == 0 && empty.finished(), "an empty seeded pass stays empty");
+    // The seeded pass still covers every item exactly once.
+    std::size_t covered = 0;
+    while (const auto slice = seeded.next()) {
+        covered += slice->count;
+    }
+    require(covered == 208, "seeded slices still cover the pass exactly");
+}
+
+// Seeds are keyed by (tag, total): a slice learned for one pass shape must
+// never be offered to a different one.
+void testSliceSeedStoreKeys()
+{
+    arcmesh::SliceSeedStore store;
+    require(!store.seed(1, 208).has_value(), "no seed before any pass records one");
+    store.record(1, 208, 52);
+    require(store.seed(1, 208) == std::optional<std::size_t>{52}, "recorded seed round-trips");
+    require(!store.seed(2, 208).has_value(), "a different tag does not see the seed");
+    require(!store.seed(1, 104).has_value(), "a different total does not see the seed");
+    store.record(1, 208, 0);
+    require(store.seed(1, 208) == std::optional<std::size_t>{52},
+            "a zero slice never overwrites a learned seed");
+    store.record(1, 208, 26);
+    require(store.seed(1, 208) == std::optional<std::size_t>{26}, "the latest pass wins");
+}
+
 } // namespace
 
 int main()
@@ -160,6 +201,8 @@ int main()
     run("slice budget and floor", testSliceBudget);
     run("every item covered exactly once", testCoversEveryItemOnce);
     run("many launches in flight still finish", testManyInFlightStillFinishes);
+    run("seeded pacer starts at the learned slice", testSeededPacerStartsAtSeed);
+    run("slice seeds are keyed by tag and total", testSliceSeedStoreKeys);
     if (failures != 0) {
         std::cerr << failures << " launch pacing check(s) failed.\n";
         return 1;

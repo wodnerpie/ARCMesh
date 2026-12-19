@@ -56,7 +56,7 @@ using detail::Node;
 
 // Walks a shape and reports the linear offset in a tensor carrying `strides`
 // (0 on a broadcast axis). The carry loop runs once per wrap of each axis, so the
-// body is O(1) amortised - the loop a T035 kernel fuses away.
+// body is O(1) amortised - the loop a T036 device kernel fuses away.
 class StrideCursor {
 public:
     StrideCursor(const Shape& shape, const Shape& strides)

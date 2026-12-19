@@ -88,6 +88,7 @@ GpuSweepResult sweepPlanesGpu(DeviceContext& context, const Camera& reference,
 {
     validateGpuSweepInputs(reference, referenceImage, sources, options);
     const auto start = std::chrono::steady_clock::now();
+    KernelTelemetry telemetry;
 
     GpuSweepResult result;
     result.width = reference.width;
@@ -146,29 +147,66 @@ GpuSweepResult sweepPlanesGpu(DeviceContext& context, const Camera& reference,
 
     const std::size_t refCount =
         static_cast<std::size_t>(reference.width) * reference.height * 3;
-    auto deviceRef = context.allocate<float>(refCount);
-    auto deviceSources = context.allocate<float>(packedSources.size());
-    auto deviceOcc = context.allocate<OccF>(packedOcclusion.size());
-    auto devicePlanes = context.allocate<float>(options.planeCount);
-    auto deviceMetas = context.allocate<SourceMetaF>(metas.size());
-    auto deviceOut =
-        context.allocate<GpuSweepPixel>(static_cast<std::size_t>(reference.width) * reference.height);
+    // Reusable grow-only workspace (slots 0x1000+) instead of six cold USM
+    // allocations per view; every buffer is fully rewritten (copies/output
+    // below) before it is read, as with fresh allocations. callDeviceBytes
+    // preserves the historical peakOwnedBytes meaning (this call's buffers).
+    constexpr std::uint64_t kRefSlot = 0x1000;
+    constexpr std::uint64_t kSourcesSlot = 0x1001;
+    constexpr std::uint64_t kOccSlot = 0x1002;
+    constexpr std::uint64_t kPlanesSlot = 0x1003;
+    constexpr std::uint64_t kMetasSlot = 0x1004;
+    constexpr std::uint64_t kOutSlot = 0x1005;
+    auto deviceRef = context.workspace<float>(kRefSlot, refCount);
+    auto deviceSources = context.workspace<float>(kSourcesSlot, packedSources.size());
+    auto deviceOcc = context.workspace<OccF>(kOccSlot, packedOcclusion.size());
+    auto devicePlanes = context.workspace<float>(kPlanesSlot, options.planeCount);
+    auto deviceMetas = context.workspace<SourceMetaF>(kMetasSlot, metas.size());
+    auto deviceOut = context.workspace<GpuSweepPixel>(
+        kOutSlot, static_cast<std::size_t>(reference.width) * reference.height);
+    const std::uint64_t callDeviceBytes =
+        static_cast<std::uint64_t>(refCount) * sizeof(float) +
+        static_cast<std::uint64_t>(packedSources.size()) * sizeof(float) +
+        static_cast<std::uint64_t>(packedOcclusion.size()) * sizeof(OccF) +
+        static_cast<std::uint64_t>(options.planeCount) * sizeof(float) +
+        static_cast<std::uint64_t>(metas.size()) * sizeof(SourceMetaF) +
+        static_cast<std::uint64_t>(reference.width) * reference.height * sizeof(GpuSweepPixel);
 
-    context.wait(context.submit([&](sycl::handler& command, float* destination) {
-        command.copy(referenceImage.pixels, destination, refCount);
-    }, deviceRef));
-    context.wait(context.submit([&](sycl::handler& command, float* destination) {
-        command.copy(packedSources.data(), destination, packedSources.size());
-    }, deviceSources));
-    context.wait(context.submit([&](sycl::handler& command, OccF* destination) {
-        command.copy(packedOcclusion.data(), destination, packedOcclusion.size());
-    }, deviceOcc));
-    context.wait(context.submit([&](sycl::handler& command, float* destination) {
-        command.copy(planeDepthsF.data(), destination, planeDepthsF.size());
-    }, devicePlanes));
-    context.wait(context.submit([&](sycl::handler& command, SourceMetaF* destination) {
-        command.copy(metas.data(), destination, metas.size());
-    }, deviceMetas));
+    // Queue every upload on the in-order queue, then wait each in order: the
+    // copies pipeline behind one another instead of draining the queue after
+    // each one, while submit/wait checkpoints keep the per-copy failure and
+    // cancellation behaviour (an error or cancel still stops the call before
+    // any kernel is launched).
+    const auto uploadRef = context.submit(
+        [&](sycl::handler& command, float* destination) {
+            command.copy(referenceImage.pixels, destination, refCount);
+        },
+        deviceRef);
+    const auto uploadSources = context.submit(
+        [&](sycl::handler& command, float* destination) {
+            command.copy(packedSources.data(), destination, packedSources.size());
+        },
+        deviceSources);
+    const auto uploadOcc = context.submit(
+        [&](sycl::handler& command, OccF* destination) {
+            command.copy(packedOcclusion.data(), destination, packedOcclusion.size());
+        },
+        deviceOcc);
+    const auto uploadPlanes = context.submit(
+        [&](sycl::handler& command, float* destination) {
+            command.copy(planeDepthsF.data(), destination, planeDepthsF.size());
+        },
+        devicePlanes);
+    const auto uploadMetas = context.submit(
+        [&](sycl::handler& command, SourceMetaF* destination) {
+            command.copy(metas.data(), destination, metas.size());
+        },
+        deviceMetas);
+    context.waitRecorded(uploadRef, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadSources, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadOcc, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadPlanes, telemetry, TransferDirection::upload);
+    context.waitRecorded(uploadMetas, telemetry, TransferDirection::upload);
 
     const CameraFloat refCamera = toFloatCamera(reference);
     const std::uint32_t width = reference.width;
@@ -179,6 +217,8 @@ GpuSweepResult sweepPlanesGpu(DeviceContext& context, const Camera& reference,
     const float flatEpsilon = static_cast<float>(options.flatVarianceEpsilon);
     const bool occlusionCheck = options.occlusionCheck;
     const float occlusionMargin = static_cast<float>(options.occlusionMargin);
+    const std::uint32_t bestSources = options.bestSources;
+    const bool planeFacingCheck = options.planeFacingCheck;
     const std::uint32_t sourceCount = static_cast<std::uint32_t>(sources.size());
     const std::size_t patchN = static_cast<std::size_t>(2 * radius + 1) * (2 * radius + 1);
 
@@ -186,7 +226,8 @@ GpuSweepResult sweepPlanesGpu(DeviceContext& context, const Camera& reference,
     // pixel slices: WDDM can only schedule between dispatches, and one pass over
     // the whole image would stall every other GPU client for its whole duration
     // (see Docs/02_platform/kernel_design.md).
-    LaunchPacer pacer(height, options.pacing);
+    LaunchPacer pacer(height, options.pacing, context.sliceSeed(1, height).value_or(0));
+    pacer.setTelemetry(&telemetry);
     while (const auto slice = pacer.next()) {
         const auto sliceFirst = static_cast<std::uint32_t>(slice->first);
         const auto sliceCount = static_cast<std::uint32_t>(slice->count);
@@ -249,6 +290,7 @@ GpuSweepResult sweepPlanesGpu(DeviceContext& context, const Camera& reference,
                                 continue;
                             }
                             float costSum = 0.0f;
+                            float sourceCosts[8] = {};
                             std::uint32_t support = 0;
                             for (std::uint32_t s = 0; s < sourceCount; ++s) {
                                 const auto& meta = metas[s];
@@ -264,6 +306,28 @@ GpuSweepResult sweepPlanesGpu(DeviceContext& context, const Camera& reference,
                                     v > static_cast<float>(sh - 1)) {
                                     continue;
                                 }
+                                if (planeFacingCheck) {
+                                    // Centre-only facing test, as in
+                                    // scoreDepthHypothesis: the fronto plane's
+                                    // outward normal is -z of the reference
+                                    // frame in world coordinates, and a source
+                                    // on the far side of the plane cannot see it.
+                                    const auto& rr = refCamera.rotation;
+                                    const auto& rs = meta.camera.rotation;
+                                    const auto& ts = meta.camera.translation;
+                                    const float centreX =
+                                        -(rs[0] * ts[0] + rs[3] * ts[1] + rs[6] * ts[2]);
+                                    const float centreY =
+                                        -(rs[1] * ts[0] + rs[4] * ts[1] + rs[7] * ts[2]);
+                                    const float centreZ =
+                                        -(rs[2] * ts[0] + rs[5] * ts[1] + rs[8] * ts[2]);
+                                    const float facing = -rr[6] * (centreX - wx) -
+                                                         rr[7] * (centreY - wy) -
+                                                         rr[8] * (centreZ - wz);
+                                    if (!(facing > 0.0f)) {
+                                        continue;
+                                    }
+                                }
                                 if (occlusionCheck && meta.occlusionOffset != 0xFFFFFFFFu) {
                                     bool known = false;
                                     const float occDepth =
@@ -274,48 +338,134 @@ GpuSweepResult sweepPlanesGpu(DeviceContext& context, const Camera& reference,
                                     }
                                 }
                                 const float* sourceImage = sourceImages + meta.imageOffset;
-                                float sumB = 0.0f;
-                                float sumsqB = 0.0f;
-                                float sumAB = 0.0f;
+                                // Warped sampling on the fronto-parallel plane
+                                // at this depth, matching scoreDepthHypothesis:
+                                // each offset pixel is unprojected on its own
+                                // ray at camera-z = depth and projected into
+                                // the source, so the source patch is the
+                                // plane-induced homography image of the
+                                // reference patch. Sampling a translated patch
+                                // around the projected centre (u+dx, v+dy)
+                                // coincides with this only for parallel-axis
+                                // cameras; under a rotated source it samples
+                                // the wrong neighbourhood.
+                                // Statistics are the shifted one-pass form:
+                                // subtracting the first sample keeps the
+                                // variance clear of the cancellation in
+                                // E[b^2] - E[b]^2 for bright near-flat patches,
+                                // and centring a on meanA makes the cross term
+                                // the same covariance the CPU two-pass form
+                                // computes, up to float rounding.
+                                float shift = 0.0f;
+                                float sumShifted = 0.0f;
+                                float sumSqShifted = 0.0f;
+                                float sumCrossShifted = 0.0f;
                                 bool patchOk = true;
+                                bool firstSample = true;
                                 for (std::int32_t dy = -static_cast<std::int32_t>(radius);
                                      dy <= static_cast<std::int32_t>(radius) && patchOk; ++dy) {
                                     for (std::int32_t dx = -static_cast<std::int32_t>(radius);
                                          dx <= static_cast<std::int32_t>(radius); ++dx) {
+                                        float ox = 0.0f;
+                                        float oy = 0.0f;
+                                        float oz = 0.0f;
+                                        if (!unprojectDevice(refCamera,
+                                                             static_cast<float>(x + dx),
+                                                             static_cast<float>(y + dy), depth, ox,
+                                                             oy, oz)) {
+                                            patchOk = false;
+                                            break;
+                                        }
+                                        float su = 0.0f;
+                                        float sv = 0.0f;
+                                        float sourceZ = 0.0f;
+                                        if (!projectDevice(meta.camera, ox, oy, oz, su, sv,
+                                                           sourceZ)) {
+                                            patchOk = false;
+                                            break;
+                                        }
+                                        // No strict per-offset bounds gate: an offset landing
+                                        // exactly on the image boundary (e.g. the top patch row
+                                        // of the first interior row, sv==0 at every plane) uses
+                                        // the bilinear sample's edge-epsilon domain below,
+                                        // matching legacy GPU boundary sampling. A strict float
+                                        // gate flips validity on device rounding at the boundary
+                                        // and rejects the true plane (A770 E5V1 evidence).
                                         bool ok = false;
-                                        const float b =
-                                            luminanceBilinear(sourceImage, sw, sh, u + dx, v + dy, ok);
+                                        const float b = luminanceBilinear(sourceImage, sw, sh, su,
+                                                                          sv, ok);
                                         if (!ok) {
                                             patchOk = false;
                                             break;
                                         }
                                         const float a = luminanceAt(refImage, width, height,
                                                                     x + dx, y + dy);
-                                        sumB += b;
-                                        sumsqB += b * b;
-                                        sumAB += a * b;
+                                        if (firstSample) {
+                                            shift = b;
+                                            firstSample = false;
+                                        }
+                                        const float shifted = b - shift;
+                                        sumShifted += shifted;
+                                        sumSqShifted += shifted * shifted;
+                                        sumCrossShifted += (a - meanA) * shifted;
                                     }
                                 }
                                 if (!patchOk) {
                                     continue;
                                 }
-                                const float meanB = sumB / static_cast<float>(patchN);
-                                const float varB =
-                                    sumsqB / static_cast<float>(patchN) - meanB * meanB;
+                                const float meanShifted = sumShifted / static_cast<float>(patchN);
+                                float varB = sumSqShifted / static_cast<float>(patchN) -
+                                             meanShifted * meanShifted;
+                                if (varB < 0.0f) {
+                                    varB = 0.0f;
+                                }
                                 if (varB < flatEpsilon) {
                                     continue;
                                 }
-                                const float cross =
-                                    sumAB / static_cast<float>(patchN) - meanA * meanB;
-                                const float ncc = sycl::clamp(
-                                    cross / sycl::sqrt(varA * varB), -1.0f, 1.0f);
-                                costSum += 1.0f - ncc;
+                                if (!(varA > 0.0f) || !(varB > 0.0f)) {
+                                    continue;
+                                }
+                                const float cross = sumCrossShifted / static_cast<float>(patchN);
+                                const float denom = sycl::sqrt(varA * varB);
+                                if (!(denom > 0.0f) || !sycl::isfinite(denom)) {
+                                    continue;
+                                }
+                                const float ncc =
+                                    sycl::clamp(cross / denom, -1.0f, 1.0f);
+                                if (!sycl::isfinite(ncc)) {
+                                    continue;
+                                }
+                                const float cost = 1.0f - ncc;
+                                costSum += cost;
+                                if (support < 8) {
+                                    sourceCosts[support] = cost;
+                                }
                                 ++support;
                             }
                             if (support == 0) {
                                 continue;
                             }
-                            const float meanCost = costSum / static_cast<float>(support);
+                            float meanCost = costSum / static_cast<float>(support);
+                            if (bestSources > 1 && support > bestSources) {
+                                // Robust aggregation as on the CPU: mean of
+                                // the smallest bestSources costs (sources are
+                                // at most 8, so insertion sort is enough).
+                                for (std::uint32_t a = 1; a < support; ++a) {
+                                    const float value = sourceCosts[a];
+                                    std::uint32_t b = a;
+                                    while (b > 0 && sourceCosts[b - 1] > value) {
+                                        sourceCosts[b] = sourceCosts[b - 1];
+                                        --b;
+                                    }
+                                    sourceCosts[b] = value;
+                                }
+                                float kept = 0.0f;
+                                for (std::uint32_t keptIndex = 0; keptIndex < bestSources;
+                                     ++keptIndex) {
+                                    kept += sourceCosts[keptIndex];
+                                }
+                                meanCost = kept / static_cast<float>(bestSources);
+                            }
                             if (meanCost < best) {
                                 second = best;
                                 best = meanCost;
@@ -344,17 +494,20 @@ GpuSweepResult sweepPlanesGpu(DeviceContext& context, const Camera& reference,
             deviceRef, deviceSources, deviceOcc, devicePlanes, deviceMetas, deviceOut));
     }
     pacer.drain(context);
+    context.recordSliceSeed(1, height, pacer.sliceSize());
 
-    result.stats.peakOwnedBytes = context.memoryStats().ownedBytes;
+    result.stats.peakOwnedBytes = callDeviceBytes;
 
     result.pixels.resize(static_cast<std::size_t>(reference.width) * reference.height);
-    context.wait(context.submit([&](sycl::handler& command, const GpuSweepPixel* source) {
-        command.copy(source, result.pixels.data(), result.pixels.size());
-    }, deviceOut));
+    context.waitRecorded(context.submit([&](sycl::handler& command, const GpuSweepPixel* source) {
+                              command.copy(source, result.pixels.data(), result.pixels.size());
+                          }, deviceOut),
+                          telemetry, TransferDirection::download);
     context.checkpoint();
 
     const auto stop = std::chrono::steady_clock::now();
     result.stats.seconds = std::chrono::duration<double>(stop - start).count();
+    result.stats.telemetry = telemetry.snapshot();
 
     for (const auto& pixel : result.pixels) {
         switch (static_cast<GpuSweepReason>(pixel.reason)) {

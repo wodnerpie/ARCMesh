@@ -1,0 +1,435 @@
+// W61 isolated probe (evaluation only). One source, two extractor builds:
+//   baseline build links the pristine W53 overlay marching_cubes.cpp;
+//   candidate build links the W61 low-memory overlay marching_cubes.cpp
+// (selected by the build .bat /I order and the marching_cubes.cpp path).
+// The candidate header defines W61_LOW_MEMORY_EXTRACTOR, which enables the
+// extra telemetry lines below and is itself a build marker.
+//
+// Modes:
+//   w61_probe field <field.tsdf> <legacy|guarded|candidate|candidate0>
+//             <minWeight> [out.ply]
+//   w61_probe synth <spec> <mode> <minWeight> [out.ply] [--block-size N]
+//   w61_probe genfield <spec> --gen-out <path>
+//             (AMTS v1, CREATE_NEW; dev specs d*, prospective specs p*)
+// Exit 0 success, 3 extraction threw, 2 usage.
+#include "geometry/analytic_field.h"
+#include "geometry/marching_cubes.h"
+#include "geometry/mesh_audit.h"
+#include "geometry/ply.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#define NOMINMAX
+#include <windows.h>
+#include <psapi.h>
+
+namespace {
+
+std::pair<std::size_t, std::size_t> memoryUsage()
+{
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                              sizeof(counters))) {
+        return {0, 0};
+    }
+    return {static_cast<std::size_t>(counters.PeakPagefileUsage),
+            static_cast<std::size_t>(counters.PeakWorkingSetSize)};
+}
+
+std::uint64_t fnv1a(const std::uint8_t* data, std::size_t size)
+{
+    std::uint64_t hash = 14695981039346656037ull;
+    for (std::size_t i = 0; i < size; ++i) {
+        hash ^= data[i];
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+template <class T>
+T getPod(const std::vector<std::uint8_t>& bytes, std::size_t& at)
+{
+    T value{};
+    std::memcpy(&value, bytes.data() + at, sizeof(T));
+    at += sizeof(T);
+    return value;
+}
+
+arcmesh::FusionResult readFieldReplica(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("cannot read field");
+    std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(in),
+                                    std::istreambuf_iterator<char>()};
+    if (bytes.size() < 20 || std::memcmp(bytes.data(), "AMTS", 4) != 0)
+        throw std::runtime_error("bad field magic");
+    const std::uint32_t version = *reinterpret_cast<const std::uint32_t*>(bytes.data() + 4);
+    if (version != 1) throw std::runtime_error("bad field version");
+    std::uint64_t checksum = 0;
+    std::memcpy(&checksum, bytes.data() + bytes.size() - 8, 8);
+    const std::size_t headerAt = 8;
+    const std::size_t payloadBegin = headerAt + 8 + 4 + 8 + 8;
+    if (payloadBegin + 8 > bytes.size()) throw std::runtime_error("short field");
+    if (fnv1a(bytes.data() + payloadBegin, bytes.size() - payloadBegin - 8) != checksum)
+        throw std::runtime_error("field checksum mismatch");
+    std::size_t at = headerAt;
+    arcmesh::FusionResult field;
+    field.voxelSize = getPod<double>(bytes, at);
+    field.blockSize = getPod<std::uint32_t>(bytes, at);
+    field.truncation = getPod<double>(bytes, at);
+    const std::uint64_t blockCount = getPod<std::uint64_t>(bytes, at);
+    const std::size_t voxelsPerBlock =
+        static_cast<std::size_t>(field.blockSize) * field.blockSize * field.blockSize;
+    const std::size_t blockBytes = 24 + voxelsPerBlock * 12;
+    if (bytes.size() - payloadBegin - 8 != blockCount * blockBytes)
+        throw std::runtime_error("field payload size mismatch");
+    field.blocks.resize(static_cast<std::size_t>(blockCount));
+    for (auto& block : field.blocks) {
+        block.key.x = getPod<std::int64_t>(bytes, at);
+        block.key.y = getPod<std::int64_t>(bytes, at);
+        block.key.z = getPod<std::int64_t>(bytes, at);
+        block.voxels.resize(voxelsPerBlock);
+        for (auto& voxel : block.voxels) {
+            voxel.tsdf = getPod<float>(bytes, at);
+            voxel.weight = getPod<float>(bytes, at);
+            voxel.freeCount = getPod<std::uint32_t>(bytes, at);
+        }
+    }
+    return field;
+}
+
+// ---- Synthetic specs ---------------------------------------------------------
+// Dev specs (d*): used only in pre-freeze diagnostics.
+// Prospective specs (p*): generated ONLY by the frozen prospective suite.
+// Spec tuples are frozen in the W61 preregistration before that run; this
+// table is hash-frozen with it. Centres/radii/voxels/windows are disjoint
+// from every W59 u/e, W60 d/v and W61 d field.
+struct SynthSpec {
+    arcmesh::Vec3 centre;
+    double radius;
+    double voxel;
+    int n;
+    int kind = 0; // 0 sphere, 1 perturbed sphere, 2 adjacent fixture, 3 sparse-band sphere
+};
+
+bool synthSpec(const std::string& name, SynthSpec& out)
+{
+    // Dev series (disjoint from prospective p*).
+    if (name == "ds1") { out = {{-0.21, 0.13, 0.07}, 0.55, 0.045, 60, 0}; return true; }
+    if (name == "ds2") { out = {{0.17, -0.23, -0.11}, 0.63, 0.028, 92, 0}; return true; }
+    if (name == "ds3") { out = {{-0.05, 0.19, -0.29}, 0.60, 0.016, 144, 0}; return true; }
+    if (name == "ds3big") { out = {{0.11, -0.07, 0.23}, 0.62, 0.011, 176, 0}; return true; }
+    if (name == "dsparse") { out = {{0.13, -0.17, 0.05}, 0.60, 0.011, 176, 3}; return true; }
+    if (name == "dsparseDense") { out = {{0.13, -0.17, 0.05}, 0.60, 0.011, 176, 0}; return true; }
+    if (name == "dpert") { out = {{0.03, 0.05, -0.03}, 0.58, 0.024, 104, 1}; return true; }
+    if (name == "dadj") { out = {{0, 0, 0}, 0, 0, 0, 2}; return true; }
+    // Prospective series (never run pre-freeze).
+    if (name == "ps1") { out = {{0.27, -0.31, 0.15}, 0.57, 0.042, 64, 0}; return true; }
+    if (name == "ps2") { out = {{-0.31, 0.21, -0.23}, 0.66, 0.026, 100, 0}; return true; }
+    if (name == "ps3") { out = {{0.07, 0.33, 0.27}, 0.61, 0.015, 152, 0}; return true; }
+    if (name == "psbig") { out = {{-0.17, -0.13, -0.31}, 0.64, 0.010, 184, 3}; return true; }
+    if (name == "ppert") { out = {{-0.09, 0.11, 0.05}, 0.59, 0.022, 112, 1}; return true; }
+    if (name == "padj") { out = {{0, 0, 0}, 0, 0, 0, 2}; return true; }
+    // Scale series (dev only; used to size the prospective largest field).
+    if (name == "sc1") { out = {{0.03, -0.05, 0.09}, 0.60, 0.060, 48, 0}; return true; }
+    if (name == "sc2") { out = {{0.03, -0.05, 0.09}, 0.60, 0.040, 72, 0}; return true; }
+    if (name == "sc3") { out = {{0.03, -0.05, 0.09}, 0.60, 0.025, 116, 0}; return true; }
+    if (name == "sc4") { out = {{0.03, -0.05, 0.09}, 0.60, 0.016, 180, 0}; return true; }
+    return false;
+}
+
+std::int64_t floorDiv(std::int64_t a, std::int64_t b)
+{
+    std::int64_t q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) --q;
+    return q;
+}
+
+// Adjacent-infeasible fixture voxel values (same construction as the W53
+// tests: two cells sharing the x=1 face, each one length-9 DP-infeasible
+// loop). Weight 2.0 so the frozen minWeight 1.1 applies.
+arcmesh::FusionResult adjacentField()
+{
+    struct V { std::int64_t x, y, z; double v; };
+    const std::vector<V> voxels = {
+        {0, 0, 0, 1.4777194847734136},  {0, 0, 1, -1.1085268928267542},
+        {0, 1, 0, -1.238831655217267},  {0, 1, 1, -1.3881434650124307},
+        {1, 0, 0, -0.6731226289419825}, {1, 0, 1, 1.3837750688784998},
+        {1, 1, 0, 0.6498807813298736},  {1, 1, 1, -1.4434618250757174},
+        {2, 0, 0, 0.836152279707909},   {2, 0, 1, -0.9792525998701621},
+        {2, 1, 0, -0.06415935254932915},{2, 1, 1, -0.542148126319999},
+    };
+    arcmesh::FusionResult field;
+    field.voxelSize = 1.0;
+    field.blockSize = 4;
+    field.truncation = 3.0;
+    std::map<std::array<std::int64_t, 3>, arcmesh::FusionBlock> blocks;
+    for (const auto& vx : voxels) {
+        const std::array<std::int64_t, 3> key{floorDiv(vx.x, 4), floorDiv(vx.y, 4), floorDiv(vx.z, 4)};
+        auto [it, inserted] = blocks.try_emplace(key);
+        if (inserted) {
+            it->second.key = {key[0], key[1], key[2]};
+            it->second.voxels.assign(64, arcmesh::FusionVoxel{});
+        }
+        const std::size_t index = static_cast<std::size_t>((vx.z - key[2] * 4) * 16 + (vx.y - key[1] * 4) * 4 + (vx.x - key[0] * 4));
+        it->second.voxels[index].tsdf = static_cast<float>(vx.v);
+        it->second.voxels[index].weight = 2.0f;
+    }
+    for (auto& [key, block] : blocks) field.blocks.push_back(std::move(block));
+    return field;
+}
+
+arcmesh::FusionResult synthField(const SynthSpec& spec, std::uint32_t blockSize)
+{
+    if (spec.kind == 2) return adjacentField();
+    arcmesh::SampleOptions so;
+    so.voxelSize = spec.voxel;
+    if (blockSize != 0) so.blockSize = blockSize;
+    arcmesh::FieldFunction fn;
+    if (spec.kind == 1) {
+        // Perturbed sphere: smooth but strongly ambiguous faces, intended to
+        // produce sign-incoherent loops (winding-sensitive control).
+        const arcmesh::Vec3 c = spec.centre;
+        const double r = spec.radius;
+        fn = [c, r](double x, double y, double z) {
+            const double dx = x - c.x, dy = y - c.y, dz = z - c.z;
+            const double d = std::sqrt(dx * dx + dy * dy + dz * dz) - r;
+            return d + 0.035 * std::sin(31.0 * x + 1.7) * std::sin(29.0 * y - 0.6) *
+                           std::sin(27.0 * z + 2.3);
+        };
+    } else {
+        fn = arcmesh::sphereField(spec.centre, spec.radius);
+    }
+    arcmesh::MaskFunction known;
+    if (spec.kind == 3) {
+        // Sparse observed band (fusion-like allocation): only voxels within
+        // 5 voxel edges of the sphere carry evidence, so field footprint is
+        // proportional to surface area, not window volume. Kind 3 is used
+        // only with the plain sphere (kind 0 fn), never the perturbed fn.
+        so.mode = arcmesh::SamplingMode::observed;
+        const arcmesh::Vec3 c = spec.centre;
+        const double r = spec.radius;
+        const double band = 5.0 * spec.voxel;
+        known = [c, r, band](double x, double y, double z) {
+            const double dx = x - c.x, dy = y - c.y, dz = z - c.z;
+            return std::fabs(std::sqrt(dx * dx + dy * dy + dz * dz) - r) <= band;
+        };
+    }
+    arcmesh::FusionResult field = arcmesh::sampleField(
+        fn, arcmesh::centeredWindow(spec.centre, static_cast<std::uint32_t>(spec.n), spec.voxel), so,
+        known);
+    for (auto& block : field.blocks)
+        for (auto& voxel : block.voxels)
+            if (voxel.weight > 0.0f) voxel.weight *= 2.0f; // frozen minWeight 1.1 applies
+    return field;
+}
+
+template <class T>
+void appendPod(std::vector<std::uint8_t>& bytes, const T& value)
+{
+    const auto* raw = reinterpret_cast<const std::uint8_t*>(&value);
+    bytes.insert(bytes.end(), raw, raw + sizeof(T));
+}
+
+int runGenfield(const std::string& name, const std::filesystem::path& outPath)
+{
+    SynthSpec spec{};
+    if (!synthSpec(name, spec)) {
+        std::cerr << "genfield: unknown spec '" << name << "'\n";
+        return 2;
+    }
+    arcmesh::FusionResult field = synthField(spec, 0);
+    std::vector<std::uint8_t> bytes;
+    const char magic[4] = {'A', 'M', 'T', 'S'};
+    bytes.insert(bytes.end(), magic, magic + 4);
+    appendPod<std::uint32_t>(bytes, 1u);
+    appendPod<double>(bytes, field.voxelSize);
+    appendPod<std::uint32_t>(bytes, field.blockSize);
+    appendPod<double>(bytes, field.truncation);
+    appendPod<std::uint64_t>(bytes, static_cast<std::uint64_t>(field.blocks.size()));
+    const std::size_t payloadBegin = bytes.size();
+    for (const auto& block : field.blocks) {
+        appendPod<std::int64_t>(bytes, block.key.x);
+        appendPod<std::int64_t>(bytes, block.key.y);
+        appendPod<std::int64_t>(bytes, block.key.z);
+        for (const auto& voxel : block.voxels) {
+            appendPod<float>(bytes, voxel.tsdf);
+            appendPod<float>(bytes, voxel.weight);
+            appendPod<std::uint32_t>(bytes, voxel.freeCount);
+        }
+    }
+    appendPod<std::uint64_t>(bytes, fnv1a(bytes.data() + payloadBegin, bytes.size() - payloadBegin));
+    // CREATE_NEW: refuse an existing path (no overwrite, no delete).
+    HANDLE h = ::CreateFileW(outPath.wstring().c_str(), GENERIC_WRITE, 0, nullptr,
+                             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        std::cerr << "genfield: cannot create-new " << outPath.string()
+                  << " gle=" << ::GetLastError() << "\n";
+        return 3;
+    }
+    const char* data = reinterpret_cast<const char*>(bytes.data());
+    std::size_t left = bytes.size();
+    while (left > 0) {
+        DWORD wrote = 0;
+        if (!::WriteFile(h, data, static_cast<DWORD>(left), &wrote, nullptr) || wrote == 0) {
+            std::cerr << "genfield: write failed gle=" << ::GetLastError() << "\n";
+            ::CloseHandle(h);
+            return 3;
+        }
+        data += wrote;
+        left -= wrote;
+    }
+    ::CloseHandle(h);
+    std::cout << "GENFIELDW61 name=" << name << " size=" << bytes.size()
+              << " blocks=" << field.blocks.size() << " voxel=" << field.voxelSize << "\n";
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc >= 2 && std::string(argv[1]) == "genfield") {
+        if (argc != 5 || std::string(argv[3]) != "--gen-out") {
+            std::cerr << "usage: probe genfield <spec> --gen-out <path>\n";
+            return 2;
+        }
+        try {
+            return runGenfield(argv[2], argv[4]);
+        } catch (const std::exception& e) {
+            std::cerr << "genfield threw: " << e.what() << "\n";
+            return 3;
+        }
+    }
+    arcmesh::FusionResult field;
+    std::string mode;
+    float minWeight = 1.1f;
+    const char* outPly = nullptr;
+    std::string fieldLabel;
+    if (argc >= 2 && std::string(argv[1]) == "field") {
+        if (argc < 5) {
+            std::cerr << "usage: probe field <field.tsdf> <mode> <minWeight> [out.ply]\n";
+            return 2;
+        }
+        fieldLabel = argv[2];
+        mode = argv[3];
+        minWeight = std::stof(argv[4]);
+        if (argc >= 6) outPly = argv[5];
+        field = readFieldReplica(argv[2]);
+    } else if (argc >= 2 && std::string(argv[1]) == "synth") {
+        if (argc < 5) {
+            std::cerr << "usage: probe synth <spec> <mode> <minWeight> [out.ply] [--block-size N]\n";
+            return 2;
+        }
+        fieldLabel = argv[2];
+        mode = argv[3];
+        minWeight = std::stof(argv[4]);
+        std::uint32_t blockSize = 0;
+        for (int i = 5; i < argc; ++i) {
+            const std::string tok = argv[i];
+            if (tok == "--block-size" && i + 1 < argc) {
+                blockSize = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+            } else if (outPly == nullptr) {
+                outPly = argv[i];
+            }
+        }
+        SynthSpec spec{};
+        if (!synthSpec(argv[2], spec)) {
+            std::cerr << "unknown synth spec " << argv[2] << "\n";
+            return 2;
+        }
+        if (spec.kind == 2 && blockSize != 0 && blockSize != 4) {
+            std::cerr << "adjacent fixture is blockSize 4 by construction\n";
+            return 2;
+        }
+        field = synthField(spec, blockSize);
+    } else {
+        std::cerr << "usage: probe <field|synth|genfield> ...\n";
+        return 2;
+    }
+    if (mode != "legacy" && mode != "guarded" && mode != "strict" && mode != "candidate" &&
+        mode != "candidate0") {
+        std::cerr << "bad mode\n";
+        return 2;
+    }
+    arcmesh::MarchingCubesOptions options;
+    options.minWeight = minWeight;
+    if (mode == "guarded") options.forbidSharedFaceDiagonals = true;
+    if (mode == "strict") options.strictNoSharedFaceDiagonals = true;
+    if (mode == "candidate") options.conflictLocalTriangulation = true;
+    if (mode == "candidate0") {
+        options.conflictLocalTriangulation = true;
+        options.conflictSearchBudget = 0;
+    }
+    arcmesh::Mesh mesh;
+    try {
+        mesh = arcmesh::extractSurface(field, options);
+    } catch (const std::exception& error) {
+        std::cout << "EXTRACT_THREW mode=" << mode << " what=" << error.what() << "\n";
+        return 3;
+    }
+    const arcmesh::MeshAudit audit = arcmesh::auditMesh(mesh);
+    std::cout << std::setprecision(12)
+              << "field=" << fieldLabel << " mode=" << mode << " minWeight=" << minWeight
+              << " voxelSize=" << field.voxelSize << " blocks=" << field.blocks.size()
+              << " blockSize=" << field.blockSize << "\n"
+              << "vertices=" << audit.vertices << " triangles=" << audit.triangles
+              << " edges=" << audit.edges << " boundary=" << audit.boundaryEdges
+              << " nonmanifold=" << audit.nonManifoldEdges
+              << " misoriented=" << audit.misorientedEdges
+              << " repeated=" << audit.repeatedIndexTriangles
+              << " euler=" << audit.eulerCharacteristic
+              << " components=" << audit.components
+              << " largestFaces=" << audit.largestComponentFaces
+              << " largestFaceFraction=" << audit.largestComponentFaceFraction
+              << " componentsLe8=" << audit.componentsLe8Faces
+              << " signedVolume=" << audit.signedVolume << "\n"
+              << "stats cellsVisited=" << mesh.stats.cellsVisited
+              << " cellsExtracted=" << mesh.stats.cellsExtracted
+              << " cellsUnsupported=" << mesh.stats.cellsUnsupported
+              << " ambiguousFaces=" << mesh.stats.ambiguousFaces
+              << " crossingLoops=" << mesh.stats.crossingLoops
+              << " sharedFaceFallbacks=" << mesh.stats.sharedFaceFallbacks
+              << " diagonalInfeasibleLoops=" << mesh.stats.diagonalInfeasibleLoops
+              << " diagonalFanSplits=" << mesh.stats.diagonalFanSplits
+              << " degenerateTriangles=" << mesh.stats.degenerateTriangles
+              << " conflictLoops=" << mesh.stats.conflictLoops
+              << " conflictResolvedLoops=" << mesh.stats.conflictResolvedLoops
+              << " conflictClusters=" << mesh.stats.conflictClusters
+              << " conflictMaxClusterLoops=" << mesh.stats.conflictMaxClusterLoops
+              << " conflictSharedFaceDiagonals=" << mesh.stats.conflictSharedFaceDiagonals
+              << " conflictWindingLoops=" << mesh.stats.conflictWindingLoops
+              << " conflictChangedLoops=" << mesh.stats.conflictChangedLoops
+              << " conflictChangedTriangles=" << mesh.stats.conflictChangedTriangles
+              << " conflictSearchNodes=" << mesh.stats.conflictSearchNodes
+              << " extractSeconds=" << mesh.stats.seconds << "\n";
+#ifdef W61_LOW_MEMORY_EXTRACTOR
+    std::cout << "w61 deferredLoops=" << mesh.stats.w61DeferredLoops
+              << " streamedPerfectLoops=" << mesh.stats.w61StreamedPerfectLoops
+              << " deferredVerts=" << mesh.stats.w61DeferredVerts
+              << " placeholderTriangles=" << mesh.stats.w61PlaceholderTriangles
+              << " neighbourRecomputations=" << mesh.stats.w61NeighbourRecomputations
+              << " domainCandidates=" << mesh.stats.w61DomainCandidates
+              << " extractorVariant=w61-lowmem\n";
+#else
+    std::cout << "extractorVariant=w53-baseline\n";
+#endif
+    const auto memory = memoryUsage();
+    std::cout << "memory peakPrivateBytes=" << memory.first
+              << " peakWorkingSetBytes=" << memory.second << "\n";
+    if (outPly != nullptr) arcmesh::writePly(outPly, mesh);
+    return 0;
+}

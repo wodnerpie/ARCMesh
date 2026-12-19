@@ -29,6 +29,26 @@ struct Options {
     bool json = false;
 };
 
+// A numeric option has to say which option it could not read, and a negative
+// value must be refused here rather than wrap (std::stoul("-1")) into a
+// near-4-billion count the shape window would then try to sample.
+std::uint32_t parseCount(std::wstring_view flag, const wchar_t* text)
+{
+    try {
+        const std::wstring value(text);
+        std::size_t used = 0;
+        const auto parsed = std::stoull(value, &used);
+        if (used != value.size() || parsed > 0xffffffffull) {
+            throw std::invalid_argument("bad count");
+        }
+        return static_cast<std::uint32_t>(parsed);
+    } catch (...) {
+        std::wstring message = std::wstring(flag) +
+                               L" wants a non-negative integer, got " + std::wstring(text);
+        throw std::invalid_argument(std::string(message.begin(), message.end()));
+    }
+}
+
 Options parse(int count, wchar_t* const args[])
 {
     Options options;
@@ -46,9 +66,9 @@ Options parse(int count, wchar_t* const args[])
             const std::wstring text = needValue(index);
             options.shape = std::string(text.begin(), text.end());
         } else if (flag == L"--resolution") {
-            options.resolution = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.resolution = parseCount(flag, needValue(index));
         } else if (flag == L"--block") {
-            options.block = static_cast<std::uint32_t>(std::stoul(needValue(index)));
+            options.block = parseCount(flag, needValue(index));
         } else if (flag == L"--output") {
             options.output = needValue(index);
         } else {

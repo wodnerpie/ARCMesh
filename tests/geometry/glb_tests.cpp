@@ -12,9 +12,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -731,6 +734,8 @@ void testGlbCubeValidates()
     requireEqual(validation.textureHeight, 4, "validated texture height");
     requireEqual(validation.nonFiniteValues, 0, "no non-finite values");
     requireEqual(validation.uvOutOfRange, 0, "no UV leaves [0, 1]");
+    requireEqual(static_cast<long long>(validation.majorityOnlyTriangles), 0,
+                 "the cube has no majority-only faces");
     require(validation.maxNormalError < 1.0e-6, "normals stay unit in float32");
     std::cout << "  cube GLB: " << bytes.size() << " bytes, " << report.pngBytes
               << " embedded PNG bytes, JSON " << jsonLength << " bytes, padding " << padding
@@ -823,6 +828,8 @@ void testGlbUint32Indices()
     const auto validation = validateOk(path);
     requireEqual(static_cast<long long>(validation.vertices), 70941, "validated vertices");
     requireEqual(static_cast<long long>(validation.triangles), 140800, "validated triangles");
+    requireEqual(static_cast<long long>(validation.majorityOnlyTriangles), 0,
+                 "the sphere has no majority-only faces under the full scan");
     const auto geometry = arcmesh::readGlbGeometry(path);
     requireEqual(static_cast<long long>(geometry.indices.size()), 422400, "index count");
     requireEqual(geometry.indices[422399], fixture.layout.triangles[140799][2],
@@ -987,6 +994,143 @@ void testGlbPngTruncated()
     requireContains(message, "image bufferView", "the message names the image");
     requireContains(message, "truncated", "the message names the truncation");
     std::cout << "  truncated PNG: " << message.substr(0, message.find('\n')) << '\n';
+}
+
+void testGlbInferredFillPrimitive()
+{
+    // The watertight policy's labelled fill: the observed cube plus two inferred
+    // triangles appended to the mesh, flagged per face, exported as a second primitive.
+    auto fixture = makeCube();
+    fixture.mesh.triangles = fixture.layout.triangles; // the cube's faces, per the layout
+    fixture.mesh.triangles.push_back({0, 1, 2});
+    fixture.mesh.triangles.push_back({0, 2, 3});
+    std::vector<std::uint8_t> inferred(fixture.mesh.triangles.size(), 0);
+    inferred[12] = 1;
+    inferred[13] = 1;
+
+    const auto path = scratchPath("fill.glb");
+    GlbExportOptions options;
+    options.generator = "ARCMesh test";
+    options.inferredFaces = &inferred;
+    GlbReport report;
+    arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, options, &report);
+    requireEqual(report.triangles, 12, "the observed primitive keeps 12 triangles");
+    requireEqual(report.inferredFaces, 2, "two inferred faces are reported");
+
+    const auto validation = arcmesh::validateGlb(path);
+    require(validation.ok, "a two-primitive GLB with a labelled fill validates: " +
+                               [&] {
+                                   std::string all;
+                                   for (const auto& e : validation.errors) {
+                                       all += e + "; ";
+                                   }
+                                   return all;
+                               }());
+
+    const auto bytes = readAll(path);
+    const auto parts = splitGlb(bytes);
+    requireContains(parts.json, "ARCMeshInferredFill", "the fill material is named");
+    requireContains(parts.json, "\"inferredFaces\":2", "inferred count is in asset.extras");
+    requireContains(parts.json, "\"material\":1", "the fill primitive references material 1");
+
+    // The observed primitive still round-trips exactly.
+    const GlbGeometry geometry = arcmesh::readGlbGeometry(path);
+    requireEqual(geometry.positions.size(), 8, "observed vertices round trip");
+    requireEqual(geometry.indices.size() / 3, 12, "observed triangles round trip");
+    // The fill primitive is validated first-class: present, and every fill index
+    // inside its own POSITION range.
+    require(validation.hasFillPrimitive, "validator reports the fill primitive");
+    requireEqual(validation.fillTriangles, 2, "validator counts the fill triangles");
+    requireEqual(validation.fillVertices, 6, "fill primitive has 6 cap-local vertices");
+    requireEqual(validation.fillIndexOutOfRange, 0, "no fill index out of range");
+}
+
+void testGlbFillWithHighSourceIndexValidates()
+{
+    // Regression for the Blender-caught bug: the fill primitive's indices must be
+    // cap-local, so a fill face referencing a source vertex far beyond the fill
+    // primitive's own vertex count must still validate (and round-trip).
+    auto fixture = makeCube();
+    fixture.mesh.vertices.resize(1000, MeshVertex{Vec3{9, 9, 9}, Vec3{0, 0, 1}, 1.0f});
+    fixture.mesh.triangles = fixture.layout.triangles;
+    fixture.mesh.triangles.push_back({999, 998, 997}); // high source corner indices
+    std::vector<std::uint8_t> inferred(fixture.mesh.triangles.size(), 0);
+    inferred.back() = 1;
+    const auto path = scratchPath("fill-high-index.glb");
+    GlbExportOptions options;
+    options.inferredFaces = &inferred;
+    GlbReport report;
+    arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, options, &report);
+    requireEqual(report.inferredFaces, 1, "one inferred face");
+    const auto validation = arcmesh::validateGlb(path);
+    require(validation.ok, "high source index still validates with cap-local fill indices: " +
+                               [&] {
+                                   std::string all;
+                                   for (const auto& e : validation.errors) {
+                                       all += e + "; ";
+                                   }
+                                   return all;
+                               }());
+    require(validation.hasFillPrimitive, "fill primitive present");
+    requireEqual(validation.fillVertices, 3, "one cap triangle = 3 cap vertices");
+    requireEqual(validation.fillTriangles, 1, "one cap triangle");
+}
+
+void testGlbCorruptFillIndexRejected()
+{
+    // Corruption regression: a fill index pointing outside the fill primitive's own
+    // POSITION range must be rejected natively (Blender's importer fails on it too).
+    auto fixture = makeCube();
+    fixture.mesh.triangles = fixture.layout.triangles;
+    fixture.mesh.triangles.push_back({0, 1, 2});
+    std::vector<std::uint8_t> inferred(fixture.mesh.triangles.size(), 0);
+    inferred.back() = 1;
+    const auto path = scratchPath("fill-corrupt.glb");
+    GlbExportOptions options;
+    options.inferredFaces = &inferred;
+    arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, options, nullptr);
+    auto bytes = readAll(path);
+    // The fill index buffer is the last bufferView; overwrite its first index with a
+    // value far outside the 3-vertex fill POSITION accessor. Resolve the payload
+    // offset from the GLB framing (padded JSON chunk length) and the last bufferView's
+    // byteOffset.
+    const auto parts = splitGlb(bytes);
+    const auto doc = parts.json;
+    const auto viewsPos = doc.find("\"bufferViews\":[");
+    const auto buffersPos = doc.find("\"buffers\":[");
+    require(viewsPos != std::string::npos && buffersPos != std::string::npos &&
+                viewsPos < buffersPos,
+            "bufferViews section present");
+    const auto viewsSection = doc.substr(viewsPos, buffersPos - viewsPos);
+    const auto lastOff = viewsSection.rfind("\"byteOffset\":");
+    require(lastOff != std::string::npos, "last bufferView byteOffset present");
+    const auto offBegin = lastOff + 13; // strlen("\"byteOffset\":") == 13
+    const auto offEnd = viewsSection.find_first_of(",}", offBegin);
+    const auto fillOffset = std::stoull(viewsSection.substr(offBegin, offEnd - offBegin));
+    const auto jsonLength = readLittle32(bytes, 12); // padded JSON chunk length
+    const auto binHeader = 20 + static_cast<std::size_t>(jsonLength);
+    requireEqual(readLittle32(bytes, binHeader + 4), 0x004E4942u, "BIN chunk type at binHeader");
+    const auto absolute = binHeader + 8 + fillOffset;
+    bytes[absolute + 0] = 0xFF;
+    bytes[absolute + 1] = 0xFF;
+    bytes[absolute + 2] = 0xFF;
+    bytes[absolute + 3] = 0x7F; // 0x7FFFFFFF, way outside 3 vertices
+    const auto corruptPath = scratchPath("fill-corrupt-rejected.glb");
+    {
+        std::ofstream out(corruptPath, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+    }
+    const auto validation = arcmesh::validateGlb(corruptPath);
+    require(!validation.ok, "corrupted fill index must fail validation");
+    std::string allErrors;
+    for (const auto& e : validation.errors) {
+        allErrors += e + "; ";
+    }
+    require(allErrors.find("primitive 1") != std::string::npos &&
+                allErrors.find("outside its POSITION range") != std::string::npos,
+            (std::string("the error names primitive 1 and the POSITION range, got: ") +
+             allErrors).c_str());
 }
 
 void testGlbDeterministic()
@@ -1323,11 +1467,729 @@ void testGlbBinPadding()
               << " zero bytes of chunk padding\n";
 }
 
+// --- W68 POSITION min/max float-precision regression ----------------------
+// The writer prints POSITION min/max with jsonFloat (9 significant digits).
+// Nine digits round-trip a float32, but the decimal parsed as double is not
+// the widened float value, so validateGlb must compare extrema after
+// rounding the declared JSON number to float (the glTF FLOAT accessor
+// precision), with no epsilon. The cube fixtures above cannot catch a
+// mismatch there because +/-0.5 and +/-1 are exact in both precisions.
+
+std::string formatFloat9(float value)
+{
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << std::setprecision(9) << value;
+    return text.str();
+}
+
+Fixture makeOffsetCube(const std::array<double, 3>& centre, const std::array<double, 3>& half)
+{
+    auto fixture = makeCube();
+    for (auto& vertex : fixture.mesh.vertices) {
+        const std::array<double, 3> signs{vertex.position.x < 0.0 ? -1.0 : 1.0,
+                                          vertex.position.y < 0.0 ? -1.0 : 1.0,
+                                          vertex.position.z < 0.0 ? -1.0 : 1.0};
+        vertex.position = Vec3{centre[0] + signs[0] * half[0], centre[1] + signs[1] * half[1],
+                               centre[2] + signs[2] * half[2]};
+    }
+    return fixture;
+}
+
+std::string replaceExtremumComponent(const std::string& json, bool maximum, std::size_t component,
+                                     const std::string& replacement)
+{
+    const std::string key = maximum ? "\"max\":[" : "\"min\":[";
+    auto position = json.find(key);
+    require(position != std::string::npos, "the POSITION accessor declares min/max");
+    position += key.size();
+    for (std::size_t index = 0; index < component; ++index) {
+        const auto comma = json.find(',', position);
+        require(comma != std::string::npos, "extremum component separator");
+        position = comma + 1;
+    }
+    auto end = position;
+    while (end < json.size() &&
+           std::string("-0123456789.eE+").find(json[end]) != std::string::npos) {
+        ++end;
+    }
+    require(end > position, "extremum component is a number");
+    return json.substr(0, position) + replacement + json.substr(end);
+}
+
+std::filesystem::path writeReframed(const std::string& json, const std::vector<std::uint8_t>& bin,
+                                    std::string_view name)
+{
+    const auto path = scratchPath(name);
+    writeAll(path, frameValidGlb(json, bin));
+    return path;
+}
+
+void testGlbNonExactBoundsValidate()
+{
+    const std::array<double, 3> centre{0.211, -0.173, 0.097};
+    const std::array<double, 3> half{0.337, 0.289, 0.413};
+    const auto fixture = makeOffsetCube(centre, half);
+    const auto path = scratchPath("bounds_nonexact.glb");
+    arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, {}, nullptr);
+
+    const auto parts = splitGlb(readAll(path));
+    std::string expectedMin = "\"min\":[";
+    std::string expectedMax = "\"max\":[";
+    bool anyNonExact = false;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        const float lo = static_cast<float>(centre[axis] - half[axis]);
+        const float hi = static_cast<float>(centre[axis] + half[axis]);
+        if (std::stod(formatFloat9(lo)) != static_cast<double>(lo) ||
+            std::stod(formatFloat9(hi)) != static_cast<double>(hi)) {
+            anyNonExact = true;
+        }
+        expectedMin += (axis == 0 ? "" : ",") + formatFloat9(lo);
+        expectedMax += (axis == 0 ? "" : ",") + formatFloat9(hi);
+    }
+    expectedMin += ']';
+    expectedMax += ']';
+    require(anyNonExact, "the fixture extrema are not double-exact, so the test can catch the bug");
+    requireContains(parts.json, expectedMin, "writer prints min at 9-digit float precision");
+    requireContains(parts.json, expectedMax, "writer prints max at 9-digit float precision");
+    validateOk(path);
+    std::cout << "  non-exact bounds: " << expectedMin << " / " << expectedMax
+              << " validate in float precision\n";
+}
+
+void testGlbExtremaTamperRejected()
+{
+    const std::array<double, 3> centre{0.211, -0.173, 0.097};
+    const std::array<double, 3> half{0.337, 0.289, 0.413};
+    const auto fixture = makeOffsetCube(centre, half);
+    const auto source = scratchPath("bounds_tamper_source.glb");
+    arcmesh::writeGlb(source, fixture.mesh, fixture.layout, fixture.texture, {}, nullptr);
+    validateOk(source);
+    const auto parts = splitGlb(readAll(source));
+    const float inf = std::numeric_limits<float>::infinity();
+    const float min0 = static_cast<float>(centre[0] - half[0]);
+    const float max0 = static_cast<float>(centre[0] + half[0]);
+    const float min2 = static_cast<float>(centre[2] - half[2]);
+    const float max2 = static_cast<float>(centre[2] + half[2]);
+    struct TamperCase {
+        bool maximum;
+        std::size_t component;
+        std::string replacement;
+        std::string_view file;
+        std::string_view label;
+    };
+    const std::array<TamperCase, 4> cases{{
+        {false, 0, formatFloat9(std::nextafter(min0, inf)), "bounds_min0_ulp.glb",
+         "min axis 0 moved one float ULP"},
+        {true, 0, formatFloat9(std::nextafter(max0, -inf)), "bounds_max0_ulp.glb",
+         "max axis 0 moved one float ULP"},
+        {false, 2, formatFloat9(std::nextafter(min2, -inf)), "bounds_min2_ulp.glb",
+         "min axis 2 moved one float ULP"},
+        {true, 2, formatFloat9(std::nextafter(max2, inf)), "bounds_max2_ulp.glb",
+         "max axis 2 moved one float ULP"},
+    }};
+    for (const auto& tamper : cases) {
+        const auto json = replaceExtremumComponent(parts.json, tamper.maximum, tamper.component,
+                                                   tamper.replacement);
+        const auto corrupt = writeReframed(json, parts.bin, tamper.file);
+        const auto message = requireInvalid(corrupt, tamper.label);
+        requireContains(message, "POSITION min/max does not match",
+                        "the message names the extremum mismatch");
+    }
+    std::cout << "  extremum tampering: 4 of 4 one-ULP moves rejected\n";
+}
+
+void testGlbExtremeBoundsValidate()
+{
+    const double extent = static_cast<double>(std::numeric_limits<float>::max());
+    const auto huge = makeOffsetCube({0.0, 0.0, 0.0}, {extent, extent, extent});
+    const auto hugePath = scratchPath("bounds_fltmax.glb");
+    arcmesh::writeGlb(hugePath, huge.mesh, huge.layout, huge.texture, {}, nullptr);
+    const auto hugeParts = splitGlb(readAll(hugePath));
+    const auto top = formatFloat9(std::numeric_limits<float>::max());
+    const auto bottom = formatFloat9(-std::numeric_limits<float>::max());
+    requireContains(hugeParts.json, "\"min\":[" + bottom + ',' + bottom + ',' + bottom + "]",
+                    "writer prints -FLT_MAX at 9-digit float precision");
+    requireContains(hugeParts.json, "\"max\":[" + top + ',' + top + ',' + top + "]",
+                    "writer prints FLT_MAX at 9-digit float precision");
+    validateOk(hugePath);
+
+    const auto tiny = makeOffsetCube({0.0, 0.0, 0.0}, {1.0e-30, 1.0e-30, 1.0e-30});
+    const auto tinyPath = scratchPath("bounds_tiny.glb");
+    arcmesh::writeGlb(tinyPath, tiny.mesh, tiny.layout, tiny.texture, {}, nullptr);
+    validateOk(tinyPath);
+    std::cout << "  extreme bounds: FLT_MAX extrema (" << bottom << " .. " << top
+              << ") and 1e-30 cube validate\n";
+}
+
+void testGlbMalformedExtremaRejected()
+{
+    const std::array<double, 3> centre{0.211, -0.173, 0.097};
+    const std::array<double, 3> half{0.337, 0.289, 0.413};
+    const auto fixture = makeOffsetCube(centre, half);
+    const auto source = scratchPath("bounds_malformed_source.glb");
+    arcmesh::writeGlb(source, fixture.mesh, fixture.layout, fixture.texture, {}, nullptr);
+    const auto parts = splitGlb(readAll(source));
+
+    const auto huge = writeReframed(replaceExtremumComponent(parts.json, false, 0, "1e300"),
+                                    parts.bin, "bounds_min_1e300.glb");
+    requireContains(requireInvalid(huge, "min declared as 1e300"),
+                    "POSITION min/max does not match", "a double far beyond float range is rejected");
+
+    const auto unrepresentable =
+        writeReframed(replaceExtremumComponent(parts.json, false, 0, "1e999"), parts.bin,
+                      "bounds_min_1e999.glb");
+    requireContains(requireInvalid(unrepresentable, "min declared as 1e999"),
+                    "not representable as a double", "an unrepresentable JSON number is rejected");
+
+    const auto stringy =
+        writeReframed(replaceExtremumComponent(parts.json, false, 0, "\"0\""), parts.bin,
+                      "bounds_min_string.glb");
+    requireContains(requireInvalid(stringy, "min declared as a string"),
+                    "not a 3-component number array", "a non-number extremum is rejected");
+
+    const auto underflow =
+        writeReframed(replaceExtremumComponent(parts.json, true, 0, "1e-999"), parts.bin,
+                      "bounds_max_1e-999.glb");
+    requireInvalid(underflow, "max declared as 1e-999");
+
+    const double extent = static_cast<double>(std::numeric_limits<float>::max());
+    const auto topFixture = makeOffsetCube({0.0, 0.0, 0.0}, {extent, extent, extent});
+    const auto topSource = scratchPath("bounds_top_source.glb");
+    arcmesh::writeGlb(topSource, topFixture.mesh, topFixture.layout, topFixture.texture, {},
+                      nullptr);
+    const auto topParts = splitGlb(readAll(topSource));
+    const auto beyond = writeReframed(replaceExtremumComponent(topParts.json, true, 0, "3.5e38"),
+                                      topParts.bin, "bounds_max_beyond_fltmax.glb");
+    requireContains(requireInvalid(beyond, "max declared beyond the float rounding midpoint"),
+                    "POSITION min/max does not match",
+                    "a value that rounds to float infinity is rejected, not wrapped to FLT_MAX");
+    std::cout << "  malformed extrema: 1e300, 1e999, string, 1e-999 and beyond-FLT_MAX rejected\n";
+}
+
+// --- W94 referenced-maximum index width / reserved-value regressions -------
+// glTF 2.0 section 3.7.2: an indices accessor MUST NOT contain the component
+// type's maximum value (65535 for UINT16, 4294967295 for UINT32; primitive
+// restart). Width therefore follows the maximum index actually referenced by
+// the triangles, not the atlas capacity: trailing unreferenced vertices must
+// not force UINT32, and a referenced 65535 must never be emitted as UINT16.
+
+Fixture makeWideIndexFixture(std::size_t vertexCount, std::uint32_t maxReferenced)
+{
+    Fixture fixture;
+    fixture.mesh.vertices.resize(vertexCount);
+    for (std::size_t index = 0; index < vertexCount; ++index) {
+        fixture.mesh.vertices[index].position =
+            Vec3{10000.0 + static_cast<double>(index % 256u),
+                 10000.0 + static_cast<double>(index / 256u), -50.0};
+        fixture.mesh.vertices[index].normal = Vec3{0.0, 0.0, 1.0};
+        fixture.mesh.vertices[index].confidence = 1.0f;
+    }
+    fixture.mesh.vertices[0].position = Vec3{0.0, 0.0, 0.0};
+    fixture.mesh.vertices[1].position = Vec3{1.0, 0.0, 0.0};
+    fixture.mesh.vertices[2].position = Vec3{0.0, 1.0, 0.0};
+    fixture.layout.width = 2;
+    fixture.layout.height = 2;
+    fixture.layout.vertices.resize(vertexCount);
+    for (std::size_t index = 0; index < vertexCount; ++index) {
+        fixture.layout.vertices[index] = AtlasVertex{
+            static_cast<std::uint32_t>(index),
+            Uv{(static_cast<float>(index % 251u) + 0.5f) / 251.0f,
+               (static_cast<float>(index % 241u) + 0.5f) / 241.0f}};
+    }
+    fixture.layout.triangles.push_back({0, 1, 2});
+    if (maxReferenced >= 3) {
+        fixture.mesh.vertices[maxReferenced - 2].position = Vec3{20000.0, 20000.0, 60.0};
+        fixture.mesh.vertices[maxReferenced - 1].position = Vec3{20002.0, 20000.0, 60.0};
+        fixture.mesh.vertices[maxReferenced].position = Vec3{20001.0, 20002.0, 60.0};
+        fixture.layout.triangles.push_back({maxReferenced - 2, maxReferenced - 1, maxReferenced});
+    }
+    fixture.mesh.triangles = fixture.layout.triangles;
+    fixture.texture.resize(2, 2);
+    for (std::size_t texel = 0; texel < fixture.texture.texelCount(); ++texel) {
+        fixture.texture.rgb[texel * 3 + 0] = 0.25f;
+        fixture.texture.rgb[texel * 3 + 1] = 0.5f;
+        fixture.texture.rgb[texel * 3 + 2] = 0.75f;
+        fixture.texture.valid[texel] = 1;
+        fixture.texture.sampleCount[texel] = 1;
+    }
+    return fixture;
+}
+
+void requireReaderThrows(const std::filesystem::path& path, std::string_view needle,
+                         std::string_view label)
+{
+    try {
+        (void)arcmesh::readGlbGeometry(path);
+    } catch (const std::runtime_error& error) {
+        requireContains(std::string(error.what()), needle, label);
+        return;
+    }
+    throw std::runtime_error(std::string(label) + ": readGlbGeometry accepted an invalid GLB");
+}
+
+std::size_t primaryIndexByteOffset(const std::string& json)
+{
+    const auto target = json.find("\"target\":34963");
+    require(target != std::string::npos, "the index bufferView has a target");
+    const auto field = findLastBefore(json, "\"byteOffset\":", target);
+    return static_cast<std::size_t>(readIntegerAt(json, field + 13));
+}
+
+std::filesystem::path writePatchedPrimaryIndex(const std::filesystem::path& source,
+                                               std::size_t element, std::uint32_t value,
+                                               bool uint16, std::string_view name)
+{
+    const auto parts = splitGlb(readAll(source));
+    auto bin = parts.bin;
+    const auto offset = primaryIndexByteOffset(parts.json);
+    const auto width = uint16 ? std::size_t{2} : std::size_t{4};
+    require(offset + element * width + width <= bin.size(),
+            "the patched index element is inside the BIN chunk");
+    for (std::size_t byte = 0; byte < width; ++byte) {
+        bin[offset + element * width + byte] =
+            static_cast<std::uint8_t>((value >> (8u * byte)) & 0xFFu);
+    }
+    return writeReframed(parts.json, bin, name);
+}
+
+void testGlbIndexWidthReferencedMaximum()
+{
+    struct WidthCase {
+        std::size_t vertexCount;
+        std::uint32_t maxReferenced;
+        bool expectUint16;
+    };
+    const std::array<WidthCase, 7> cases{{
+        {65535, 65534, true},   // largest value-safe count
+        {65536, 65534, true},   // last vertex unused: still UINT16
+        {65536, 65535, false},  // reserved value referenced: UINT32
+        {65537, 65535, false},  // reserved value, count past UINT16 range
+        {65537, 65536, false},  // index 65536 cannot fit UINT16
+        {70000, 65534, true},   // large unused capacity stays UINT16
+        {70000, 65535, false},  // large capacity, reserved value referenced
+    }};
+    for (const auto& widthCase : cases) {
+        const auto fixture = makeWideIndexFixture(widthCase.vertexCount, widthCase.maxReferenced);
+        const std::string name = "width_" + std::to_string(widthCase.vertexCount) + "_" +
+                                 std::to_string(widthCase.maxReferenced) + ".glb";
+        const auto path = scratchPath(name);
+        GlbReport report;
+        arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, {}, &report);
+        const std::string label = "count " + std::to_string(widthCase.vertexCount) +
+                                  " maxRef " + std::to_string(widthCase.maxReferenced);
+        require(report.indicesUint16 == widthCase.expectUint16, label + ": reported index width");
+        requireEqual(static_cast<long long>(report.vertices),
+                     static_cast<long long>(widthCase.vertexCount), label + ": vertices");
+        const auto parts = splitGlb(readAll(path));
+        requireContains(parts.json,
+                        widthCase.expectUint16 ? "\"componentType\":5123" : "\"componentType\":5125",
+                        label + ": index accessor component type");
+        validateOk(path);
+        const auto geometry = arcmesh::readGlbGeometry(path);
+        requireEqual(static_cast<long long>(geometry.positions.size()),
+                     static_cast<long long>(widthCase.vertexCount), label + ": round-trip vertices");
+        std::size_t mismatches = 0;
+        std::size_t reserved = 0;
+        for (std::size_t triangle = 0; triangle < fixture.layout.triangles.size(); ++triangle) {
+            for (std::size_t corner = 0; corner < 3; ++corner) {
+                const auto value = geometry.indices[triangle * 3 + corner];
+                if (value != fixture.layout.triangles[triangle][corner]) {
+                    ++mismatches;
+                }
+                if (widthCase.expectUint16 && value == 65535u) {
+                    ++reserved;
+                }
+            }
+        }
+        requireEqual(static_cast<long long>(mismatches), 0, label + ": indices round-trip");
+        requireEqual(static_cast<long long>(reserved), 0,
+                     label + ": no reserved value in a UINT16 accessor");
+        requireEqual(geometry.indices.back(), widthCase.maxReferenced,
+                     label + ": last index is the referenced maximum");
+    }
+    std::cout << "  index width: 7 count/maxRef cases follow the referenced maximum\n";
+}
+
+void testGlbReservedUint16Rejected()
+{
+    // First element: the unused last vertex duplicates corner 0, so patching
+    // element 0 to 65535 is within range and geometry-identical.
+    auto fixture = makeWideIndexFixture(65536, 65534);
+    fixture.mesh.vertices[65535] = fixture.mesh.vertices[0];
+    const auto source = scratchPath("reserved16_source.glb");
+    arcmesh::writeGlb(source, fixture.mesh, fixture.layout, fixture.texture, {}, nullptr);
+    validateOk(source);
+    const auto first = writePatchedPrimaryIndex(source, 0, 65535u, true, "reserved16_first.glb");
+    const auto firstMessage = requireInvalid(first, "reserved UINT16 at element 0");
+    requireContains(firstMessage, "reserved UINT16", "the message names the reserved value");
+    requireContains(firstMessage, "element 0", "the message names the element");
+    requireReaderThrows(first, "reserved UINT16", "reader rejects reserved UINT16 at element 0");
+
+    // Late element beyond the first-64 winding window (slot 89, element 267):
+    // reserved rejection must cover every element, not only the winding check.
+    auto strip = makeWideIndexFixture(65536, 65534);
+    strip.layout.triangles.clear();
+    for (std::uint32_t triangle = 0; triangle < 90; ++triangle) {
+        const auto base = static_cast<double>(triangle) * 4.0;
+        const auto a = 3u * triangle;
+        strip.mesh.vertices[a + 0].position = Vec3{base, 0.0, 0.0};
+        strip.mesh.vertices[a + 1].position = Vec3{base + 1.0, 0.0, 0.0};
+        strip.mesh.vertices[a + 2].position = Vec3{base, 1.0, 0.0};
+        strip.layout.triangles.push_back({a, a + 1, a + 2});
+    }
+    strip.mesh.triangles = strip.layout.triangles;
+    strip.mesh.vertices[65535] = strip.mesh.vertices[3u * 89u];
+    const auto stripSource = scratchPath("reserved16_late_source.glb");
+    arcmesh::writeGlb(stripSource, strip.mesh, strip.layout, strip.texture, {}, nullptr);
+    validateOk(stripSource);
+    const auto late = writePatchedPrimaryIndex(stripSource, 267, 65535u, true,
+                                               "reserved16_late.glb");
+    const auto lateMessage = requireInvalid(late, "reserved UINT16 at element 267");
+    requireContains(lateMessage, "reserved UINT16", "the late message names the reserved value");
+    requireContains(lateMessage, "element 267", "the late message names the element");
+    requireReaderThrows(late, "reserved UINT16", "reader rejects reserved UINT16 at element 267");
+    std::cout << "  reserved UINT16: rejected at elements 0 and 267 by validator and reader\n";
+}
+
+void testGlbReservedUint32Rejected()
+{
+    const auto fixture = makeWideIndexFixture(65537, 65536);
+    const auto source = scratchPath("reserved32_source.glb");
+    GlbReport report;
+    arcmesh::writeGlb(source, fixture.mesh, fixture.layout, fixture.texture, {}, &report);
+    require(!report.indicesUint16, "maxRef 65536 uses UINT32 indices");
+    validateOk(source);
+    const auto corrupt =
+        writePatchedPrimaryIndex(source, 0, 4294967295u, false, "reserved32_max.glb");
+    const auto message = requireInvalid(corrupt, "reserved UINT32 maximum");
+    requireContains(message, "reserved UINT32", "the message names the reserved UINT32 value");
+    requireContains(message, "4294967295", "the message names the maximum");
+    requireReaderThrows(corrupt, "reserved UINT32", "reader rejects reserved UINT32 maximum");
+    std::cout << "  reserved UINT32: 4294967295 rejected by validator and reader\n";
+}
+
+void testGlbIndexComponentTypeAgreement()
+{
+    // A float index accessor: the validator rejects the component type, and
+    // the reader must reject it too instead of reading the bits as integers.
+    const auto wide = makeWideIndexFixture(65537, 65536);
+    const auto wideSource = scratchPath("component_type_source.glb");
+    arcmesh::writeGlb(wideSource, wide.mesh, wide.layout, wide.texture, {}, nullptr);
+    validateOk(wideSource);
+    const auto wideParts = splitGlb(readAll(wideSource));
+    const std::string primaryNeedle = "{\"bufferView\":4,\"componentType\":";
+    const auto primaryField = wideParts.json.find(primaryNeedle);
+    require(primaryField != std::string::npos, "the primary index accessor is present");
+    const auto floatJson = replaceIntegerAt(wideParts.json, primaryField + primaryNeedle.size(),
+                                            5126);
+    const auto floatPath = writeReframed(floatJson, wideParts.bin, "index_float_component.glb");
+    const auto floatMessage = requireInvalid(floatPath, "float index component type");
+    requireContains(floatMessage, "neither UINT16 nor UINT32",
+                    "the message names the permitted index component types");
+    requireReaderThrows(floatPath, "neither UINT16 nor UINT32",
+                        "reader rejects a float index accessor");
+
+    // The inferred-fill primitive keeps its own contract in both paths: its
+    // indices are a SCALAR uint32 accessor (the writer emits cap-local uint32
+    // fill indices regardless of the main primitive width).
+    auto fillFixture = makeCube();
+    fillFixture.mesh.triangles = fillFixture.layout.triangles;
+    fillFixture.mesh.triangles.push_back({0, 1, 2});
+    std::vector<std::uint8_t> inferred(fillFixture.mesh.triangles.size(), 0);
+    inferred.back() = 1;
+    const auto fillSource = scratchPath("component_fill_source.glb");
+    GlbExportOptions options;
+    options.inferredFaces = &inferred;
+    arcmesh::writeGlb(fillSource, fillFixture.mesh, fillFixture.layout, fillFixture.texture,
+                      options, nullptr);
+    validateOk(fillSource);
+    const auto fillParts = splitGlb(readAll(fillSource));
+    const std::string fillNeedle = "{\"bufferView\":7,\"componentType\":";
+    const auto fillField = fillParts.json.find(fillNeedle);
+    require(fillField != std::string::npos, "the fill index accessor is present");
+    const auto fill16Json = replaceIntegerAt(fillParts.json, fillField + fillNeedle.size(), 5123);
+    const auto fill16Path = writeReframed(fill16Json, fillParts.bin, "fill_uint16_component.glb");
+    const auto fillMessage = requireInvalid(fill16Path, "uint16 fill component type");
+    requireContains(fillMessage, "primitive 1 indices must be a SCALAR uint32",
+                    "the fill message names its uint32 contract");
+    requireReaderThrows(fill16Path, "primitive 1 indices must be a SCALAR uint32",
+                        "reader rejects a uint16 fill index accessor");
+    std::cout << "  component types: float primary and uint16 fill rejected by both paths\n";
+}
+
+void testGlbWideIndicesWithInferredFill()
+{
+    // Main primitive crosses to UINT32 at maxRef 65535; the labelled fill is
+    // unaffected (cap-local uint32 indices over its own 3 vertices).
+    auto fixture = makeWideIndexFixture(65536, 65535);
+    fixture.mesh.triangles.push_back({65535, 65534, 65533});
+    std::vector<std::uint8_t> inferred(fixture.mesh.triangles.size(), 0);
+    inferred.back() = 1;
+    const auto path = scratchPath("wide_fill.glb");
+    GlbExportOptions options;
+    options.inferredFaces = &inferred;
+    GlbReport report;
+    arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, options, &report);
+    require(!report.indicesUint16, "maxRef 65535 crosses the main primitive to UINT32");
+    requireEqual(static_cast<long long>(report.inferredFaces), 1, "one inferred fill face");
+    const auto validation = validateOk(path);
+    require(validation.hasFillPrimitive, "validator reports the fill primitive");
+    requireEqual(static_cast<long long>(validation.fillVertices), 3, "fill cap vertices");
+    requireEqual(static_cast<long long>(validation.fillTriangles), 1, "fill cap triangles");
+    const auto geometry = arcmesh::readGlbGeometry(path);
+    requireEqual(geometry.indices[5], 65535,
+                 "65535 is a legitimate index value in a UINT32 accessor");
+    const auto parts = splitGlb(readAll(path));
+    requireContains(parts.json, "\"bufferView\":7,\"componentType\":5125",
+                    "the fill indices stay uint32");
+
+    // Unused-large main primitive stays UINT16 and its fill is still labelled.
+    auto unused = makeWideIndexFixture(70000, 65534);
+    unused.mesh.triangles.push_back({69999, 69998, 69997});
+    std::vector<std::uint8_t> unusedInferred(unused.mesh.triangles.size(), 0);
+    unusedInferred.back() = 1;
+    const auto unusedPath = scratchPath("wide_unused_fill.glb");
+    GlbExportOptions unusedOptions;
+    unusedOptions.inferredFaces = &unusedInferred;
+    GlbReport unusedReport;
+    arcmesh::writeGlb(unusedPath, unused.mesh, unused.layout, unused.texture, unusedOptions,
+                      &unusedReport);
+    require(unusedReport.indicesUint16, "unused-large main primitive stays UINT16");
+    requireEqual(static_cast<long long>(unusedReport.inferredFaces), 1,
+                 "one inferred fill face over a wide atlas");
+    const auto unusedValidation = validateOk(unusedPath);
+    require(unusedValidation.hasFillPrimitive, "validator reports the wide fill primitive");
+    requireEqual(static_cast<long long>(unusedValidation.fillTriangles), 1,
+                 "wide fill cap triangles");
+    (void)arcmesh::readGlbGeometry(unusedPath);
+    std::cout << "  wide fill: UINT32-crossing and unused-large UINT16 fills validate\n";
+}
+
+// --- W96 full-scan winding / majority diagnostic / malformed-count regressions ---
+// The validator previously checked summed winding only in the first 64 primary
+// triangles, so a sum-failing face at slot 64 or the last slot validated clean.
+// Majority-only faces (fewer than 2 positive packed dots, sum > 0) are the
+// W95 repair's second predicate: a legacy file carrying one is structurally
+// valid, so it must stay ok and be reported only through the majority-only
+// diagnostic count. Degenerate faces are skipped entirely.
+
+Vec3 w96NormalWithDotZ(double z)
+{
+    const double x = std::sqrt(std::max(0.0, 1.0 - z * z));
+    return Vec3{(z == 1.0 || z == -1.0) ? 0.0 : x, 0.0, z};
+}
+
+enum class W96FaceKind { pass, sumFail, majorityOnly, degenerateOpposed, passingOneNegative };
+
+Fixture makeW96Strip(std::size_t triangleCount, std::size_t specialSlot, W96FaceKind kind)
+{
+    Fixture fixture;
+    fixture.layout.width = 2;
+    fixture.layout.height = 2;
+    for (std::size_t slot = 0; slot < triangleCount; ++slot) {
+        const double x = static_cast<double>(slot) * 4.0;
+        std::array<Vec3, 3> positions{Vec3{x, 0.0, 0.0}, Vec3{x + 1.0, 0.0, 0.0},
+                                      Vec3{x, 1.0, 0.0}};
+        std::array<Vec3, 3> normals{Vec3{0.0, 0.0, 1.0}, Vec3{0.0, 0.0, 1.0},
+                                    Vec3{0.0, 0.0, 1.0}};
+        if (slot == specialSlot) {
+            switch (kind) {
+            case W96FaceKind::sumFail:
+                normals = {Vec3{0.0, 0.0, -1.0}, Vec3{0.0, 0.0, -1.0}, Vec3{0.0, 0.0, -1.0}};
+                break;
+            case W96FaceKind::majorityOnly:
+                normals = {w96NormalWithDotZ(-0.1), w96NormalWithDotZ(-0.1), Vec3{0.0, 0.0, 1.0}};
+                break;
+            case W96FaceKind::degenerateOpposed:
+                positions = {Vec3{x, 0.0, 0.0}, Vec3{x + 1.0, 0.0, 0.0}, Vec3{x + 2.0, 0.0, 0.0}};
+                normals = {Vec3{0.0, 0.0, -1.0}, Vec3{0.0, 0.0, -1.0}, Vec3{0.0, 0.0, -1.0}};
+                break;
+            case W96FaceKind::passingOneNegative:
+                normals = {w96NormalWithDotZ(-0.2), w96NormalWithDotZ(0.2), Vec3{0.0, 0.0, 1.0}};
+                break;
+            case W96FaceKind::pass:
+                break;
+            }
+        }
+        const auto base = static_cast<std::uint32_t>(fixture.mesh.vertices.size());
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const auto index = fixture.mesh.vertices.size();
+            fixture.mesh.vertices.push_back(MeshVertex{positions[corner], normals[corner], 1.0f});
+            fixture.layout.vertices.push_back(AtlasVertex{
+                static_cast<std::uint32_t>(index),
+                Uv{(static_cast<float>(index % 251u) + 0.5f) / 251.0f,
+                   (static_cast<float>((index / 251u) % 241u) + 0.5f) / 241.0f}});
+        }
+        fixture.layout.triangles.push_back({base, base + 1, base + 2});
+    }
+    fixture.mesh.triangles = fixture.layout.triangles;
+    fixture.texture.resize(2, 2);
+    for (std::size_t texel = 0; texel < fixture.texture.texelCount(); ++texel) {
+        fixture.texture.rgb[texel * 3 + 0] = 0.25f;
+        fixture.texture.rgb[texel * 3 + 1] = 0.5f;
+        fixture.texture.rgb[texel * 3 + 2] = 0.75f;
+        fixture.texture.valid[texel] = 1;
+        fixture.texture.sampleCount[texel] = 1;
+    }
+    return fixture;
+}
+
+std::filesystem::path writeW96Strip(std::string_view name, std::size_t triangleCount,
+                                    std::size_t specialSlot, W96FaceKind kind)
+{
+    const auto fixture = makeW96Strip(triangleCount, specialSlot, kind);
+    const auto path = scratchPath(name);
+    arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, {}, nullptr);
+    return path;
+}
+
+void testGlbWindingSlot63()
+{
+    const auto path = writeW96Strip("w96_slot63.glb", 70, 63, W96FaceKind::sumFail);
+    const auto message = requireInvalid(path, "sum-failing triangle at slot 63");
+    requireContains(message, "triangle 63 winds against its vertex normals",
+                    "the message names slot 63");
+}
+
+void testGlbWindingSlot64()
+{
+    const auto path = writeW96Strip("w96_slot64.glb", 70, 64, W96FaceKind::sumFail);
+    const auto message = requireInvalid(path, "sum-failing triangle at slot 64");
+    requireContains(message, "triangle 64 winds against its vertex normals",
+                    "the message names slot 64 outside the old first-64 window");
+}
+
+void testGlbWindingLastSlot()
+{
+    const auto path = writeW96Strip("w96_last.glb", 93, 92, W96FaceKind::sumFail);
+    const auto message = requireInvalid(path, "sum-failing triangle at the last slot");
+    requireContains(message, "triangle 92 winds against its vertex normals",
+                    "the message names the last slot");
+}
+
+void testGlbMajorityOnlyValidates()
+{
+    const auto path = writeW96Strip("w96_majority_only.glb", 3, 1, W96FaceKind::majorityOnly);
+    const auto validation = validateOk(path);
+    requireEqual(static_cast<long long>(validation.triangles), 3, "majority-only triangles");
+    requireEqual(static_cast<long long>(validation.majorityOnlyTriangles), 1,
+                 "one majority-only face is counted as a diagnostic, not an error");
+    (void)arcmesh::readGlbGeometry(path);
+    std::cout << "  majority-only legacy face: structurally valid, validator ok\n";
+}
+
+void testGlbMajorityOnlyLateCounted()
+{
+    const auto path = writeW96Strip("w96_majority_late.glb", 75, 70, W96FaceKind::majorityOnly);
+    const auto validation = validateOk(path);
+    requireEqual(static_cast<long long>(validation.majorityOnlyTriangles), 1,
+                 "a majority-only face past slot 64 is counted and still validates");
+}
+
+void testGlbPassingOneNegativeNotCounted()
+{
+    const auto path =
+        writeW96Strip("w96_passing_negative.glb", 5, 2, W96FaceKind::passingOneNegative);
+    const auto validation = validateOk(path);
+    requireEqual(static_cast<long long>(validation.majorityOnlyTriangles), 0,
+                 "a passing face with one negative corner is not majority-only");
+}
+
+void testGlbSumFailureStillCountsMajorityOnly()
+{
+    // Slot 0 fails the summed predicate (the error, first failing slot);
+    // slot 2 is majority-only. The diagnostic count is completed over the
+    // whole scan, so it still reports the majority-only face.
+    auto fixture = makeW96Strip(5, 0, W96FaceKind::sumFail);
+    fixture.mesh.vertices[6].normal = w96NormalWithDotZ(-0.1);
+    fixture.mesh.vertices[7].normal = w96NormalWithDotZ(-0.1);
+    fixture.mesh.vertices[8].normal = Vec3{0.0, 0.0, 1.0};
+    const auto path = scratchPath("w96_sum_and_majority.glb");
+    arcmesh::writeGlb(path, fixture.mesh, fixture.layout, fixture.texture, {}, nullptr);
+    const auto validation = arcmesh::validateGlb(path);
+    require(!validation.ok, "a summed-winding failure rejects the file");
+    requireContains(joinErrors(validation.errors), "triangle 0 winds against its vertex normals",
+                    "the first summed failure is the error");
+    requireEqual(static_cast<long long>(validation.majorityOnlyTriangles), 1,
+                 "the majority-only diagnostic is counted despite the summed failure");
+}
+
+void testGlbDegenerateLateSkipped()
+{
+    const auto path = writeW96Strip("w96_degenerate_late.glb", 70, 69, W96FaceKind::degenerateOpposed);
+    const auto validation = validateOk(path);
+    requireEqual(static_cast<long long>(validation.majorityOnlyTriangles), 0,
+                 "a degenerate face is counted by neither predicate");
+    std::cout << "  degenerate opposed face at slot 69: skipped, validator ok\n";
+}
+
+std::filesystem::path writePatchedPrimaryIndexCount(const std::filesystem::path& source,
+                                                    long long newCount, bool patchFirstBad,
+                                                    std::string_view name)
+{
+    const auto parts = splitGlb(readAll(source));
+    const auto accessor = parts.json.find("{\"bufferView\":4,\"componentType\":");
+    require(accessor != std::string::npos, "the primary index accessor is present");
+    const auto countField = parts.json.find("\"count\":", accessor);
+    require(countField != std::string::npos, "the primary index count is present");
+    const auto json = replaceIntegerAt(parts.json, countField + 8, newCount);
+    auto bin = parts.bin;
+    if (patchFirstBad) {
+        const auto offset = primaryIndexByteOffset(parts.json);
+        require(offset + 2 <= bin.size(), "the patched first index is inside the BIN chunk");
+        bin[offset + 0] = 200;
+        bin[offset + 1] = 0;
+    }
+    return writeReframed(json, bin, name);
+}
+
+void testGlbMalformedPrimaryCounts()
+{
+    const auto fixture = makeCube();
+    const auto source = scratchPath("w96_count_source.glb");
+    arcmesh::writeGlb(source, fixture.mesh, fixture.layout, fixture.texture, {}, nullptr);
+    validateOk(source);
+
+    const auto trailing1 = writePatchedPrimaryIndexCount(source, 34, false, "w96_count34.glb");
+    const auto message34 = requireInvalid(trailing1, "index count 34 (one trailing index)");
+    requireContains(message34, "index count 34 is not a multiple of 3",
+                    "the message names the malformed count 34");
+    requireReaderThrows(trailing1, "index count 34 is not a multiple of 3",
+                        "reader rejects one trailing index");
+
+    const auto trailing2 = writePatchedPrimaryIndexCount(source, 35, false, "w96_count35.glb");
+    const auto message35 = requireInvalid(trailing2, "index count 35 (two trailing indices)");
+    requireContains(message35, "index count 35 is not a multiple of 3",
+                    "the message names the malformed count 35");
+    requireReaderThrows(trailing2, "index count 35 is not a multiple of 3",
+                        "reader rejects two trailing indices");
+
+    const auto empty = writePatchedPrimaryIndexCount(source, 0, false, "w96_count0.glb");
+    const auto message0 = requireInvalid(empty, "zero primary indices");
+    requireContains(message0, "the primitive has no triangles",
+                    "the message names the empty primitive");
+    requireReaderThrows(empty, "the primitive has no triangles",
+                        "reader rejects an empty primitive");
+
+    // Count precedence: the malformed count is reported before any index-value
+    // error, in both paths (the first element is also out of range here).
+    const auto badBoth = writePatchedPrimaryIndexCount(source, 34, true, "w96_count34_bad.glb");
+    const auto messageBoth = requireInvalid(badBoth, "malformed count plus bad first index");
+    requireContains(messageBoth, "index count 34 is not a multiple of 3",
+                    "the count error precedes the index-value error");
+    require(messageBoth.find("index 200") == std::string::npos,
+            "the count error is not masked by the index-value error");
+    requireReaderThrows(badBoth, "index count 34 is not a multiple of 3",
+                        "reader reports the count before the index value");
+    std::cout << "  malformed primary counts: 34, 35 and 0 rejected by validator and reader\n";
+}
+
 template <class Action>
 void run(std::string_view name, Action action)
 {
     action();
-    std::cout << "PASS " << name << '\n';
+    std::cout << "PASS " << name << std::endl;
 }
 
 } // namespace
@@ -1349,9 +2211,30 @@ int main()
         run("glb seam vertices keep their gutter colour", testGlbSeamVerticesKeepGutterColour);
         run("glb gutter and hole counts are distinct", testGlbGutterAndHoleAreDistinct);
         run("glb clamped bake is reported", testGlbClampWarning);
+        run("glb inferred fill primitive validates and is labelled", testGlbInferredFillPrimitive);
+        run("glb fill with high source index validates (cap-local)", testGlbFillWithHighSourceIndexValidates);
+        run("glb corrupt fill index rejected natively", testGlbCorruptFillIndexRejected);
         run("glb output is byte-identical when written twice", testGlbDeterministic);
         run("glb refuses invalid export inputs", testGlbRejectsInvalidInput);
         run("glb BIN chunk padding", testGlbBinPadding);
+        run("glb non-exact float bounds validate (W68)", testGlbNonExactBoundsValidate);
+        run("glb 1-ULP extremum tampering rejected (W68)", testGlbExtremaTamperRejected);
+        run("glb FLT_MAX and tiny bounds validate (W68)", testGlbExtremeBoundsValidate);
+        run("glb malformed extrema rejected (W68)", testGlbMalformedExtremaRejected);
+        run("glb index width follows referenced maximum (W94)", testGlbIndexWidthReferencedMaximum);
+        run("glb reserved UINT16 rejected first and late (W94)", testGlbReservedUint16Rejected);
+        run("glb reserved UINT32 maximum rejected (W94)", testGlbReservedUint32Rejected);
+        run("glb index component types agree validator/reader (W94)", testGlbIndexComponentTypeAgreement);
+        run("glb wide indices with inferred fill (W94)", testGlbWideIndicesWithInferredFill);
+        run("glb malformed primary index counts (W96)", testGlbMalformedPrimaryCounts);
+        run("glb summed winding at slot 63 (W96)", testGlbWindingSlot63);
+        run("glb summed winding at slot 64 (W96)", testGlbWindingSlot64);
+        run("glb summed winding at last slot (W96)", testGlbWindingLastSlot);
+        run("glb majority-only legacy face validates (W96)", testGlbMajorityOnlyValidates);
+        run("glb majority-only late face counted (W96)", testGlbMajorityOnlyLateCounted);
+        run("glb passing one-negative face not counted (W96)", testGlbPassingOneNegativeNotCounted);
+        run("glb summed failure still counts majority-only (W96)", testGlbSumFailureStillCountsMajorityOnly);
+        run("glb degenerate late face skipped (W96)", testGlbDegenerateLateSkipped);
         run("corruption: bad magic", testGlbBadMagic);
         run("corruption: JSON chunk not padded", testGlbUnpaddedJson);
         run("corruption: accessor overflows its bufferView", testGlbAccessorOverflow);

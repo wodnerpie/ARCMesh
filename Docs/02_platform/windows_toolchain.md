@@ -25,6 +25,27 @@ ninja --version
 
 If the installed tools are missing from `PATH`, invoke the oneAPI setup script in the same `cmd.exe` session that will run the build. A child process started from PowerShell cannot change its parent's environment. Log `icx-cl --version`, `icpx --version` when available and `sycl-ls` output. Check Windows GPU driver, WDDM version, RAM and CPU, disk free space. Pin versions in `environment.lock.json` including exact DLL locations, compiler flags, dependency commit hashes, GPU PCI identity, OS build, driver and feature probe outputs.
 
+## Installed toolkit inventory (read-only check, 2026-12-03)
+
+Read-only directory/version inspection of `C:\Program Files (x86)\Intel\oneAPI`; no installs or environment changes. Status: **pinned** = verified in [environment.lock.json](../../environment.lock.json); **installed** = present on this host; **candidate** = present but not yet justified by measurement in this repo.
+
+| Component | Installed versions | Status |
+|---|---|---|
+| DPC++/C++ compiler `icx-cl` | 2024.2, 2026.1 | **pinned** 2026.1.0 build 20260617; 2026.2 compiler improvements are not in the pinned 2026.1 |
+| oneMKL (incl. `mkl_sycl_*` SYCL BLAS/DNN-adjacent libs) | 2024.2, 2026.1 (20260100) | pinned 2026.1; GPU paths candidate-only until per-op support is measured |
+| oneDNN | 2024.2 (3.5.0), 2026.0 (3.11.2) | installed standalone; **not part of the 2026.1 unified kit on this host** (no `dnnl/2026.1`); T004-proven for audited shapes only |
+| oneDPL | 2022.13, 2022.6 | installed; candidate for SYCL device-policy algorithms and host algorithms |
+| Intel IPP | 2021.12, 2026.0 | installed; candidate for CPU image preprocessing |
+| oneTBB | 2021.13, 2023.1 (tbb12) | installed; host threading |
+| oneMath | — | not installed; do not assume |
+| VTune Profiler | 2026.2.0 build 632324 | installed; Windows/Arc GPU metrics only where driver/toolkit support is verified, else SYCL events |
+| Intel PTI / unitrace | PTI 1.0 | `pti_view-1.dll` present; no `unitrace.exe` found in this installation |
+| Advisor | 2026.0.0 build 616522 | standalone since 2026.0 per the [official 2026 toolkit release notes](https://www.intel.com/content/www/us/en/developer/articles/release-notes/oneapi-toolkit/2026.html); not required for the current gates |
+| Debugger (GDB-oneapi) | 2024.2 | installed; debug aid only |
+| ocloc | 2024.2, 2026.1 | pinned 2026.1; used for the T003 XMX disassembly evidence |
+| dpcpp-ct | 2024.2 | installed; unused, code is native |
+| 2026.1 unified kit metapackage | compiler, oneMKL, ocloc, deep-learning-essentials, oneapi-toolkit | pinned; note oneDNN/VTune/Advisor/PTI are separate installs on this host |
+
 ## GPU smoke check
 
 From the configured `cmd.exe` prompt, build the `windows-relwithdebinfo` preset and run:

@@ -16,15 +16,15 @@
 // block and their backward closure scatters in the opposite direction. That is a
 // decision, not a shortcut: every kernel then takes (const float*, Shape) and
 // writes a contiguous (float*, Shape), which is exactly what a SYCL kernel wants
-// after T035. A strided input would have to be materialised before any device
+// in the T036 device runtime. A strided input would have to be materialised before any device
 // pass anyway, and supporting strides in every op is where a tensor library
 // spends most of its complexity.
 //
 // Element type is float32 only. The training contract in
 // Docs/04_learning/native_training.md keeps FP32 master weights, gradients,
 // optimizer moments and reductions, including with mixed-precision activations,
-// so a second dtype is not needed for T030. Half or bfloat16 storage, if T035
-// wants it, is a storage variant behind the same shape contract - not a template
+// so a second dtype is not needed for T030. Half or bfloat16 storage, if the T036
+// device runtime wants it, is a storage variant behind the same shape contract - not a template
 // parameter threaded through every kernel.
 //
 // Graph. Each op allocates exactly one result node. A node records its input
@@ -66,8 +66,9 @@
 // Deliberately left out of T030: strided views, in-place arithmetic, gather or
 // index_select, pooling/resize, bilinear sampling, correlation, transposed
 // convolution, mixed precision, graph capture and every device path. T031-T034
-// add ops as they need them; T035 replaces the loop bodies with SYCL kernels
-// behind these same shape contracts, and the host graph stays host-only.
+// add ops as they need them; the T036 device runtime replaces the loop bodies
+// with SYCL kernels behind these same shape contracts, and the host graph stays
+// host-only.
 
 #include <cstddef>
 #include <cstdint>

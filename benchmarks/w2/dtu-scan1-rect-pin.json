@@ -1,0 +1,66 @@
+{
+ "fixture": "E:/AI/ARCMesh\\data/dtu-mvs-scan1-rect-w2dev",
+ "images": "Rectified/scan1/rect_XXX_3_r5000.png for views [1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45]",
+ "poses": "same pos_*.txt as the provisional Cleaned fixture; cx_file = cx_matlab - 0.5 correction applied (old fixture had +0.5 px bias, kept as provisional evidence)",
+ "convention_derivation": "KNOWN MATH: the stereo sweep unprojects INTEGER pixel coords, not x+0.5 - src/geometry/sweep.cpp:211 unproject(reference, patch.x, patch.y, depth) and src/gpu/sweep.cpp:247 unprojectDevice(..., x, y, ...) both pass integer x,y; unproject() uses u = fx*X/Z + cx directly (camera.cpp:184). Repo import subtracts 0.5 from the file principal point (colmap/model.cpp:136), so the sweep projects x = fx*X/Z + cx_file - 0.5. CONDITIONAL ASSUMPTION: the DTU pos_*.txt matrices use one-based pixel centres (MATLAB imread convention, as the official evaluation code indexes images with P directly); then 0-based index x = u_matlab - 1 and cx_file = cx_matlab - 0.5 makes the exported model reproduce P exactly. The one-based origin is the dataset's documented convention, NOT proven by reprojection alone; if it were 0-based the residual would be exactly 1 px in cx/cy.",
+ "p_reimport_residual_px": 2.3283064365386963e-10,
+ "skew_px": -0.000248063361198092,
+ "depth_bounds_mm": [
+  345.0597039263788,
+  909.7028558059077
+ ],
+ "projection_check": {
+  "1": {
+   "projected": 14927,
+   "inside": 13060
+  },
+  "5": {
+   "projected": 14927,
+   "inside": 13741
+  },
+  "9": {
+   "projected": 14927,
+   "inside": 14066
+  },
+  "13": {
+   "projected": 14927,
+   "inside": 12745
+  },
+  "17": {
+   "projected": 14927,
+   "inside": 13919
+  },
+  "21": {
+   "projected": 14927,
+   "inside": 13117
+  },
+  "25": {
+   "projected": 14927,
+   "inside": 13639
+  },
+  "29": {
+   "projected": 14927,
+   "inside": 12358
+  },
+  "33": {
+   "projected": 14927,
+   "inside": 13457
+  },
+  "37": {
+   "projected": 14927,
+   "inside": 13164
+  },
+  "41": {
+   "projected": 14927,
+   "inside": 13298
+  },
+  "45": {
+   "projected": 14927,
+   "inside": 13527
+  }
+ },
+ "supervisor_independent_check": "1440 non-central synthetic camera-space points (120 per view, 12 views) projected through the original pos_*.txt matrices vs the exported shared-K PINHOLE + per-view quaternions assuming one-based DTU centres: max residual 0.0023546 full-res px. The 2.3e-10 figure is only the RQ decomposition self-check, not re-import equivalence.",
+ "fixture_hashes": {
+  "model_cameras_txt_sha256": "see git-ignored data/dtu-mvs-scan1-rect-w2dev/model/cameras.txt"
+ }
+}

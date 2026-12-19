@@ -2,6 +2,8 @@
 
 This is the hardware utilization target, not a requirement to use every silicon block at all times. A high-quality engine should saturate whichever unit limits its current operation and leave irrelevant blocks alone. [Intel Xe architecture guide (2025.2)](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2025-2/intel-xe-gpu-architecture.html) lists 64 KB maximum SLM per workgroup for A770; actual usable size and occupancy are queried and measured. [Arc API guide](https://www.intel.com/content/www/us/en/developer/articles/guide/arc-a-series-gaming-api-developer-optimization.html) gives architecture-specific graphics guidance, not a substitute for SYCL benchmarks.
 
+Two policy limits apply when reading this matrix. Specialization is justified by measured end-to-end effect: a kernel that is faster in isolation but moves only about a percent of reconstruction wall time does not earn the complexity or the maintenance cost. And pinned third-party libraries plus CPU references or bootstrap paths are permitted where they are the right tool or where no native replacement has a meaningful benefit — this matrix is not a mandate to re-implement every primitive.
+
 ## Kernel acceptance matrix
 
 | Path | Representative shape/test | Required evidence |

@@ -1,0 +1,308 @@
+{
+  "schema_version": 1,
+  "pinned_utc": "2026-11-30T12:56:53Z",
+  "workstream": "W2 object reconstruction (development fixture pin; not a release cohort)",
+  "capture": {
+    "dataset": "UnCommon Objects in 3D (uCO3D), Liu et al. CVPR 2025",
+    "revision": "56f6662a6aada86f8da7a6087330ba46e7e48dd3",
+    "archive_member": "animal-related_objects/birdhouse/19-55404-77391/rgb_video.mp4",
+    "source_archive": "https://huggingface.co/datasets/facebook/uco3d/resolve/56f6662a6aada86f8da7a6087330ba46e7e48dd3/part_rgb_videos_0001.zip",
+    "license": "CC BY 4.0",
+    "annotations_used": false,
+    "video_sha256": "41ebb3be4534762f76c7a863cadafd38282befebb450fa59be16429683f77548",
+    "frames_dir": "data/t031-uco3d-pilot/dev/frames-dense72",
+    "frame_count": 72,
+    "frame_total_bytes": 29147613,
+    "frame_format": "PNG 8-bit RGB (color type 2)",
+    "image_dims": {
+      "width": 676,
+      "height": 1200
+    },
+    "frame_sha256": {
+      "frame-001.png": "12d9de39e868cce8e172ed7a89d4720be57644e1c95317817cbb582be9afcd13",
+      "frame-002.png": "c65383c7ba1c04a9ef00cb7172bd9da92d142a1ff44a18f26c0b1f24871f476b",
+      "frame-003.png": "a59cd845397cad6c5be8a8e71d3e8d1904a41970384ebb75580cb6d4eaaddf93",
+      "frame-004.png": "90868e084fe873ae441488ac22f2e255289862ec8e43377ee4ec2572bafd78e8",
+      "frame-005.png": "824d5bfb22ad1dbc912c4203ab4d311ffe1df8825f4f92bf437d1eca7b32490f",
+      "frame-006.png": "1daf15f9002567089c0a5df69d791a284c7abe8c4482a7542e057373bc175028",
+      "frame-007.png": "94b091b2ecc2dc9bcc5a3b69e6710ee898b71c29828ac05c4563f2d0546ea1f1",
+      "frame-008.png": "be2421d9f75114e93554297c64a8e7c4874dc656ec71057e1ce6378f45689175",
+      "frame-009.png": "857a19cb617b48115eeecee72433f0f997d31f3d6c5a8831c42e19441a211abe",
+      "frame-010.png": "8fee38271abba29bf5631f3ffc386d46899e35437d024ef06a624696e2129b89",
+      "frame-011.png": "8ef15b42f97fbcc6d74f3e04e9f1cc12ace5774ca0a208d0e7fc2ff3ba336cd3",
+      "frame-012.png": "89ddb70ef4cc22685e52b2836cd9efbb7a2248600765fa50827e502fb583424b",
+      "frame-013.png": "1398b8d987d54b6058e4bfefed57e4e0c66a268f6426a1826d461ed4433eb381",
+      "frame-014.png": "3e0a4805961afdb8b3bb39ad3349cb28ff076ebedc10f445336edfb35f2e8460",
+      "frame-015.png": "24da4592ca0091af0e62f0c52d3171204944e9f5187291fd458a0bc1dba675d6",
+      "frame-016.png": "879184810f8e34af80d5907472a26d3631eead8d956442635654dd0c3988b3cf",
+      "frame-017.png": "4e611545ce651cf5a738a8590311214ebd2316d92f679865af948e4a9950b0d9",
+      "frame-018.png": "e478bfc78fbffe1f83fc13f676561390cb18f8ab3ca817bcba1ebdf4f9f9db4b",
+      "frame-019.png": "83d0fe5977300c8a6b994d4724d86c854231870ae4ffbae1123cf8b18089cede",
+      "frame-020.png": "4752c0e7154092b192eb814ffb818af5d2db100ba449b735ea439e259e730542",
+      "frame-021.png": "73de98b3255e17577fddebfda8a0c114cc9988f9b6d82a32e1e4b58c2545e1ce",
+      "frame-022.png": "de199f399e7aebc90ffd3c862d4e725dd87b1356efce358816b291df44888fc7",
+      "frame-023.png": "2fb14d621d0d955e5ad028fe0c736f297e270fa4e39dee046604aaa02f78e72e",
+      "frame-024.png": "eb1e5d3e41ae9a4fe7dac2efadcf886a639404df7962673bb99887ed0dd4fd70",
+      "frame-025.png": "b7812662748db23602e931fc53d9c3bf1656d96fee37144597e3da7b83572b06",
+      "frame-026.png": "226ea9fb76e3274ea607f4ea189dbc1960c1eb18ec95281156c5a6bd3a735a3c",
+      "frame-027.png": "f17459c213bc2e044b008d416a883570743a75c9e18fa16b1cabb350a5f37ff9",
+      "frame-028.png": "65d174616f5d45f93e3bde89497b117b3cfc0292d8d7d52f24f22cfec5c68e9c",
+      "frame-029.png": "5de8cba9cbb7ab4ba2b7996a5d64f42fdc26dae93ab1453075f64bfbb43d5202",
+      "frame-030.png": "302e905500300179bced11fe9d0d81012839e4629eea2a4d96c498ffd4fde544",
+      "frame-031.png": "1fabaa60e70e22bee315d6c16dfa17eb107ea04cec4db091066d28302b4f5e3b",
+      "frame-032.png": "21593cc3514c28d5acd254b9e99dd9bff46ba8e44b8d5e7db25a45cc72f3473f",
+      "frame-033.png": "052d875e8cc35c1bef0dd393f6142b281d235db711aae9edb4a8e70770120879",
+      "frame-034.png": "6de2d9992be7c3769f19948e9a8ae4a3e812a99178e0bdfe3cd8d12ef640081d",
+      "frame-035.png": "c1ca7e63b91023600a8fa55144500f845625942bd5f89ccc8d3208c3bbf94c42",
+      "frame-036.png": "260808592c844ad1c76132abb6ae27195641d57489551842319e9f3c70837a9a",
+      "frame-037.png": "bcb74a7a3aabc381b89e54e76500724e3e5e6194156480c675a518b39457d16a",
+      "frame-038.png": "9d33ece4f8e367bf538f5e73e33de4522acc718006b932b63e985ccc32c656f6",
+      "frame-039.png": "038f51d853b423354b2a531445954fa130589e777d572abb60b1d5618b9a1000",
+      "frame-040.png": "c16140555709c5924b09c0954eb002cf11b3acc6bf0c2f78ab7195600f5d7cec",
+      "frame-041.png": "6e70d81e6d11a3bda31cdcf2657a2fd845489282112e78effbac937799460959",
+      "frame-042.png": "1eed1ac625460c9ff264cd859d3626880beee121ad8403e2d3f8f41a33e1a0b6",
+      "frame-043.png": "18be4d6972e72082dca77667154f68f45d6e86f47c9d6220ea9e5c8890067648",
+      "frame-044.png": "d9117fef880bf22d51d93852585b62322ae06b33f7e3c9d89d885c83015a9593",
+      "frame-045.png": "25b0ebd78657eeb7b6b8919a62c59b5f933d41c534bf6f18f83861e84d483922",
+      "frame-046.png": "b1160f0849586f799761fc25f913370f6a8a28a87a93f015f9092782aa3b9903",
+      "frame-047.png": "84189ef1be437b3ccec7394726a08b59b1d4b1bb5c0f90f1f986c2607bd2eb50",
+      "frame-048.png": "63f935235a4f5ca132128b9bd5ce8c7d60b36fc0a6a09e42d2d25afcf1a26879",
+      "frame-049.png": "d1a5de9ae53854ea08ee4a69e2f11030608b2c4a708400e4c74479b1bad51b7e",
+      "frame-050.png": "80884e1a59c7ad8858c9e798af229a0e3ba93c74f40bf27e4c269aec3b32bb00",
+      "frame-051.png": "c7dce8a938fa69f5c4768918d3282e4d5646836bc141e09341155825b16c1ab4",
+      "frame-052.png": "664eedf625fc3a6826097794da84acea844be142df3672e490b977c34da614ad",
+      "frame-053.png": "a23bf6189d607b677442f502a9f66632fb94086a5d2521ba24cb88f7ef3108d4",
+      "frame-054.png": "cc6ea3dff80772e16faa03c616ef04004e6012d2638e3830363bd3486d590e7e",
+      "frame-055.png": "325be1156467a081d19abf38f2918db8e153e6763ccee2e5e85b799745e697ae",
+      "frame-056.png": "e7d2944fc622c2c0bb704a01fc3f77cbd49fd9faaf07a00134ccc5d38144a7ab",
+      "frame-057.png": "cf3140ddc8a8a32cc9bb293c11af89e3c36980d0cbd29b12effea1ac885abb4a",
+      "frame-058.png": "a9afe9375d8ebafd780834eab92f3c5a759addebb5dd8da529615b48bee28652",
+      "frame-059.png": "300fe6b1d56ba9be1c6a00ed035a46b4af020911d9591a41cc06a3379a54ad46",
+      "frame-060.png": "934a1be0852eb6850729527969fe648aefe6963043336702726e651407f42b38",
+      "frame-061.png": "15b6d796a050ec10215cd0f02443bd2e84a1a2ff5685a1f45ed293c0e39734e9",
+      "frame-062.png": "0d63bd0616d6097d34bd5999b64615a575ad6406eeff7f14497042df5bf88b09",
+      "frame-063.png": "77ef4ee7626ce68629ff31178474088b45fddf4d066d2402053cf928ee24668a",
+      "frame-064.png": "4d078a56dbc2c60a8c20f55d8528075a966dbedae72e1c5a2b922102fa4656d3",
+      "frame-065.png": "31d87be271b8531e1226e989d1c84ed5b5692543ebf35e9220b43c8b61f3d604",
+      "frame-066.png": "a0dda62710de867e4670cde2962064a44d44ea9ea2803626048d2d537f3f2d11",
+      "frame-067.png": "9ecf855859ce977ef96d31a91003fd81bbf551947e415bf58abadc6348b057aa",
+      "frame-068.png": "a2c2c32cfa8a6a16bea835d0e3b44a269e4b64f68b421c6fd7afce0ba6de8702",
+      "frame-069.png": "b0eacdab75c89e41a904b98472e9bba43804e9ae49d892c09fdc7c50bc6c2ae8",
+      "frame-070.png": "16c79aa84fdaf0bb5b58df8d1705f17db57749cb318813f05eed36acf5e94aff",
+      "frame-071.png": "e33e794c39b3a58bddcf12a2ea29ff7f9cbb40ef5142dbae2b623a91f3ae9cff",
+      "frame-072.png": "8f2fb97d9d7380df9e70c8f8d0041c2e7df9894111b8570d614afb6e762ff520"
+    },
+    "object": "birdhouse (dev clip of the uCO3D pilot used by T031)"
+  },
+  "camera_model": {
+    "dir": "runs/t031-uco3d-denser.GuJ0gH/dev/text",
+    "file_sha256": {
+      "cameras.txt": "0d87a282e2c1a6a9290ceedbd4c51e43f91e83baefef72033aaa6b04cff97b21",
+      "images.txt": "fa4ad49f3b81a64bed0657a399a1c2ef75a1eae4df0eb8c43ab5c716ffe07681",
+      "points3D.txt": "23b877c84ffce1204c8a70c05f3551ae129673db8f278ef2e1457c6488036259"
+    },
+    "cameras": {
+      "1": {
+        "model": "SIMPLE_RADIAL",
+        "width": 676,
+        "height": 1200,
+        "params": [
+          964.3958397679837,
+          338.0,
+          600.0,
+          -0.026149057362303454
+        ]
+      }
+    },
+    "registered_images": 49,
+    "frames_total": 72,
+    "points3D": 2604,
+    "generated_by": "local CPU COLMAP 4.2.1 (.tools/colmap-4.2.1), sequential pairing over the 72 frames, incremental mapper; logs in runs/t031-uco3d-denser.GuJ0gH/dev/*.log",
+    "note": "calibrated poses are a W2 DEVELOPMENT FIXTURE via 'reconstruct --model'; they are not a photos-only release claim (W1 remains open)"
+  },
+  "view_selection": {
+    "rule": "12 of the 49 registered views, greedy farthest-point on camera-center azimuth around the centroid of all 49 (deterministic given the model); the 72-frame video registered 49/72, leaving one 90.9-degree azimuth gap in the model itself",
+    "views": [
+      {
+        "id": 4,
+        "name": "frame-003.png",
+        "azimuth_deg": -56.66,
+        "center": [
+          0.4415,
+          2.9768,
+          -4.3964
+        ]
+      },
+      {
+        "id": 16,
+        "name": "frame-016.png",
+        "azimuth_deg": -94.08,
+        "center": [
+          -2.0925,
+          1.376,
+          -1.3693
+        ]
+      },
+      {
+        "id": 19,
+        "name": "frame-019.png",
+        "azimuth_deg": -74.66,
+        "center": [
+          -1.9561,
+          0.9887,
+          -0.9283
+        ]
+      },
+      {
+        "id": 21,
+        "name": "frame-021.png",
+        "azimuth_deg": -19.8,
+        "center": [
+          -1.7798,
+          0.9432,
+          -0.7181
+        ]
+      },
+      {
+        "id": 25,
+        "name": "frame-025.png",
+        "azimuth_deg": -133.49,
+        "center": [
+          -2.2768,
+          1.0389,
+          -0.8748
+        ]
+      },
+      {
+        "id": 26,
+        "name": "frame-026.png",
+        "azimuth_deg": -161.79,
+        "center": [
+          -2.5256,
+          0.9402,
+          -0.7846
+        ]
+      },
+      {
+        "id": 29,
+        "name": "frame-029.png",
+        "azimuth_deg": -175.73,
+        "center": [
+          -2.6236,
+          0.9296,
+          -0.6683
+        ]
+      },
+      {
+        "id": 30,
+        "name": "frame-030.png",
+        "azimuth_deg": 170.99,
+        "center": [
+          -2.7793,
+          0.8541,
+          -0.5074
+        ]
+      },
+      {
+        "id": 33,
+        "name": "frame-033.png",
+        "azimuth_deg": 153.29,
+        "center": [
+          -3.0144,
+          0.7753,
+          -0.1341
+        ]
+      },
+      {
+        "id": 39,
+        "name": "frame-039.png",
+        "azimuth_deg": 129.02,
+        "center": [
+          -3.6643,
+          -0.3014,
+          1.3807
+        ]
+      },
+      {
+        "id": 43,
+        "name": "frame-044.png",
+        "azimuth_deg": 104.91,
+        "center": [
+          -2.9332,
+          -1.5265,
+          2.733
+        ]
+      },
+      {
+        "id": 48,
+        "name": "frame-048.png",
+        "azimuth_deg": 77.84,
+        "center": [
+          -1.0717,
+          -2.7038,
+          3.8665
+        ]
+      }
+    ],
+    "max_azimuth_gap_deg": 97.64,
+    "orbit_radius_mean": 2.1476
+  },
+  "conventions": {
+    "crop_roi": "none: full 676x1200 frame; no masks at this development seam (normal inference requires photos + camera geometry only)",
+    "working_scale": 0.25,
+    "working_dims": "169x300",
+    "voxel": "derived by the two-pixel rule at the working focal, measured against the 350000-block ceiling (coarsened + warning if over); an explicit --voxel is honoured as given",
+    "depth_range": "per reference view from its sparse COLMAP tracks unless --depth-min/--depth-max given",
+    "units": "COLMAP model units are unitless; the export sets metricScale=false and claims no metres"
+  },
+  "baseline_config": {
+    "command": "arcmesh.exe reconstruct --model runs/t031-uco3d-denser.GuJ0gH/dev/text --images data/t031-uco3d-pilot/dev/frames-dense72 --run <fresh run dir> --views <pinned 12 ids> --scale 0.25 --planes 64 --patch 2 --min-support 1 --sources-per-view 2 --voxel 0 --atlas 1024 --gutter 4 --texels-per-unit 0 --budget-seconds 1200 --budget-memory-mib 12288 --freeze <baseline json> --json",
+    "views": [
+      4,
+      16,
+      19,
+      21,
+      25,
+      26,
+      29,
+      30,
+      33,
+      39,
+      43,
+      48
+    ],
+    "planes": 64,
+    "patch": 2,
+    "min_support": 1,
+    "sources_per_view": 2,
+    "scale": 0.25,
+    "voxel": 0,
+    "atlas": 1024,
+    "gutter": 4,
+    "texels_per_unit": 0,
+    "budget_seconds": 1200,
+    "budget_memory_mib": 12288,
+    "build": "windows-relwithdebinfo (arcmesh.exe, RelWithDebInfo, IntelLLVM 2026.1.0)"
+  },
+  "frozen_criteria": [
+    "pipeline ok=true with every stage succeeded; failure reason + next step recorded otherwise",
+    "per-view valid depth fraction and sparse-track check (median/p95/mean-relative) from each depth stage detail",
+    "fusion: voxel plan (requested/derived/used/blocks/coarsened/warning), integrated/surface/free/unknown voxel counts",
+    "mesh audit: vertices, triangles, components, boundary edges, non-manifold edges, misoriented, euler characteristic, signed volume, bounds vs object scale; watertight flag reported, not required",
+    "object/background leakage: component count/size distribution and bounds; texture metrics leakage_fraction, observed texels, no-view texels",
+    "phase times and peak_bytes per stage; total seconds; reproducibility: identical mesh sha256 across a fresh rerun and a resume of the same run dir",
+    "desktop probe during the run: both lanes sufficient coverage, zero taskbar timeouts, zero graphics timeouts; worker stopped on any lane timeout/coverage loss per tools/run_desktop_probe.ps1",
+    "a bounded GPU check of the same object via 'arcmesh sweep --device both' (T013 path) recorded separately"
+  ],
+  "reference_geometry": {
+    "independent_3d_truth": "none local: uCO3D annotations were not downloaded (manifest annotations_used=false) and the local ETH3D fixture is two-view scene eval-only; no independent object geometry is claimed",
+    "proxies_used": [
+      "sparse COLMAP track reprojection (internal consistency, not 3D accuracy)",
+      "multi-view depth support and free-space consistency",
+      "silhouette/contour support via per-view visibility",
+      "mesh topology, components, signed volume, bounds",
+      "analytic T021 reference as correctness anchor only"
+    ],
+    "statement": "photometric or sparse-COLMAP agreement is NOT presented as independent 3D accuracy; RealityCapture parity and full W2 acceptance are NOT claimed on this development capture"
+  }
+}

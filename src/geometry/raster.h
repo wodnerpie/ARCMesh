@@ -20,7 +20,9 @@ namespace arcmesh {
 // image that the baking never saw. It is a z-buffered triangle rasteriser with
 // perspective-correct interpolation, pixel-centre sampling and a top-left fill
 // rule, so a shared edge is covered exactly once and a rendered image does not
-// depend on triangle order.
+// depend on triangle order. Pixel centres are integer camera coordinates
+// (see geometry/camera.h); only normalized atlas texel centres keep the
+// half-texel offset.
 struct RenderedView {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -56,6 +58,14 @@ struct RasterOptions {
 [[nodiscard]] RenderedView renderUntextured(const Mesh& mesh, const Camera& camera,
                                             const RasterOptions& options = {});
 
+// Renders the unit camera-frame surface normal of the winning triangle per
+// covered pixel into rgb (no lighting); depth and coverage are the same as
+// renderUntextured. Consumers that need the actual surface orientation (for
+// instance photometric estimation) must use this rather than decoding the
+// lit normal-shaded render.
+[[nodiscard]] RenderedView renderSurfaceNormals(const Mesh& mesh, const Camera& camera,
+                                                const RasterOptions& options = {});
+
 // Synthetic source rig for the analytic `arcmesh texture` mode.
 //
 // The analytic shapes come from a field, not from images, so that mode has no cameras
@@ -72,6 +82,11 @@ struct SyntheticRigOptions {
     double distanceFactor = 3.0;   // camera distance in bounding radii
     double cellsPerUnit = 16.0;    // checkerboard cells per world unit
     double modulationAmplitude = 0.05; // smooth sinusoidal term added to the board
+    // Opt-in nonrepeating texture: when true, syntheticAlbedo returns a deterministic
+    // world-space hash texture (same cells-per-unit frequency and the same [0.1, 0.9]
+    // contrast span) instead of the periodic checkerboard. Default false keeps the
+    // checker bytes of every existing capture unchanged.
+    bool nonrepeatingTexture = false;
 };
 
 // The two axes of the mesh bounding box with the largest extent, ties broken by the
@@ -81,7 +96,10 @@ struct SyntheticRigOptions {
 
 // Linear-light albedo at a world point: a checkerboard of options.cellsPerUnit cells
 // per unit on the two axes, 0.05 to 0.95, modulated by a smooth diagonal sinusoid so a
-// sampled image also carries a low-frequency gradient.
+// sampled image also carries a low-frequency gradient. With
+// options.nonrepeatingTexture the albedo is instead a deterministic hash of the 3D
+// integer cell at cellsPerUnit, mapped to [0.1, 0.9] - nonrepeating in world space and
+// stable across views because it depends only on the world point.
 [[nodiscard]] double syntheticAlbedo(const Vec3& world, std::array<std::uint8_t, 2> axes,
                                      const SyntheticRigOptions& options = {});
 

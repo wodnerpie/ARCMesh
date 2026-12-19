@@ -1,0 +1,31 @@
+{
+  "note": "Sim(3) evaluation seam: python fit in tools/score_dtu_mesh.py replicates tools/sfm_score.cpp Umeyama/Horn fit exactly (scale identical to printed precision); self-test PASS; reference poses are offline evaluation only",
+  "fits": {
+    "scan1": {
+      "python_fit": {
+        "scale": 335.0088912337148,
+        "center_residual_max": 7.784450844241621,
+        "n_cameras": 12
+      },
+      "w1_scorer_sfm_score": {
+        "scale": 335.0088912,
+        "pass": true,
+        "center_err_rel_max": 0.008809202412
+      },
+      "scale_abs_diff": 3.371479806446587e-08
+    },
+    "scan6": {
+      "python_fit": {
+        "scale": 270.1507616770911,
+        "center_residual_max": 5.792086914367982,
+        "n_cameras": 12
+      },
+      "w1_scorer_sfm_score": {
+        "scale": 270.1507617,
+        "pass": true,
+        "center_err_rel_max": 0.006554562042
+      },
+      "scale_abs_diff": 2.2908864139026264e-08
+    }
+  }
+}

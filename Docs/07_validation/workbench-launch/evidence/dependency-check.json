@@ -1,0 +1,137 @@
+{
+  "workbench": "D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe",
+  "cli": "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe",
+  "strict_runtime": true,
+  "allow_unpinned_hash": false,
+  "clean_env": true,
+  "oneapi_candidates_tried": [
+    {
+      "dir": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+      "exists": true,
+      "dlls_present": {
+        "libmmd.dll": true,
+        "sycl9.dll": true,
+        "svml_dispmd.dll": true,
+        "ur_win_proxy_loader.dll": true
+      },
+      "complete": true
+    }
+  ],
+  "oneapi_bin": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+  "workbench_sha256": "7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159",
+  "workbench_expected_sha256": "7abe75148a4beabe84537e9472d3aa3628aff434df2cc876769700757b298159",
+  "cli_sha256": "5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3",
+  "cli_expected_sha256": "5323b6c8cc90ba3752290287c5a3602e0b681f3c0d4fe1e6ab41ffe16bd401b3",
+  "runtime_dlls": {
+    "libmmd.dll": {
+      "path": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\libmmd.dll",
+      "sha256": "1529f6b0066827fb01137cc37af1f6f5dea0aa203b5491770bbc05e85a61b794",
+      "matches_observed_pin": true
+    },
+    "sycl9.dll": {
+      "path": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\sycl9.dll",
+      "sha256": "3a498099c4fdaacb460df5a6a60c529c12d68e3b530c4885be053ee21b0d7edb",
+      "matches_observed_pin": true
+    },
+    "svml_dispmd.dll": {
+      "path": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\svml_dispmd.dll",
+      "sha256": "fa4996dd2e161941624386b77cde70b414ffe9d3e7f2009cdc8f6833cea45fbe",
+      "matches_observed_pin": true
+    },
+    "ur_win_proxy_loader.dll": {
+      "path": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\ur_win_proxy_loader.dll",
+      "sha256": "55c47c18c3b40c532f870a9f326d7ba776617dbd111927ba8289ed4e235e5a36",
+      "matches_observed_pin": true
+    }
+  },
+  "workbench_closure": {
+    "exe": "D:\\ARCMesh\\workbench-photos-success-20261217\\build\\arcmesh_workbench.exe",
+    "search_dirs": [
+      "D:\\ARCMesh\\workbench-photos-success-20261217\\build",
+      "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final",
+      "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+      "E:\\AI\\ARCMesh\\.tools\\opencv-4.10.0\\opencv\\build\\x64\\vc16\\bin",
+      "C:\\WINDOWS\\System32"
+    ],
+    "resolved": {
+      "bcrypt.dll": "C:\\WINDOWS\\System32\\bcrypt.dll",
+      "GDI32.dll": "C:\\WINDOWS\\System32\\gdi32.dll",
+      "KERNEL32.dll": "C:\\WINDOWS\\System32\\kernel32.dll",
+      "libmmd.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\libmmd.dll",
+      "MSVCP140.dll": "C:\\WINDOWS\\System32\\msvcp140.dll",
+      "ole32.dll": "C:\\WINDOWS\\System32\\ole32.dll",
+      "SHELL32.dll": "C:\\WINDOWS\\System32\\shell32.dll",
+      "USER32.dll": "C:\\WINDOWS\\System32\\user32.dll",
+      "VCRUNTIME140.dll": "C:\\WINDOWS\\System32\\vcruntime140.dll",
+      "VCRUNTIME140_1.dll": "C:\\WINDOWS\\System32\\vcruntime140_1.dll"
+    },
+    "api_set_os_resolved": [
+      "api-ms-win-crt-convert-l1-1-0.dll",
+      "api-ms-win-crt-environment-l1-1-0.dll",
+      "api-ms-win-crt-filesystem-l1-1-0.dll",
+      "api-ms-win-crt-heap-l1-1-0.dll",
+      "api-ms-win-crt-locale-l1-1-0.dll",
+      "api-ms-win-crt-math-l1-1-0.dll",
+      "api-ms-win-crt-runtime-l1-1-0.dll",
+      "api-ms-win-crt-stdio-l1-1-0.dll",
+      "api-ms-win-crt-string-l1-1-0.dll",
+      "api-ms-win-crt-time-l1-1-0.dll"
+    ],
+    "missing": []
+  },
+  "cli_closure": {
+    "exe": "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\arcmesh.exe",
+    "search_dirs": [
+      "D:\\ARCMesh\\workbench-photos-success-20261217\\build",
+      "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final",
+      "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin",
+      "E:\\AI\\ARCMesh\\.tools\\opencv-4.10.0\\opencv\\build\\x64\\vc16\\bin",
+      "C:\\WINDOWS\\System32"
+    ],
+    "resolved": {
+      "ADVAPI32.dll": "C:\\WINDOWS\\System32\\advapi32.dll",
+      "bcrypt.dll": "C:\\WINDOWS\\System32\\bcrypt.dll",
+      "COMDLG32.dll": "C:\\WINDOWS\\System32\\comdlg32.dll",
+      "CONCRT140.dll": "C:\\WINDOWS\\System32\\concrt140.dll",
+      "dxgi.dll": "C:\\WINDOWS\\System32\\dxgi.dll",
+      "GDI32.dll": "C:\\WINDOWS\\System32\\gdi32.dll",
+      "KERNEL32.dll": "C:\\WINDOWS\\System32\\kernel32.dll",
+      "libmmd.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\libmmd.dll",
+      "MF.dll": "C:\\WINDOWS\\System32\\mf.dll",
+      "MFPlat.DLL": "C:\\WINDOWS\\System32\\mfplat.dll",
+      "MFReadWrite.dll": "C:\\WINDOWS\\System32\\mfreadwrite.dll",
+      "MSVCP140.dll": "C:\\WINDOWS\\System32\\msvcp140.dll",
+      "ole32.dll": "C:\\WINDOWS\\System32\\ole32.dll",
+      "OLEAUT32.dll": "C:\\WINDOWS\\System32\\oleaut32.dll",
+      "opencv_world4100.dll": "D:\\ARCMesh\\photos-lighting-20261216-v1\\build-final\\opencv_world4100.dll",
+      "SHLWAPI.dll": "C:\\WINDOWS\\System32\\shlwapi.dll",
+      "svml_dispmd.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\svml_dispmd.dll",
+      "sycl9.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\sycl9.dll",
+      "ur_win_proxy_loader.dll": "C:\\Program Files (x86)\\Intel\\oneAPI\\2026.1\\bin\\ur_win_proxy_loader.dll",
+      "USER32.dll": "C:\\WINDOWS\\System32\\user32.dll",
+      "VCRUNTIME140.dll": "C:\\WINDOWS\\System32\\vcruntime140.dll",
+      "VCRUNTIME140_1.dll": "C:\\WINDOWS\\System32\\vcruntime140_1.dll",
+      "WS2_32.dll": "C:\\WINDOWS\\System32\\ws2_32.dll"
+    },
+    "api_set_os_resolved": [
+      "api-ms-win-crt-convert-l1-1-0.dll",
+      "api-ms-win-crt-environment-l1-1-0.dll",
+      "api-ms-win-crt-filesystem-l1-1-0.dll",
+      "api-ms-win-crt-heap-l1-1-0.dll",
+      "api-ms-win-crt-locale-l1-1-0.dll",
+      "api-ms-win-crt-math-l1-1-0.dll",
+      "api-ms-win-crt-runtime-l1-1-0.dll",
+      "api-ms-win-crt-stdio-l1-1-0.dll",
+      "api-ms-win-crt-string-l1-1-0.dll",
+      "api-ms-win-crt-time-l1-1-0.dll",
+      "api-ms-win-crt-utility-l1-1-0.dll"
+    ],
+    "missing": []
+  },
+  "problems": [],
+  "notes": [],
+  "ok": true,
+  "opencv_bin": "E:\\AI\\ARCMesh\\.tools\\opencv-4.10.0\\opencv\\build\\x64\\vc16\\bin",
+  "opencv_bin_exists": true,
+  "opencv_dll_beside_cli": true
+}

@@ -365,6 +365,638 @@ bool hasIccProfile(std::span<const std::uint8_t> bytes)
     return tiffHasTag(bytes, 34675);
 }
 
+// ---------------------------------------------------------------------------------------
+// Strict container validation.
+//
+// WIC's PNG and JPEG decoders tolerate truncated files: missing IDAT data
+// and missing scan rows are filled, CopyPixels succeeds, and downstream
+// stages publish a GLB built partly from invented pixels. That is exactly
+// the failure a 1,000-byte truncation of a capture PNG produced in the
+// shipped workflow. So the container must prove its own completeness
+// before WIC sees it: every PNG chunk length and CRC, a terminating IEND,
+// and a zlib stream that inflates to exactly the byte count the IHDR
+// geometry implies (Adler-32 verified, final block reached, stream ending
+// flush with the last IDAT byte); for JPEG, a marker walk whose entropy
+// scans terminate at the next marker and end in EOI. Errors name the file
+// and the structural defect so the fix (re-copy/re-export the image) is
+// actionable.
+
+[[noreturn]] void failContainer(const std::filesystem::path& path, const std::string& problem)
+{
+    throw std::runtime_error("Invalid image " + path.generic_string() + ": " + problem +
+                             "; re-copy or re-export the image file complete, then run again");
+}
+
+std::uint32_t pngChunkCrc(std::span<const std::uint8_t> bytes)
+{
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (const std::uint8_t byte : bytes) {
+        crc ^= byte;
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc & 1u) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+        }
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+std::string chunkName(std::span<const std::uint8_t> type)
+{
+    std::string name;
+    for (const std::uint8_t byte : type) {
+        name.push_back(byte >= 32 && byte < 127 ? static_cast<char>(byte) : '?');
+    }
+    return name;
+}
+
+// Bit reader and canonical-Huffman decoder for the IDAT zlib stream. The
+// output is materialised because LZ77 distance copies read it back; the
+// caller has already bounded its exact size from the IHDR geometry.
+class InflateReader {
+public:
+    explicit InflateReader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
+
+    [[nodiscard]] std::size_t bytePosition() const { return bitPosition_ / 8; }
+    [[nodiscard]] bool atEnd() const { return bitPosition_ >= bytes_.size() * 8; }
+
+    void alignToByte() { bitPosition_ = (bitPosition_ + 7) / 8 * 8; }
+
+    [[nodiscard]] std::uint32_t bits(std::uint32_t count)
+    {
+        std::uint32_t value = 0;
+        for (std::uint32_t index = 0; index < count; ++index) {
+            value |= bit() << index;
+        }
+        return value;
+    }
+
+    [[nodiscard]] std::uint8_t byteAt(std::size_t index) const { return bytes_[index]; }
+    [[nodiscard]] std::size_t size() const { return bytes_.size(); }
+
+private:
+    [[nodiscard]] std::uint32_t bit()
+    {
+        if (atEnd()) {
+            overflow_ = true;
+            return 0;
+        }
+        const std::uint32_t value =
+            static_cast<std::uint32_t>((bytes_[bitPosition_ / 8] >> (bitPosition_ % 8)) & 1u);
+        ++bitPosition_;
+        return value;
+    }
+
+public:
+    bool overflow() const { return overflow_; }
+
+private:
+    std::span<const std::uint8_t> bytes_;
+    std::size_t bitPosition_ = 0;
+    bool overflow_ = false;
+};
+
+struct HuffmanCode {
+    std::array<std::uint16_t, 16> counts{};
+    std::vector<std::uint16_t> symbols;
+};
+
+bool buildHuffman(const std::vector<std::uint8_t>& lengths, HuffmanCode& code)
+{
+    code.counts.fill(0);
+    std::size_t total = 0;
+    for (const std::uint8_t length : lengths) {
+        if (length > 15) {
+            return false;
+        }
+        code.counts[length] = static_cast<std::uint16_t>(code.counts[length] + 1);
+        if (length != 0) {
+            ++total;
+        }
+    }
+    code.counts[0] = 0;
+    // Over-subscription check (the Kraft sum must never go negative).
+    std::int32_t left = 1;
+    for (std::size_t length = 1; length <= 15; ++length) {
+        left <<= 1;
+        left -= code.counts[length];
+        if (left < 0) {
+            return false;
+        }
+    }
+    std::array<std::uint16_t, 16> offsets{};
+    for (std::size_t length = 1; length < 15; ++length) {
+        offsets[length + 1] = static_cast<std::uint16_t>(offsets[length] + code.counts[length]);
+    }
+    code.symbols.assign(total, 0);
+    for (std::size_t symbol = 0; symbol < lengths.size(); ++symbol) {
+        if (lengths[symbol] != 0) {
+            code.symbols[offsets[lengths[symbol]]++] = static_cast<std::uint16_t>(symbol);
+        }
+    }
+    return true;
+}
+
+std::int32_t decodeSymbol(InflateReader& reader, const HuffmanCode& code)
+{
+    std::int32_t value = 0;
+    std::int32_t first = 0;
+    std::size_t index = 0;
+    for (std::size_t length = 1; length <= 15; ++length) {
+        value |= static_cast<std::int32_t>(reader.bits(1));
+        const std::int32_t count = code.counts[length];
+        if (value - first < count) {
+            return code.symbols[index + static_cast<std::size_t>(value - first)];
+        }
+        index += static_cast<std::size_t>(count);
+        first = (first + count) << 1;
+        value <<= 1;
+    }
+    return -1;
+}
+
+void inflateZlibStrict(std::span<const std::uint8_t> stream, std::uint64_t expectedBytes,
+                       const std::filesystem::path& path)
+{
+    const auto fail = [&](const std::string& problem) -> void {
+        failContainer(path, "PNG IDAT zlib stream: " + problem);
+    };
+    if (stream.size() < 2 + 4) {
+        fail("the stream is shorter than a zlib header and Adler-32 trailer");
+    }
+    const std::uint8_t cmf = stream[0];
+    const std::uint8_t flg = stream[1];
+    if ((cmf & 0x0Fu) != 8 || (cmf >> 4) > 7) {
+        fail("the zlib header method/window is not deflate");
+    }
+    if ((static_cast<std::uint32_t>(cmf) * 256 + flg) % 31 != 0) {
+        fail("the zlib header check bits do not match");
+    }
+    if ((flg & 0x20u) != 0) {
+        fail("the zlib stream needs a preset dictionary, which PNG does not use");
+    }
+
+    InflateReader reader(stream);
+    (void)reader.bits(16); // header consumed above
+
+    std::vector<std::uint8_t> out;
+    out.reserve(static_cast<std::size_t>(std::min<std::uint64_t>(expectedBytes, 1u << 26)));
+    std::uint64_t adlerA = 1;
+    std::uint64_t adlerB = 0;
+    std::uint64_t sinceMod = 0;
+    const auto emit = [&](std::uint8_t byte) {
+        out.push_back(byte);
+        adlerA += byte;
+        adlerB += adlerA;
+        if (++sinceMod == 5552) {
+            adlerA %= 65521;
+            adlerB %= 65521;
+            sinceMod = 0;
+        }
+        if (out.size() > expectedBytes) {
+            fail("the stream decompresses to more bytes than the IHDR geometry implies (" +
+                 std::to_string(expectedBytes) + ")");
+        }
+    };
+    const auto overflowed = [&]() { return reader.overflow(); };
+
+    static constexpr std::uint16_t kLengthBase[] = {
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+    static constexpr std::uint8_t kLengthExtra[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1,
+                                                    2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+    static constexpr std::uint16_t kDistanceBase[] = {
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+    static constexpr std::uint8_t kDistanceExtra[] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+                                                      7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+
+    bool finalBlock = false;
+    while (!finalBlock) {
+        finalBlock = (reader.bits(1) & 1u) != 0;
+        const std::uint32_t type = reader.bits(2);
+        if (overflowed()) {
+            fail("the stream ends inside a block header");
+        }
+        if (type == 0) {
+            reader.alignToByte();
+            const std::size_t at = reader.bytePosition();
+            if (at + 4 > reader.size()) {
+                fail("a stored block runs past the end of the stream");
+            }
+            const std::uint32_t length =
+                static_cast<std::uint32_t>(reader.byteAt(at)) |
+                (static_cast<std::uint32_t>(reader.byteAt(at + 1)) << 8);
+            const std::uint32_t inverse =
+                static_cast<std::uint32_t>(reader.byteAt(at + 2)) |
+                (static_cast<std::uint32_t>(reader.byteAt(at + 3)) << 8);
+            if ((length ^ inverse) != 0xFFFFu) {
+                fail("a stored block length does not match its complement");
+            }
+            if (at + 4 + length > reader.size()) {
+                fail("a stored block declares " + std::to_string(length) +
+                     " bytes but the stream ends early");
+            }
+            for (std::uint32_t index = 0; index < length; ++index) {
+                emit(reader.byteAt(at + 4 + index));
+            }
+            // Advance the bit reader past the stored bytes.
+            const std::size_t consumed = (at + 4 + length) * 8;
+            while (reader.bytePosition() * 8 < consumed) {
+                (void)reader.bits(8);
+            }
+            continue;
+        }
+        if (type == 3) {
+            fail("the block type is reserved");
+        }
+        HuffmanCode literalCode;
+        HuffmanCode distanceCode;
+        if (type == 1) {
+            std::vector<std::uint8_t> literalLengths(288);
+            for (std::size_t symbol = 0; symbol < 288; ++symbol) {
+                literalLengths[symbol] = static_cast<std::uint8_t>(
+                    symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8);
+            }
+            if (!buildHuffman(literalLengths, literalCode) ||
+                !buildHuffman(std::vector<std::uint8_t>(32, 5), distanceCode)) {
+                fail("the fixed Huffman codes are oversubscribed");
+            }
+        } else {
+            const std::uint32_t literalCount = reader.bits(5) + 257;
+            const std::uint32_t distanceCount = reader.bits(5) + 1;
+            const std::uint32_t codeLengthCount = reader.bits(4) + 4;
+            static constexpr std::size_t kOrder[] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+            std::vector<std::uint8_t> codeLengths(19, 0);
+            for (std::uint32_t index = 0; index < codeLengthCount; ++index) {
+                codeLengths[kOrder[index]] = static_cast<std::uint8_t>(reader.bits(3));
+            }
+            HuffmanCode codeLengthCode;
+            if (!buildHuffman(codeLengths, codeLengthCode)) {
+                fail("the dynamic Huffman code lengths are oversubscribed");
+            }
+            std::vector<std::uint8_t> lengths(literalCount + distanceCount, 0);
+            std::size_t filled = 0;
+            while (filled < lengths.size()) {
+                const std::int32_t symbol = decodeSymbol(reader, codeLengthCode);
+                if (overflowed() || symbol < 0) {
+                    fail("the dynamic Huffman code lengths run past the end of the stream");
+                }
+                if (symbol < 16) {
+                    lengths[filled++] = static_cast<std::uint8_t>(symbol);
+                } else if (symbol == 16) {
+                    if (filled == 0) {
+                        fail("a repeat code has no previous length to copy");
+                    }
+                    const std::uint8_t previous = lengths[filled - 1];
+                    const std::size_t repeat = 3 + reader.bits(2);
+                    if (filled + repeat > lengths.size()) {
+                        fail("a length repeat overruns the code length table");
+                    }
+                    for (std::size_t index = 0; index < repeat; ++index) {
+                        lengths[filled++] = previous;
+                    }
+                } else {
+                    const std::size_t repeat = static_cast<std::size_t>(
+                        symbol == 17 ? 3 + reader.bits(3) : 11 + reader.bits(7));
+                    if (filled + repeat > lengths.size()) {
+                        fail("a zero-length repeat overruns the code length table");
+                    }
+                    filled += repeat; // lengths are zero-initialised
+                }
+            }
+            if (lengths[256] == 0) {
+                fail("the literal/length code has no end-of-block code");
+            }
+            if (!buildHuffman(std::vector<std::uint8_t>(lengths.begin(),
+                                                        lengths.begin() + literalCount),
+                              literalCode) ||
+                !buildHuffman(std::vector<std::uint8_t>(lengths.begin() + literalCount,
+                                                        lengths.end()),
+                              distanceCode)) {
+                fail("the dynamic Huffman codes are oversubscribed");
+            }
+        }
+        for (;;) {
+            const std::int32_t symbol = decodeSymbol(reader, literalCode);
+            if (overflowed() || symbol < 0) {
+                fail("the compressed data runs past the end of the stream (no end-of-block code)");
+            }
+            if (symbol < 256) {
+                emit(static_cast<std::uint8_t>(symbol));
+            } else if (symbol == 256) {
+                break;
+            } else {
+                const std::size_t slot = static_cast<std::size_t>(symbol - 257);
+                if (slot >= 29) {
+                    fail("a length symbol is out of range");
+                }
+                const std::uint32_t length =
+                    kLengthBase[slot] + reader.bits(kLengthExtra[slot]);
+                const std::int32_t distanceSymbol = decodeSymbol(reader, distanceCode);
+                if (overflowed() || distanceSymbol < 0 || distanceSymbol >= 30) {
+                    fail("a distance symbol is out of range or the stream ends early");
+                }
+                const std::uint32_t distance = kDistanceBase[distanceSymbol] +
+                                               reader.bits(kDistanceExtra[distanceSymbol]);
+                if (distance > out.size()) {
+                    fail("a distance copy reaches before the start of the output");
+                }
+                for (std::uint32_t index = 0; index < length; ++index) {
+                    emit(out[out.size() - distance]);
+                }
+            }
+        }
+    }
+
+    reader.alignToByte();
+    const std::size_t at = reader.bytePosition();
+    if (at + 4 > reader.size()) {
+        fail("the stream ends before its Adler-32 trailer");
+    }
+    if (at + 4 != reader.size()) {
+        fail("the zlib stream has " + std::to_string(reader.size() - at - 4) +
+             " trailing bytes after its Adler-32 trailer");
+    }
+    const std::uint32_t storedAdler = (static_cast<std::uint32_t>(reader.byteAt(at)) << 24) |
+                                      (static_cast<std::uint32_t>(reader.byteAt(at + 1)) << 16) |
+                                      (static_cast<std::uint32_t>(reader.byteAt(at + 2)) << 8) |
+                                      reader.byteAt(at + 3);
+    const std::uint32_t computedAdler =
+        static_cast<std::uint32_t>(((adlerB % 65521) << 16) | (adlerA % 65521));
+    if (storedAdler != computedAdler) {
+        fail("the Adler-32 checksum does not match the decompressed data");
+    }
+    if (out.size() != expectedBytes) {
+        fail("the stream decompresses to " + std::to_string(out.size()) +
+             " bytes but the IHDR geometry implies " + std::to_string(expectedBytes));
+    }
+}
+
+std::uint64_t pngExpectedDecompressedBytes(std::uint32_t width, std::uint32_t height,
+                                           std::uint32_t bitsPerPixel, std::uint32_t interlace,
+                                           const std::filesystem::path& path)
+{
+    constexpr std::uint64_t kCap = 1ull << 32; // 4 GiB of raw scanlines is beyond any capture
+    const auto multiplyCapped = [&](std::uint64_t a, std::uint64_t b) {
+        if (a != 0 && b > kCap / a) {
+            failContainer(path, "the IHDR dimensions imply an implausible decompressed size");
+        }
+        return a * b;
+    };
+    const auto rowBytes = [&](std::uint64_t pixels) {
+        return (multiplyCapped(pixels, bitsPerPixel) + 7) / 8;
+    };
+    std::uint64_t total = 0;
+    const auto addPass = [&](std::uint64_t passWidth, std::uint64_t passHeight) {
+        if (passWidth == 0 || passHeight == 0) {
+            return;
+        }
+        const std::uint64_t pass = multiplyCapped(passHeight, 1 + rowBytes(passWidth));
+        if (pass > kCap || total > kCap - pass) {
+            failContainer(path, "the IHDR dimensions imply an implausible decompressed size");
+        }
+        total += pass;
+    };
+    if (interlace == 0) {
+        addPass(width, height);
+    } else {
+        static constexpr std::uint32_t kOriginX[] = {0, 4, 0, 2, 0, 1, 0};
+        static constexpr std::uint32_t kOriginY[] = {0, 0, 4, 0, 2, 0, 1};
+        static constexpr std::uint32_t kStepX[] = {8, 8, 4, 4, 2, 2, 1};
+        static constexpr std::uint32_t kStepY[] = {8, 8, 8, 4, 4, 2, 2};
+        for (std::size_t pass = 0; pass < 7; ++pass) {
+            const std::uint64_t passWidth = width > kOriginX[pass]
+                                                ? (width - kOriginX[pass] + kStepX[pass] - 1) / kStepX[pass]
+                                                : 0;
+            const std::uint64_t passHeight = height > kOriginY[pass]
+                                                 ? (height - kOriginY[pass] + kStepY[pass] - 1) / kStepY[pass]
+                                                 : 0;
+            addPass(passWidth, passHeight);
+        }
+    }
+    return total;
+}
+
+void validatePngContainer(std::span<const std::uint8_t> bytes, const std::filesystem::path& path)
+{
+    bool seenIhdr = false;
+    bool seenIdat = false;
+    bool seenIend = false;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t bitsPerPixel = 0;
+    std::uint32_t interlace = 0;
+    std::vector<std::uint8_t> idat;
+    std::size_t position = 8;
+    bool first = true;
+    while (position < bytes.size() && !seenIend) {
+        if (bytes.size() - position < 12) {
+            failContainer(path, "the file ends inside a chunk header (" +
+                                    std::to_string(bytes.size() - position) +
+                                    " bytes left, 12 needed for length, type and CRC)");
+        }
+        const std::uint32_t length = readBig32(bytes, position);
+        const auto type = bytes.subspan(position + 4, 4);
+        const std::string name = chunkName(type);
+        if (length > bytes.size() - position - 12) {
+            failContainer(path, "chunk '" + name + "' declares " + std::to_string(length) +
+                                    " data bytes but only " +
+                                    std::to_string(bytes.size() - position - 12) +
+                                    " remain in the file (truncated PNG)");
+        }
+        const std::uint32_t storedCrc = readBig32(bytes, position + 8 + length);
+        const std::uint32_t computedCrc = pngChunkCrc(bytes.subspan(position + 4, 4 + length));
+        if (storedCrc != computedCrc) {
+            failContainer(path, "chunk '" + name +
+                                    "' fails its CRC-32 (stored " + std::to_string(storedCrc) +
+                                    ", computed " + std::to_string(computedCrc) +
+                                    "): the bytes are corrupt");
+        }
+        if (first && std::memcmp(type.data(), "IHDR", 4) != 0) {
+            failContainer(path, "the first chunk is '" + name + "', not IHDR");
+        }
+        first = false;
+        if (std::memcmp(type.data(), "IHDR", 4) == 0) {
+            if (seenIhdr) {
+                failContainer(path, "the file has two IHDR chunks");
+            }
+            if (length != 13) {
+                failContainer(path, "the IHDR chunk declares " + std::to_string(length) +
+                                        " bytes, not 13");
+            }
+            seenIhdr = true;
+            const auto* data = bytes.data() + position + 8;
+            width = readBig32(bytes, position + 8);
+            height = readBig32(bytes, position + 12);
+            const std::uint32_t bitDepth = data[8];
+            const std::uint32_t colourType = data[9];
+            if (data[10] != 0 || data[11] != 0) {
+                failContainer(path, "the IHDR compression/filter methods are not the PNG standard values");
+            }
+            interlace = data[12];
+            if (interlace > 1) {
+                failContainer(path, "the IHDR interlace method " + std::to_string(interlace) +
+                                        " is not defined by PNG");
+            }
+            if (width == 0 || height == 0) {
+                failContainer(path, "the IHDR dimensions are zero");
+            }
+            std::uint32_t channels = 0;
+            bool depthOk = false;
+            switch (colourType) {
+            case 0:
+                channels = 1;
+                depthOk = bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8 || bitDepth == 16;
+                break;
+            case 2:
+                channels = 3;
+                depthOk = bitDepth == 8 || bitDepth == 16;
+                break;
+            case 3:
+                channels = 1;
+                depthOk = bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8;
+                break;
+            case 4:
+                channels = 2;
+                depthOk = bitDepth == 8 || bitDepth == 16;
+                break;
+            case 6:
+                channels = 4;
+                depthOk = bitDepth == 8 || bitDepth == 16;
+                break;
+            default:
+                break;
+            }
+            if (channels == 0 || !depthOk) {
+                failContainer(path, "the IHDR colour type/bit depth combination (" +
+                                        std::to_string(colourType) + "/" +
+                                        std::to_string(bitDepth) + ") is not defined by PNG");
+            }
+            bitsPerPixel = channels * bitDepth;
+        } else if (std::memcmp(type.data(), "IDAT", 4) == 0) {
+            seenIdat = true;
+            const auto* data = bytes.data() + position + 8;
+            idat.insert(idat.end(), data, data + length);
+        } else if (std::memcmp(type.data(), "IEND", 4) == 0) {
+            if (length != 0) {
+                failContainer(path, "the IEND chunk declares " + std::to_string(length) +
+                                        " bytes, not 0");
+            }
+            seenIend = true;
+        }
+        position += 12 + length;
+    }
+    if (!seenIhdr) {
+        failContainer(path, "the file has no IHDR chunk");
+    }
+    if (!seenIdat) {
+        failContainer(path, "the file has no IDAT chunk (no pixel data)");
+    }
+    if (!seenIend) {
+        failContainer(path, "the file ends without an IEND chunk (truncated PNG)");
+    }
+    const std::uint64_t expected =
+        pngExpectedDecompressedBytes(width, height, bitsPerPixel, interlace, path);
+    inflateZlibStrict(idat, expected, path);
+}
+
+void validateJpegContainer(std::span<const std::uint8_t> bytes, const std::filesystem::path& path)
+{
+    bool sawSof = false;
+    bool sawScan = false;
+    std::size_t position = 2; // SOI verified by isJpeg
+    const auto failTruncated = [&](const std::string& where) {
+        failContainer(path, "the JPEG ends " + where + " without an EOI marker (truncated JPEG)");
+    };
+    while (position < bytes.size()) {
+        if (bytes[position] != 0xFFu) {
+            failContainer(path, "the JPEG marker structure is corrupt at offset " +
+                                    std::to_string(position) + " (expected a marker prefix)");
+        }
+        while (position < bytes.size() && bytes[position] == 0xFFu) {
+            ++position; // fill bytes before the marker code
+        }
+        if (position >= bytes.size()) {
+            failTruncated("inside marker padding");
+        }
+        const std::uint8_t marker = bytes[position++];
+        if (marker == 0x00u) {
+            failContainer(path, "a stuffed zero byte appears outside an entropy scan");
+        }
+        if (marker == 0xD9u) { // EOI
+            if (!sawScan) {
+                failContainer(path, "the JPEG reaches EOI before any entropy-coded scan");
+            }
+            if (!sawSof) {
+                failContainer(path, "the JPEG reaches EOI with no frame header");
+            }
+            return; // trailing bytes after EOI are tolerated, as decoders allow
+        }
+        if (marker == 0x01u || (marker >= 0xD0u && marker <= 0xD8u)) {
+            continue; // TEM / RSTn / SOI carry no segment
+        }
+        if (position + 2 > bytes.size()) {
+            failTruncated("inside a segment length");
+        }
+        const std::uint32_t length = readBig16(bytes, position);
+        if (length < 2 || position + length > bytes.size()) {
+            failTruncated("inside a segment (declared length " + std::to_string(length) + ")");
+        }
+        const bool isSof = (marker >= 0xC0u && marker <= 0xCFu && marker != 0xC4u &&
+                            marker != 0xC8u && marker != 0xCCu);
+        if (isSof) {
+            sawSof = true;
+        }
+        position += length;
+        if (marker != 0xDAu) { // not SOS: the next marker follows the segment
+            continue;
+        }
+        sawScan = true;
+        // Entropy-coded data: FF00 is a stuffed data byte, FFD0-FFD7 are
+        // restart markers, runs of FF are fill, and any other FFxx starts
+        // the next marker segment.
+        bool foundMarker = false;
+        while (position < bytes.size()) {
+            if (bytes[position] != 0xFFu) {
+                ++position;
+                continue;
+            }
+            std::size_t markerAt = position;
+            while (markerAt < bytes.size() && bytes[markerAt] == 0xFFu) {
+                ++markerAt;
+            }
+            if (markerAt >= bytes.size()) {
+                break;
+            }
+            const std::uint8_t next = bytes[markerAt];
+            if (next == 0x00u) {
+                position = markerAt + 1;
+                continue;
+            }
+            if (next >= 0xD0u && next <= 0xD7u) {
+                position = markerAt + 1;
+                continue;
+            }
+            position = markerAt - 1;
+            foundMarker = true;
+            break;
+        }
+        if (!foundMarker) {
+            failTruncated("inside an entropy-coded scan");
+        }
+    }
+    failTruncated("before an EOI marker");
+}
+
+void validateImageContainer(std::span<const std::uint8_t> bytes, const std::filesystem::path& path)
+{
+    if (isPng(bytes)) {
+        validatePngContainer(bytes, path);
+    } else if (isJpeg(bytes)) {
+        validateJpegContainer(bytes, path);
+    }
+    // Other formats keep relying on WIC's own hard failures.
+}
+
 std::uint16_t readOrientation(IWICBitmapFrameDecode* frame)
 {
     ComPtr<IWICMetadataQueryReader> reader;
@@ -531,9 +1163,74 @@ std::string sha256Hex(std::span<const std::uint8_t> bytes)
     return hexDigest(sha256Digest(bytes));
 }
 
+std::string sha256FileHex(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("cannot read " + path.generic_string());
+    }
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    const auto cleanup = [&]() {
+        if (hash != nullptr) {
+            BCryptDestroyHash(hash);
+            hash = nullptr;
+        }
+        if (algorithm != nullptr) {
+            BCryptCloseAlgorithmProvider(algorithm, 0);
+            algorithm = nullptr;
+        }
+    };
+    try {
+        auto status = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+        if (!BCRYPT_SUCCESS(status)) {
+            throw std::runtime_error("BCryptOpenAlgorithmProvider failed");
+        }
+        DWORD objectLength = 0;
+        DWORD written = 0;
+        status = BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
+                                   reinterpret_cast<PUCHAR>(&objectLength), sizeof(objectLength),
+                                   &written, 0);
+        if (!BCRYPT_SUCCESS(status) || objectLength == 0) {
+            throw std::runtime_error("BCryptGetProperty(BCRYPT_OBJECT_LENGTH) failed");
+        }
+        std::vector<UCHAR> object(objectLength);
+        status = BCryptCreateHash(algorithm, &hash, object.data(), objectLength, nullptr, 0, 0);
+        if (!BCRYPT_SUCCESS(status)) {
+            throw std::runtime_error("BCryptCreateHash failed");
+        }
+        std::vector<char> buffer(1 << 20);
+        while (in) {
+            in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+            const std::streamsize count = in.gcount();
+            if (count > 0) {
+                status = BCryptHashData(hash, reinterpret_cast<PUCHAR>(buffer.data()),
+                                        static_cast<ULONG>(count), 0);
+                if (!BCRYPT_SUCCESS(status)) {
+                    throw std::runtime_error("BCryptHashData failed");
+                }
+            }
+        }
+        if (!in.eof() && in.bad()) {
+            throw std::runtime_error("cannot read " + path.generic_string());
+        }
+        std::array<UCHAR, 32> digest{};
+        status = BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0);
+        if (!BCRYPT_SUCCESS(status)) {
+            throw std::runtime_error("BCryptFinishHash failed");
+        }
+        cleanup();
+        return hexDigest(digest);
+    } catch (...) {
+        cleanup();
+        throw;
+    }
+}
+
 ImageProbe probeImage(const std::filesystem::path& path)
 {
     const auto bytes = readFile(path);
+    validateImageContainer(bytes, path);
     ComScope com;
     const auto factory = createFactory();
 
@@ -573,6 +1270,7 @@ ImageProbe probeImage(const std::filesystem::path& path)
 DecodedImage decodeImage(const std::filesystem::path& path)
 {
     const auto bytes = readFile(path);
+    validateImageContainer(bytes, path);
     const auto digest = sha256Digest(bytes);
 
     ComScope com;

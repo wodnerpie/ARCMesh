@@ -78,26 +78,52 @@ struct Edge {
     return edge;
 }
 
-// Pixel centres in the pinhole image the intrinsics describe. Distortion bends
+// Pixel centres in the pinhole image the intrinsics describe: integer
+// coordinates (camera.h), so a pinhole centre is (x, y) itself. Distortion bends
 // straight lines, so edges are straight only before it: the rasteriser tests
 // pinhole coordinates and looks up where each pixel centre falls in that space,
 // which is exact for any invertible distortion model and free for a pinhole camera.
+// A distorted centre can lie outside the [0, width-1] x [0, height-1] extent and
+// far from its own pixel index, so the centre table also records the finite
+// centre range and displacement ranges the rasteriser's bounding box needs:
+// a pixel whose centre can fall in a triangle's pinhole bounding box must lie
+// in that box shifted by the displacement range (per row, when available).
 class PixelCentres {
 public:
     explicit PixelCentres(const Camera& camera)
         : width_(camera.width), identity_(camera.intrinsics.model == CameraModel::pinhole)
     {
         if (identity_) {
+            if (camera.width > 0 && camera.height > 0) {
+                minCentreX_ = 0.0;
+                maxCentreX_ = static_cast<double>(camera.width - 1);
+                minCentreY_ = 0.0;
+                maxCentreY_ = static_cast<double>(camera.height - 1);
+            }
             return;
         }
         const auto& intrinsics = camera.intrinsics;
         const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double infinity = std::numeric_limits<double>::infinity();
         values_.resize(static_cast<std::size_t>(camera.width) * camera.height);
+        minCentreX_ = infinity;
+        maxCentreX_ = -infinity;
+        minCentreY_ = infinity;
+        maxCentreY_ = -infinity;
+        minOffsetX_ = infinity;
+        maxOffsetX_ = -infinity;
+        minOffsetY_ = infinity;
+        maxOffsetY_ = -infinity;
+        const std::size_t rowCount = static_cast<std::size_t>(camera.height);
+        rowMinCentreY_.assign(rowCount, infinity);
+        rowMaxCentreY_.assign(rowCount, -infinity);
+        rowMinOffsetX_.assign(rowCount, infinity);
+        rowMaxOffsetX_.assign(rowCount, -infinity);
         for (std::uint32_t y = 0; y < camera.height; ++y) {
             for (std::uint32_t x = 0; x < camera.width; ++x) {
-                const double distortedX = (static_cast<double>(x) + 0.5 - intrinsics.cx) /
+                const double distortedX = (static_cast<double>(x) - intrinsics.cx) /
                                           intrinsics.fx;
-                const double distortedY = (static_cast<double>(y) + 0.5 - intrinsics.cy) /
+                const double distortedY = (static_cast<double>(y) - intrinsics.cy) /
                                           intrinsics.fy;
                 bool valid = false;
                 const Vec2 normalized =
@@ -107,22 +133,89 @@ public:
                 value = valid ? Vec2{intrinsics.fx * normalized.x + intrinsics.cx,
                                      intrinsics.fy * normalized.y + intrinsics.cy}
                               : Vec2{nan, nan};
+                if (valid && std::isfinite(value.x) && std::isfinite(value.y)) {
+                    const double offsetX = value.x - static_cast<double>(x);
+                    const double offsetY = value.y - static_cast<double>(y);
+                    minCentreX_ = std::min(minCentreX_, value.x);
+                    maxCentreX_ = std::max(maxCentreX_, value.x);
+                    minCentreY_ = std::min(minCentreY_, value.y);
+                    maxCentreY_ = std::max(maxCentreY_, value.y);
+                    minOffsetX_ = std::min(minOffsetX_, offsetX);
+                    maxOffsetX_ = std::max(maxOffsetX_, offsetX);
+                    minOffsetY_ = std::min(minOffsetY_, offsetY);
+                    maxOffsetY_ = std::max(maxOffsetY_, offsetY);
+                    const std::size_t row = static_cast<std::size_t>(y);
+                    rowMinCentreY_[row] = std::min(rowMinCentreY_[row], value.y);
+                    rowMaxCentreY_[row] = std::max(rowMaxCentreY_[row], value.y);
+                    rowMinOffsetX_[row] = std::min(rowMinOffsetX_[row], offsetX);
+                    rowMaxOffsetX_[row] = std::max(rowMaxOffsetX_[row], offsetX);
+                    seenCentre_ = true;
+                }
             }
+        }
+        if (!seenCentre_) {
+            minCentreX_ = 0.0;
+            maxCentreX_ = 0.0;
+            minCentreY_ = 0.0;
+            maxCentreY_ = 0.0;
+            minOffsetX_ = 0.0;
+            maxOffsetX_ = 0.0;
+            minOffsetY_ = 0.0;
+            maxOffsetY_ = 0.0;
         }
     }
 
     [[nodiscard]] Vec2 at(std::uint32_t x, std::uint32_t y) const
     {
         if (identity_) {
-            return {static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5};
+            return {static_cast<double>(x), static_cast<double>(y)};
         }
         return values_[static_cast<std::size_t>(y) * width_ + x];
+    }
+
+    [[nodiscard]] double minCentreX() const { return minCentreX_; }
+    [[nodiscard]] double maxCentreX() const { return maxCentreX_; }
+    [[nodiscard]] double minCentreY() const { return minCentreY_; }
+    [[nodiscard]] double maxCentreY() const { return maxCentreY_; }
+    [[nodiscard]] double minOffsetX() const { return minOffsetX_; }
+    [[nodiscard]] double maxOffsetX() const { return maxOffsetX_; }
+    [[nodiscard]] double minOffsetY() const { return minOffsetY_; }
+    [[nodiscard]] double maxOffsetY() const { return maxOffsetY_; }
+    [[nodiscard]] bool hasRowRanges() const { return !rowMinCentreY_.empty(); }
+    [[nodiscard]] double rowMinCentreY(std::uint32_t y) const
+    {
+        return rowMinCentreY_[static_cast<std::size_t>(y)];
+    }
+    [[nodiscard]] double rowMaxCentreY(std::uint32_t y) const
+    {
+        return rowMaxCentreY_[static_cast<std::size_t>(y)];
+    }
+    [[nodiscard]] double rowMinOffsetX(std::uint32_t y) const
+    {
+        return rowMinOffsetX_[static_cast<std::size_t>(y)];
+    }
+    [[nodiscard]] double rowMaxOffsetX(std::uint32_t y) const
+    {
+        return rowMaxOffsetX_[static_cast<std::size_t>(y)];
     }
 
 private:
     std::uint32_t width_ = 0;
     bool identity_ = true;
+    bool seenCentre_ = false;
+    double minCentreX_ = 0.0;
+    double maxCentreX_ = 0.0;
+    double minCentreY_ = 0.0;
+    double maxCentreY_ = 0.0;
+    double minOffsetX_ = 0.0;
+    double maxOffsetX_ = 0.0;
+    double minOffsetY_ = 0.0;
+    double maxOffsetY_ = 0.0;
     std::vector<Vec2> values_;
+    std::vector<double> rowMinCentreY_;
+    std::vector<double> rowMaxCentreY_;
+    std::vector<double> rowMinOffsetX_;
+    std::vector<double> rowMaxOffsetX_;
 };
 
 struct SurfaceAttributes {
@@ -419,21 +512,36 @@ template <class Shade>
             const double maxX = std::max({screen[0].x, screen[1].x, screen[2].x});
             const double minY = std::min({screen[0].y, screen[1].y, screen[2].y});
             const double maxY = std::max({screen[0].y, screen[1].y, screen[2].y});
-            if (!(minX <= static_cast<double>(view.width) && maxX >= 0.0 &&
-                  minY <= static_cast<double>(view.height) && maxY >= 0.0)) {
+            // Conservative screen box: a pixel can be covered only when its
+            // centre lies in this box, and a distorted centre is displaced from
+            // its pixel index by a measured range, so the candidate pixel box
+            // is the triangle box shifted by that range (per row for x). For a
+            // pinhole camera the ranges are zero and the centre range is the
+            // integer extent [0, width-1] x [0, height-1].
+            if (!(maxX >= centres.minCentreX() && minX <= centres.maxCentreX() &&
+                  maxY >= centres.minCentreY() && minY <= centres.maxCentreY())) {
                 continue;
             }
             const auto clampToPixel = [](double value, std::uint32_t extent) {
                 return static_cast<std::uint32_t>(std::min<double>(
                     std::max<double>(value, 0.0), static_cast<double>(extent) - 1.0));
             };
-            const auto firstX = clampToPixel(std::floor(minX), view.width);
-            const auto lastX = clampToPixel(std::ceil(maxX), view.width);
-            const auto firstY = clampToPixel(std::floor(minY), view.height);
-            const auto lastY = clampToPixel(std::ceil(maxY), view.height);
+            const auto firstX = clampToPixel(std::floor(minX - centres.maxOffsetX()), view.width);
+            const auto lastX = clampToPixel(std::ceil(maxX - centres.minOffsetX()), view.width);
+            const auto firstY = clampToPixel(std::floor(minY - centres.maxOffsetY()), view.height);
+            const auto lastY = clampToPixel(std::ceil(maxY - centres.minOffsetY()), view.height);
             const double inverseArea = 1.0 / area2;
             for (std::uint32_t y = firstY; y <= lastY; ++y) {
-                for (std::uint32_t x = firstX; x <= lastX; ++x) {
+                std::uint32_t rowFirstX = firstX;
+                std::uint32_t rowLastX = lastX;
+                if (centres.hasRowRanges()) {
+                    if (maxY < centres.rowMinCentreY(y) || minY > centres.rowMaxCentreY(y)) {
+                        continue;
+                    }
+                    rowFirstX = clampToPixel(std::floor(minX - centres.rowMaxOffsetX(y)), view.width);
+                    rowLastX = clampToPixel(std::ceil(maxX - centres.rowMinOffsetX(y)), view.width);
+                }
+                for (std::uint32_t x = rowFirstX; x <= rowLastX; ++x) {
                     const Vec2 centre = centres.at(x, y);
                     if (!std::isfinite(centre.x) || !std::isfinite(centre.y)) {
                         continue;
@@ -537,6 +645,25 @@ RenderedView renderUntextured(const Mesh& mesh, const Camera& camera,
                      });
 }
 
+RenderedView renderSurfaceNormals(const Mesh& mesh, const Camera& camera,
+                                  const RasterOptions& options)
+{
+    SurfaceAttributes attributes;
+    return rasterise(mesh, camera, options, attributes,
+                     [](const Fragment& fragment, float out[3]) {
+                         // fragment.normal is the interpolated camera-frame normal.
+                         const double length = norm(fragment.normal);
+                         if (length > 1e-12 && std::isfinite(length)) {
+                             const Vec3 unit = fragment.normal / length;
+                             out[0] = static_cast<float>(unit.x);
+                             out[1] = static_cast<float>(unit.y);
+                             out[2] = static_cast<float>(unit.z);
+                         } else {
+                             out[0] = out[1] = out[2] = 0.0f;
+                         }
+                     });
+}
+
 // Synthetic rig ---------------------------------------------------------------------
 
 namespace {
@@ -603,6 +730,24 @@ std::array<std::uint8_t, 2> syntheticAxes(const Mesh& mesh)
 double syntheticAlbedo(const Vec3& world, std::array<std::uint8_t, 2> axes,
                        const SyntheticRigOptions& options)
 {
+    if (options.nonrepeatingTexture) {
+        // Deterministic nonrepeating texture: splitmix64 hash of the integer cell at
+        // cellsPerUnit in all three world axes, mapped to [0.1, 0.9] (the same span the
+        // checkerboard covers). A pure function of the world point, so every view sees
+        // the same surface pattern.
+        const double s = options.cellsPerUnit;
+        const std::int64_t cell[3] = {static_cast<std::int64_t>(std::floor(world.x * s)),
+                                      static_cast<std::int64_t>(std::floor(world.y * s)),
+                                      static_cast<std::int64_t>(std::floor(world.z * s))};
+        std::uint64_t h = 0x9E3779B97F4A7C15ULL;
+        for (int i = 0; i < 3; ++i) {
+            std::uint64_t z = static_cast<std::uint64_t>(cell[i]) + 0x9E3779B97F4A7C15ULL;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+            h = (h ^ (z ^ (z >> 31))) * 0x2545F4914F6CDD1DULL;
+        }
+        return 0.1 + 0.8 * static_cast<double>(h >> 11) * (1.0 / 9007199254740992.0);
+    }
     const double first = coordinate(world, axes[0]) * options.cellsPerUnit;
     const double second = coordinate(world, axes[1]) * options.cellsPerUnit;
     const auto cell = [](double value) { return static_cast<std::int64_t>(std::floor(value)); };
@@ -698,7 +843,7 @@ LinearImage syntheticViewImage(const Mesh& mesh, const Camera& camera,
                 continue; // alpha stays 0: nothing was observed here
             }
             const UnprojectedPoint point =
-                unproject(camera, static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5,
+                unproject(camera, static_cast<double>(x), static_cast<double>(y),
                           depth.depth[index]);
             if (!point.valid) {
                 continue;

@@ -1,0 +1,209 @@
+{
+  "metric_def": "object band [3.5,10.0] from recorded sparse quantile analysis; evaluation-only, no ground truth, not an inference input",
+  "eval_views": [
+    4,
+    25,
+    30,
+    48
+  ],
+  "runs": {
+    "E0_baseline_s025_src2_sup1": {
+      "run_dir": "runs/w2-gpu-145013",
+      "scale": 0.25,
+      "band": [
+        3.5,
+        10.0
+      ],
+      "eval_views": {
+        "4": {
+          "pixels": 50700,
+          "valid": 46373,
+          "valid_fraction": 0.9146548323471401,
+          "object_band_valid": 38145,
+          "object_band_fraction_of_valid": 0.822569167403446,
+          "mean_support_valid": 1.619088693852026,
+          "mean_support_object_band": 1.660401101061738,
+          "mesh_object_band_area_fraction": 0.8400945459723776
+        },
+        "25": {
+          "pixels": 50700,
+          "valid": 47421,
+          "valid_fraction": 0.9353254437869822,
+          "object_band_valid": 21359,
+          "object_band_fraction_of_valid": 0.4504122646085068,
+          "mean_support_valid": 1.719259399843951,
+          "mean_support_object_band": 1.7894096165550821,
+          "mesh_object_band_area_fraction": 0.28896084561259927
+        },
+        "30": {
+          "pixels": 50700,
+          "valid": 47703,
+          "valid_fraction": 0.9408875739644971,
+          "object_band_valid": 22037,
+          "object_band_fraction_of_valid": 0.46196256000670816,
+          "mean_support_valid": 1.714525291910362,
+          "mean_support_object_band": 1.8684485184008712,
+          "mesh_object_band_area_fraction": 0.23185276955055223
+        },
+        "48": {
+          "pixels": 50700,
+          "valid": 47352,
+          "valid_fraction": 0.9339644970414201,
+          "object_band_valid": 19486,
+          "object_band_fraction_of_valid": 0.4115137692177733,
+          "mean_support_valid": 1.4105000844737288,
+          "mean_support_object_band": 1.6244996407677306,
+          "mesh_object_band_area_fraction": 0.4140122718704163
+        }
+      },
+      "audit": {
+        "vertices": 86954,
+        "triangles": 114830,
+        "components": 6400,
+        "boundary_edges": 45010,
+        "non_manifold_edges": 20,
+        "misoriented_edges": 4533,
+        "euler_characteristic": 7054,
+        "signed_volume": -753.259701554,
+        "watertight": false,
+        "bounds_size": [
+          38.1790351868,
+          35.5537872314,
+          47.0481824875
+        ]
+      }
+    },
+    "E1_s025_src4_sup2": {
+      "run_dir": "runs/w2-e1-150219",
+      "scale": 0.25,
+      "band": [
+        3.5,
+        10.0
+      ],
+      "eval_views": {
+        "4": {
+          "pixels": 50700,
+          "valid": 20296,
+          "valid_fraction": 0.40031558185404337,
+          "object_band_valid": 17645,
+          "object_band_fraction_of_valid": 0.8693831296807253,
+          "mean_support_valid": 3.4078636184469846,
+          "mean_support_object_band": 3.4886936809294418,
+          "mesh_object_band_area_fraction": 0.51131485429933
+        },
+        "25": {
+          "pixels": 50700,
+          "valid": 42228,
+          "valid_fraction": 0.8328994082840236,
+          "object_band_valid": 18829,
+          "object_band_fraction_of_valid": 0.4458889836127688,
+          "mean_support_valid": 3.1335133087051243,
+          "mean_support_object_band": 3.551330394604068,
+          "mesh_object_band_area_fraction": 0.19832597399330007
+        },
+        "30": {
+          "pixels": 50700,
+          "valid": 42145,
+          "valid_fraction": 0.8312623274161736,
+          "object_band_valid": 21182,
+          "object_band_fraction_of_valid": 0.5025981729742556,
+          "mean_support_valid": 3.4110096096808635,
+          "mean_support_object_band": 3.816825606647153,
+          "mesh_object_band_area_fraction": 0.1996764152667218
+        },
+        "48": {
+          "pixels": 50700,
+          "valid": 15310,
+          "valid_fraction": 0.3019723865877712,
+          "object_band_valid": 8674,
+          "object_band_fraction_of_valid": 0.5665578053559764,
+          "mean_support_valid": 3.1144350097975178,
+          "mean_support_object_band": 3.377449850126816,
+          "mesh_object_band_area_fraction": 0.2909770083683232
+        }
+      },
+      "audit": {
+        "vertices": 81945,
+        "triangles": 114736,
+        "components": 5028,
+        "boundary_edges": 38042,
+        "non_manifold_edges": 24,
+        "misoriented_edges": 4887,
+        "euler_characteristic": 5580,
+        "signed_volume": -717.454463618,
+        "watertight": false,
+        "bounds_size": [
+          31.6995682716,
+          34.9146575928,
+          36.2461585999
+        ]
+      }
+    },
+    "E2_s050_src2_sup1": {
+      "run_dir": "runs/w2-e2-150251",
+      "scale": 0.5,
+      "band": [
+        3.5,
+        10.0
+      ],
+      "eval_views": {
+        "4": {
+          "pixels": 202800,
+          "valid": 179579,
+          "valid_fraction": 0.8854980276134122,
+          "object_band_valid": 147144,
+          "object_band_fraction_of_valid": 0.8193831127247618,
+          "mean_support_valid": 1.543437707081563,
+          "mean_support_object_band": 1.5863168053063665,
+          "mesh_object_band_area_fraction": 0.8272313917294171
+        },
+        "25": {
+          "pixels": 202800,
+          "valid": 184994,
+          "valid_fraction": 0.9121992110453649,
+          "object_band_valid": 91326,
+          "object_band_fraction_of_valid": 0.49367006497508026,
+          "mean_support_valid": 1.6379936646593944,
+          "mean_support_object_band": 1.6919825679434115,
+          "mesh_object_band_area_fraction": 0.4261605596246776
+        },
+        "30": {
+          "pixels": 202800,
+          "valid": 186641,
+          "valid_fraction": 0.9203205128205129,
+          "object_band_valid": 89700,
+          "object_band_fraction_of_valid": 0.4806017970328063,
+          "mean_support_valid": 1.6567581613900482,
+          "mean_support_object_band": 1.753010033444816,
+          "mesh_object_band_area_fraction": 0.34437897957576374
+        },
+        "48": {
+          "pixels": 202800,
+          "valid": 180962,
+          "valid_fraction": 0.8923175542406312,
+          "object_band_valid": 66295,
+          "object_band_fraction_of_valid": 0.3663476309943524,
+          "mean_support_valid": 1.346238436798886,
+          "mean_support_object_band": 1.5228297760012068,
+          "mesh_object_band_area_fraction": 0.3477031323861811
+        }
+      },
+      "audit": {
+        "vertices": 38496,
+        "triangles": 38329,
+        "components": 5281,
+        "boundary_edges": 27055,
+        "non_manifold_edges": 6,
+        "misoriented_edges": 1623,
+        "euler_characteristic": 5810,
+        "signed_volume": -114.639708053,
+        "watertight": false,
+        "bounds_size": [
+          40.591837883,
+          35.3404464722,
+          47.0139074326
+        ]
+      }
+    }
+  }
+}

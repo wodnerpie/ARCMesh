@@ -1,0 +1,1 @@
+{"schema_version":1,"export_revision":3,"stage":"export","policy":"preserve","ok":true,"glb_sha256":"26857670886cafad4f22edf9a6c173ec6239ed75f2cfc3e64f059d32c33a2471","glb_bytes":794464,"vertices":12329,"triangles":11260,"inferred_faces":0,"orientation":{"flipped_faces":91,"misoriented_edges_before":189,"misoriented_edges_after":0,"non_manifold_edges":2,"components":4}}

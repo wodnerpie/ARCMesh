@@ -39,6 +39,7 @@ struct GpuPatchMatchOptions {
     bool geometryCheck = true;
     double consistencyEpsilon = 0.02;
     std::uint32_t minConsistentViews = 1;
+    bool trimWorstSource = false;
     // How each pass is split into device launches. A pass reads the ping-pong
     // source buffer and writes the destination buffer, and the 2D launch keeps
     // its shape whatever the slice count, so row slices are bit-identical to a
@@ -78,6 +79,10 @@ struct GpuPatchMatchStats {
     std::uint32_t iterationsRun = 0; // always == iterations on GPU (no early stop)
     std::uint64_t peakOwnedBytes = 0;
     double seconds = 0.0;
+    // Device/host breakdown of the same call window as `seconds` (which is
+    // unchanged whole-call wall time, not device time). Appended last so
+    // every field above keeps its offset; see gpu/kernel_telemetry.h.
+    KernelTimeStats telemetry;
 };
 
 struct GpuPatchMatchResult {

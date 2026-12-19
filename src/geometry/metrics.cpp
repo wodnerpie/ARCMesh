@@ -214,7 +214,17 @@ struct SurfaceSample {
         sample.world = *world[0] * l0 + *world[1] * l1 + *world[2] * l2;
         const Vec3 blended = *normal[0] * l0 + *normal[1] * l1 + *normal[2] * l2;
         const double length = norm(blended);
-        sample.normal = length > 0.0 ? blended / length : blended;
+        if (length > 0.0) {
+            sample.normal = blended / length;
+        } else {
+            // The bake replaces an exactly-zero blend with the triangle's
+            // geometric normal (bake.cpp); the evaluator must test the same
+            // surface direction the baker sampled, not a zero vector, or a
+            // correctly baked texel counts as backface leakage.
+            const Vec3 geometric = cross(*world[1] - *world[0], *world[2] - *world[0]);
+            const double geometricLength = norm(geometric);
+            sample.normal = geometricLength > 0.0 ? geometric / geometricLength : blended;
+        }
 
         const double dl0du = (uvY[1] - uvY[2]) / denominator;
         const double dl1du = (uvY[2] - uvY[0]) / denominator;

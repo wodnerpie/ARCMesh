@@ -1,0 +1,417 @@
+{
+  "schema": "arcmesh-benchmark-fixed-profile-v1",
+  "profile_id": "cpu-colmap-openmvs-native-supervisor-v1",
+  "kind": "real",
+  "execution": "plan-only",
+  "description": "Closed fixed-stage profile for CPU COLMAP 4.2.1 + OpenMVS 2.4.0 and the verified Windows arcmesh_supervisor_launch Job/lease path. The native stages bind the supervisor executable and arcmesh-supervisor-launch-v1 receipts. Real execution stays disabled; this profile is plan-only.",
+  "input": {
+    "images": "images",
+    "config": "align.json"
+  },
+  "evaluation": {
+    "reference": "reference-cameras.json",
+    "truth": "truth.ply"
+  },
+  "camera_admission": {
+    "gates": {
+      "registered_images_min": 24,
+      "focal_error_pct_max": 10.0,
+      "principal_point_error_px_max": 80.0,
+      "center_rms_mm_max": 5.0,
+      "rotation_p90_deg_max": 2.0
+    }
+  },
+  "tools": {
+    "colmap": {
+      "path": "E:/AI/ARCMesh/.tools/colmap-4.2.1/bin/colmap.exe",
+      "sha256": "cca7acf7618703b5766e456f1b27940bd4a63ee904960bba78c8ea92a35121dd"
+    },
+    "openmvs_interface": {
+      "path": "E:/AI/ARCMesh/.tools/openmvs-2.4.0/vc17/x64/Release/InterfaceCOLMAP.exe",
+      "sha256": "785311ce935b49a5c993570e5daf77b5616fe7fce871b7ddee3b5e5c10c30cc4"
+    },
+    "openmvs_densify": {
+      "path": "E:/AI/ARCMesh/.tools/openmvs-2.4.0/vc17/x64/Release/DensifyPointCloud.exe",
+      "sha256": "baa34151aa66ca5b909645330fdb79c271087f08759872dd2d474717dc901d77"
+    },
+    "openmvs_reconstruct": {
+      "path": "E:/AI/ARCMesh/.tools/openmvs-2.4.0/vc17/x64/Release/ReconstructMesh.exe",
+      "sha256": "bb84317e4881effed587a560a80c574c1e22fc3dd9b1d9655127944f66b8abcc"
+    },
+    "supervisor": {
+      "path": "E:/AI/ARCMesh/build/windows-relwithdebinfo-opt/arcmesh_supervisor_launch.exe",
+      "sha256": "c74cc2f7ff7f7dfc6540cc1ae067d41010c1dc49d9d4de0280268ef6b1dda019"
+    },
+    "supervisor_fixture": {
+      "path": "E:/AI/ARCMesh/build/windows-relwithdebinfo-opt/arcmesh_supervisor_fixture.exe",
+      "sha256": "e7c6449123fbfa28b414c4d5d840ddd3c147cca70b5d843a3fad59cfd9bb0d0f"
+    },
+    "monitor_script": {
+      "path": "D:/ARCMesh/dev-handoff-20261208T062202Z/tools/run_desktop_probe.ps1",
+      "sha256": "e5c43c4380fe53b96faa0bcdbdfc7f7a0c99e16337324049f9af55ff7bc5f259"
+    },
+    "native_cli": {
+      "path": "D:/ARCMesh/dev-handoff-20261208T062202Z/bin/arcmesh.exe",
+      "sha256": "cfc2f8988e871ecd83a8de95d64e15aa9108b141d73048b98087f436b409c696"
+    },
+    "camera_report": {
+      "path": "E:/AI/ARCMesh/tools/camera_report.py",
+      "sha256": "c1e692b84248fbf59e00cb54ddc93b59253b6a56fd9ce992c8156824749f1844"
+    },
+    "surface_score": {
+      "path": "E:/AI/ARCMesh/tools/surface_score.py",
+      "sha256": "96155cfd3f0bbc8a9dec55919a2fa6ab236a120df58a266170fdc9a30e730028"
+    },
+    "benchmark_compare": {
+      "path": "E:/AI/ARCMesh/tools/benchmark_compare.py",
+      "sha256": "dcec46835f6e8e11df2c016de1ad997febdf4f8f62cbe0c22376f3fb2f428b9d"
+    }
+  },
+  "stages": {
+    "cpu_align": {
+      "side": "inference",
+      "commands": [
+        [
+          "{tool.colmap}",
+          "feature_extractor",
+          "--database_path",
+          "{align}/colmap/database.db",
+          "--image_path",
+          "{input}/images",
+          "--ImageReader.single_camera",
+          "1",
+          "--ImageReader.camera_model",
+          "OPENCV",
+          "--FeatureExtraction.max_image_size",
+          "3200",
+          "--SiftExtraction.max_num_features",
+          "8192",
+          "--FeatureExtraction.use_gpu",
+          "0",
+          "--FeatureExtraction.num_threads",
+          "20"
+        ],
+        [
+          "{tool.colmap}",
+          "exhaustive_matcher",
+          "--database_path",
+          "{align}/colmap/database.db",
+          "--FeatureMatching.use_gpu",
+          "0",
+          "--FeatureMatching.num_threads",
+          "20"
+        ],
+        [
+          "{tool.colmap}",
+          "mapper",
+          "--database_path",
+          "{align}/colmap/database.db",
+          "--image_path",
+          "{input}/images",
+          "--output_path",
+          "{align}/colmap/sparse",
+          "--Mapper.num_threads",
+          "20",
+          "--Mapper.ba_use_gpu",
+          "0",
+          "--Mapper.ba_gpu_index",
+          "-1"
+        ],
+        [
+          "{tool.colmap}",
+          "image_undistorter",
+          "--image_path",
+          "{input}/images",
+          "--input_path",
+          "{align}/colmap/sparse/0",
+          "--output_path",
+          "{align}/colmap/undistorted",
+          "--output_type",
+          "COLMAP"
+        ],
+        [
+          "{tool.colmap}",
+          "model_converter",
+          "--input_path",
+          "{align}/colmap/undistorted/sparse",
+          "--output_path",
+          "{align}/colmap/sparse-txt-1",
+          "--output_type",
+          "TXT"
+        ]
+      ],
+      "prepare_dirs": [
+        "{align}/colmap",
+        "{align}/colmap/sparse",
+        "{align}/colmap/sparse-txt-1"
+      ],
+      "select": {
+        "after_command": 2,
+        "root": "{align}/colmap/sparse",
+        "bind": "{align}/colmap/sparse/0",
+        "receipt": "{align}/colmap/selection.json"
+      },
+      "model": "{align}/colmap/sparse-txt-1",
+      "receipt": "{align}/colmap/sparse-txt-1/points3D.txt"
+    },
+    "cpu_dense": {
+      "side": "inference",
+      "commands": [
+        [
+          "{tool.openmvs_interface}",
+          "-i",
+          "{align}/colmap/undistorted",
+          "-o",
+          "{dense}/scene.mvs",
+          "--image-folder",
+          "{align}/colmap/undistorted/images",
+          "--max-threads",
+          "20"
+        ],
+        [
+          "{tool.openmvs_densify}",
+          "{dense}/scene.mvs",
+          "--resolution-level",
+          "2",
+          "--max-resolution",
+          "2560",
+          "--number-views-fuse",
+          "2",
+          "--max-threads",
+          "20",
+          "--verbosity",
+          "2"
+        ],
+        [
+          "{tool.openmvs_reconstruct}",
+          "-i",
+          "{dense}/scene_dense.mvs",
+          "-o",
+          "{dense}/mesh.ply",
+          "--max-threads",
+          "20"
+        ]
+      ],
+      "prepare_dirs": [
+        "{dense}"
+      ],
+      "artifact": "{dense}/mesh.ply"
+    },
+    "native_align": {
+      "side": "inference",
+      "supervised": true,
+      "workload": "Align",
+      "args": [
+        "align",
+        "--images",
+        "{input}/images",
+        "--output",
+        "{align}",
+        "--device",
+        "gpu",
+        "--dense-pacing",
+        "--json"
+      ],
+      "command": [
+        "{tool.supervisor}",
+        "--mode",
+        "monitor",
+        "--monitor-script",
+        "{tool.monitor_script}",
+        "--build-dir",
+        "{build_dir}",
+        "--run-root",
+        "{run}/native-align-monitor",
+        "--workload",
+        "{workload}",
+        "--workload-args",
+        "{native_args}",
+        "--timeout-seconds",
+        "1800",
+        "--lease-name",
+        "{lease}",
+        "--receipt",
+        "{run}/native-align-monitor.receipt.json",
+        "--log",
+        "{run}/native-align-monitor.log"
+      ],
+      "artifact": "{align}",
+      "receipt": "{run}/native-align-monitor.receipt.json",
+      "publication": "{run}/native-align-monitor",
+      "launch_log": "{run}/native-align-monitor.log",
+      "output_must_not_exist": "{align}",
+      "publication_format": "monitor-run-root",
+      "evaluation_receipt": "{align}/points3D.txt"
+    },
+    "native_dense": {
+      "side": "inference",
+      "supervised": true,
+      "workload": "Reconstruct",
+      "args": [
+        "reconstruct",
+        "--model",
+        "{align}",
+        "--images",
+        "{input}/images",
+        "--run",
+        "{dense}",
+        "--device",
+        "gpu",
+        "--scale",
+        "0.25",
+        "--refine",
+        "8",
+        "--consistency",
+        "3",
+        "--consistency-local-tol",
+        "--extract-min-weight",
+        "1.1",
+        "--export-policy",
+        "preserve",
+        "--json"
+      ],
+      "command": [
+        "{tool.supervisor}",
+        "--mode",
+        "monitor",
+        "--monitor-script",
+        "{tool.monitor_script}",
+        "--build-dir",
+        "{build_dir}",
+        "--run-root",
+        "{run}/native-dense-monitor",
+        "--workload",
+        "{workload}",
+        "--workload-args",
+        "{native_args}",
+        "--timeout-seconds",
+        "1800",
+        "--lease-name",
+        "{lease}",
+        "--receipt",
+        "{run}/native-dense-monitor.receipt.json",
+        "--log",
+        "{run}/native-dense-monitor.log"
+      ],
+      "artifact": "{dense}/mesh.ply",
+      "receipt": "{run}/native-dense-monitor.receipt.json",
+      "publication": "{run}/native-dense-monitor",
+      "launch_log": "{run}/native-dense-monitor.log",
+      "publication_format": "monitor-run-root",
+      "evaluation_receipt": "{dense}/mesh.ply"
+    },
+    "camera_cpu": {
+      "side": "evaluation",
+      "command": [
+        "{python}",
+        "{tool.camera_report}",
+        "--model",
+        "{align}/colmap/sparse-txt-1",
+        "--reference",
+        "{reference}",
+        "--out",
+        "{camera_report}",
+        "--arm",
+        "cpu",
+        "--receipt",
+        "{align}/colmap/sparse-txt-1/points3D.txt"
+      ]
+    },
+    "camera_native": {
+      "side": "evaluation",
+      "command": [
+        "{python}",
+        "{tool.camera_report}",
+        "--model",
+        "{align}",
+        "--reference",
+        "{reference}",
+        "--out",
+        "{camera_report}",
+        "--arm",
+        "native",
+        "--receipt",
+        "{align}/points3D.txt"
+      ]
+    },
+    "comparison": {
+      "side": "evaluation",
+      "command": [
+        "{python}",
+        "{tool.benchmark_compare}",
+        "--manifest",
+        "{comparison_manifest}",
+        "--native-model",
+        "{native_align}",
+        "--reference-model",
+        "{cpu_align}/colmap/sparse-txt-1",
+        "--native-mesh",
+        "{native_dense}/mesh.ply",
+        "--reference-mesh",
+        "{cpu_dense}/mesh.ply",
+        "--truth-mesh",
+        "{truth}",
+        "--reference-cameras",
+        "{reference}",
+        "--tau-mm",
+        "5",
+        "--out",
+        "{comparison_out}"
+      ],
+      "role": "independent_truth_gate",
+      "truth": "{truth}",
+      "scoring": "surface_f5_recall_p90_v1"
+    }
+  },
+  "supervisor": {
+    "tool": "supervisor",
+    "lease": "Global\\ARCMeshW4MonitoredJobLease",
+    "timeout_seconds": 1800,
+    "receipt_schema": "arcmesh-supervisor-launch-v1",
+    "monitor_script_tool": "monitor_script",
+    "build_dir_from": "native_cli",
+    "ownership": "CreateProcessW(CREATE_SUSPENDED) -> CreateJobObject(kill-on-close) -> AssignProcessToJobObject -> IsProcessInJob -> ResumeThread",
+    "owned_before_execution": "proven by assigned_before_resume and is_process_in_job_before_resume in the receipt",
+    "fixture_tool": "supervisor_fixture"
+  },
+  "receipt": {
+    "schema": "arcmesh-supervisor-launch-v1",
+    "lease": "Global\\ARCMeshW4MonitoredJobLease",
+    "timeout_seconds": 1800,
+    "phases": [
+      "idle",
+      "load",
+      "recovery"
+    ],
+    "lanes": [
+      "ui",
+      "graphics"
+    ],
+    "max_timeouts": 0,
+    "max_errors": 0,
+    "require_owned_zero": true,
+    "require_assigned_before_resume": true,
+    "require_benchmark_disabled": true
+  },
+  "physical_scoring": {
+    "status": "independent_truth_scorer_bound",
+    "scorer_tool": "surface_score",
+    "comparison_tool": "benchmark_compare",
+    "tau_mm": 5.0,
+    "gates": {
+      "native_fscore_min": "reference F@5",
+      "native_recall_min": 0.95,
+      "native_accuracy_p90_max_mm": 10.0,
+      "tau_mm": 5.0,
+      "require_both_arms": true
+    },
+    "alignment": "one camera-centre Sim(3) per arm into the independent truth frame; the mesh is never fitted",
+    "comparator_independence": "the gate reads the truth mesh and truth-frame cameras only; two-mesh agreement is a separate optional diagnostic"
+  },
+  "live_prerequisites": [
+    "A separately admitted real capture: a sealed admission record for the target dataset/scene (the synthetic fixture is not an admission).",
+    "Staged real input/reference/truth and an ordered same-photo frames list; this plan is a command template until those bytes exist and are frozen.",
+    "A live monitored supervisor verification on the target host: the pinned supervisor executable, named lease, idle/load/recovery phases, both probe lanes, owned Job Object zero, and worker arguments matching the pinned native command. The inert fixture receipt is not sufficient.",
+    "Explicit native execution enablement: the current workflow refuses GPU argv and real execution; real execution remains plan-only until the live supervisor qualification and a separately admitted capture exist."
+  ]
+}

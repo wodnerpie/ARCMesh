@@ -12,6 +12,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h> // _umul128 for the exact-arithmetic fallback below
+#endif
+
 namespace arcmesh {
 namespace {
 
@@ -79,7 +83,884 @@ constexpr double kMaxPosition = 1e100;
 // chain instead of as a clique so its neighbour list cannot grow quadratically.
 constexpr std::size_t kMaxEdgeFan = 8;
 
+// Merge work bound: a merge attempt verifies the combined chart (fit plus
+// overlap sweep over every combined triangle), so its cost is linear in the
+// combined size however small the fragment is. Past this many combined
+// triangles the verification costs more than the gutter the merge saves;
+// the fragment stays its own chart (fragment grouping still shares its
+// rectangle). Retained development charts peak at 8,449 triangles, below it.
+constexpr std::size_t kMaxMergeCombinedTriangles = 16384;
+
 constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
+
+// ---------------------------------------------------------------------------
+// exact positive-area overlap detection for UV triangles
+// sharing one chart plane (builder acceptance / merge) or one emitted chart
+// (post-pack float32 check / validateAtlas). Two closed triangles conflict
+// iff their intersection has positive area. Shared edges, partial shared
+// edges and vertex touches have zero-area intersection and are not conflicts;
+// nested, identical and properly crossing triangles are. Signs of
+// orientation determinants are decided by a floating-point filter with an
+// exact arbitrary-precision fallback (the coordinates themselves are the
+// exact binary values being tested: double plane projections in the builder,
+// float32 UVs widened to double in validation), so no epsilon tolerance is
+// involved anywhere: near-degenerate determinants go to the exact path.
+// The remaining degenerate configurations (a vertex inside the other
+// triangle with no proper crossing and no separating edge, which requires
+// vertex-on-edge contacts on both sides) are decided by exact rational
+// Sutherland-Hodgman clipping in homogeneous coordinates. The candidate
+// pair search is an x-sweep over bounding boxes with an active set, so a
+// large chart costs roughly one bounding-box test per neighbouring pair
+// instead of an all-pairs scan, and memory stays linear in the chart size.
+// ---------------------------------------------------------------------------
+
+struct BigInt {
+    int sign = 0; // -1, 0, 1
+    std::vector<std::uint64_t> mag; // little-endian, trimmed; empty iff zero
+};
+
+void bigTrim(BigInt& value)
+{
+    while (!value.mag.empty() && value.mag.back() == 0) {
+        value.mag.pop_back();
+    }
+    if (value.mag.empty()) {
+        value.sign = 0;
+    }
+}
+
+[[nodiscard]] int bigCmpMag(const BigInt& a, const BigInt& b)
+{
+    const std::size_t count = std::max(a.mag.size(), b.mag.size());
+    for (std::size_t index = count; index-- > 0;) {
+        const std::uint64_t x = index < a.mag.size() ? a.mag[index] : 0;
+        const std::uint64_t y = index < b.mag.size() ? b.mag[index] : 0;
+        if (x != y) {
+            return x > y ? 1 : -1;
+        }
+    }
+    return 0;
+}
+
+[[nodiscard]] BigInt bigFromInt64(std::int64_t value)
+{
+    BigInt result;
+    if (value == 0) {
+        return result;
+    }
+    result.sign = value > 0 ? 1 : -1;
+    result.mag = {value > 0 ? static_cast<std::uint64_t>(value)
+                            : static_cast<std::uint64_t>(-(value + 1)) + 1};
+    return result;
+}
+
+[[nodiscard]] BigInt bigShiftLeft(const BigInt& value, std::size_t bits)
+{
+    if (value.sign == 0 || bits == 0) {
+        return value;
+    }
+    const std::size_t limbs = bits / 64;
+    const unsigned remainder = static_cast<unsigned>(bits % 64);
+    BigInt result;
+    result.sign = value.sign;
+    result.mag.assign(limbs, 0);
+    std::uint64_t carry = 0;
+    for (const std::uint64_t limb : value.mag) {
+        result.mag.push_back(remainder == 0 ? limb : ((limb << remainder) | carry));
+        carry = remainder == 0 ? 0 : (limb >> (64 - remainder));
+    }
+    if (carry != 0) {
+        result.mag.push_back(carry);
+    }
+    bigTrim(result);
+    return result;
+}
+
+[[nodiscard]] BigInt bigAddMag(const BigInt& a, const BigInt& b, int sign)
+{
+    BigInt result;
+    result.sign = sign;
+    const std::size_t count = std::max(a.mag.size(), b.mag.size());
+    result.mag.resize(count);
+    std::uint64_t carry = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        const std::uint64_t x = index < a.mag.size() ? a.mag[index] : 0;
+        const std::uint64_t y = index < b.mag.size() ? b.mag[index] : 0;
+        const std::uint64_t sum = x + y;
+        const std::uint64_t carryOut = (sum < x ? 1 : 0) + (sum + carry < sum ? 1 : 0);
+        result.mag[index] = sum + carry;
+        carry = carryOut;
+    }
+    if (carry != 0) {
+        result.mag.push_back(carry);
+    }
+    bigTrim(result);
+    return result;
+}
+
+// |a| >= |b| required.
+[[nodiscard]] BigInt bigSubMag(const BigInt& a, const BigInt& b, int sign)
+{
+    BigInt result;
+    result.sign = sign;
+    result.mag.resize(a.mag.size());
+    std::uint64_t borrow = 0;
+    for (std::size_t index = 0; index < a.mag.size(); ++index) {
+        const std::uint64_t value = a.mag[index];
+        const std::uint64_t subtrahend = index < b.mag.size() ? b.mag[index] : 0;
+        result.mag[index] = value - subtrahend - borrow; // unsigned wrap is defined
+        borrow = borrow == 0 ? (value < subtrahend ? 1 : 0) : (value <= subtrahend ? 1 : 0);
+    }
+    bigTrim(result);
+    return result;
+}
+
+[[nodiscard]] BigInt bigNeg(BigInt value)
+{
+    value.sign = -value.sign;
+    return value;
+}
+
+[[nodiscard]] BigInt bigAdd(const BigInt& a, const BigInt& b)
+{
+    if (a.sign == 0) {
+        return b;
+    }
+    if (b.sign == 0) {
+        return a;
+    }
+    if (a.sign == b.sign) {
+        return bigAddMag(a, b, a.sign);
+    }
+    const int order = bigCmpMag(a, b);
+    if (order == 0) {
+        return BigInt();
+    }
+    return order > 0 ? bigSubMag(a, b, a.sign) : bigSubMag(b, a, b.sign);
+}
+
+[[nodiscard]] BigInt bigSub(const BigInt& a, const BigInt& b)
+{
+    return bigAdd(a, bigNeg(b));
+}
+
+void mul64Wide(std::uint64_t a, std::uint64_t b, std::uint64_t& low, std::uint64_t& high)
+{
+#if defined(_MSC_VER) && defined(_M_X64)
+    low = _umul128(a, b, &high);
+#else
+    const unsigned __int128 product = static_cast<unsigned __int128>(a) * b;
+    low = static_cast<std::uint64_t>(product);
+    high = static_cast<std::uint64_t>(product >> 64);
+#endif
+}
+
+[[nodiscard]] BigInt bigMul(const BigInt& a, const BigInt& b)
+{
+    if (a.sign == 0 || b.sign == 0) {
+        return BigInt();
+    }
+    BigInt result;
+    result.sign = a.sign * b.sign;
+    result.mag.assign(a.mag.size() + b.mag.size(), 0);
+    for (std::size_t i = 0; i < a.mag.size(); ++i) {
+        std::uint64_t carry = 0;
+        for (std::size_t j = 0; j < b.mag.size(); ++j) {
+            const std::size_t k = i + j;
+            std::uint64_t low = 0;
+            std::uint64_t high = 0;
+            mul64Wide(a.mag[i], b.mag[j], low, high);
+            const std::uint64_t sum = result.mag[k] + low;
+            const std::uint64_t carryOut =
+                high + (sum < result.mag[k] ? 1 : 0) + (sum + carry < sum ? 1 : 0);
+            result.mag[k] = sum + carry;
+            carry = carryOut;
+        }
+        std::size_t k = i + b.mag.size();
+        while (carry != 0) {
+            if (k >= result.mag.size()) {
+                result.mag.push_back(0);
+            }
+            const std::uint64_t sum = result.mag[k] + carry;
+            carry = sum < result.mag[k] ? 1 : 0;
+            result.mag[k] = sum;
+            ++k;
+        }
+    }
+    bigTrim(result);
+    return result;
+}
+
+struct ScaledDouble {
+    BigInt mantissa;
+    int exponent = 0; // value == mantissa * 2^exponent
+};
+
+[[nodiscard]] ScaledDouble scaleDouble(double value)
+{
+    ScaledDouble result;
+    if (value == 0.0) {
+        return result;
+    }
+    int binaryExponent = 0;
+    const double fraction = std::frexp(value, &binaryExponent);
+    const long double scaled = std::ldexp(static_cast<long double>(fraction), 53);
+    const std::int64_t mantissa =
+        static_cast<std::int64_t>(std::llround(static_cast<double>(scaled)));
+    result.mantissa = bigFromInt64(mantissa);
+    result.exponent = binaryExponent - 53;
+    return result;
+}
+
+// Homogeneous point (x, y, w), w > 0, cartesian (x / w, y / w).
+using HTriple = std::array<BigInt, 3>;
+
+[[nodiscard]] HTriple hPointFromDoubles(double px, double py)
+{
+    const ScaledDouble sx = scaleDouble(px);
+    const ScaledDouble sy = scaleDouble(py);
+    const int common = std::min({sx.exponent, sy.exponent, 0});
+    HTriple point;
+    point[0] = bigShiftLeft(sx.mantissa, static_cast<std::size_t>(sx.exponent - common));
+    point[1] = bigShiftLeft(sy.mantissa, static_cast<std::size_t>(sy.exponent - common));
+    point[2] = bigShiftLeft(bigFromInt64(1), static_cast<std::size_t>(-common));
+    return point;
+}
+
+[[nodiscard]] HTriple hCross(const HTriple& a, const HTriple& b)
+{
+    HTriple result;
+    result[0] = bigSub(bigMul(a[1], b[2]), bigMul(a[2], b[1]));
+    result[1] = bigSub(bigMul(a[2], b[0]), bigMul(a[0], b[2]));
+    result[2] = bigSub(bigMul(a[0], b[1]), bigMul(a[1], b[0]));
+    return result;
+}
+
+[[nodiscard]] BigInt hDot(const HTriple& a, const HTriple& b)
+{
+    return bigAdd(bigAdd(bigMul(a[0], b[0]), bigMul(a[1], b[1])), bigMul(a[2], b[2]));
+}
+
+// Exact sign of (b - a) x (c - a) for finite double coordinates.
+[[nodiscard]] int orientSignExact(double ax, double ay, double bx, double by, double cx,
+                                  double cy)
+{
+    const HTriple pa = hPointFromDoubles(ax, ay);
+    const HTriple pb = hPointFromDoubles(bx, by);
+    const HTriple pc = hPointFromDoubles(cx, cy);
+    return hDot(hCross(pa, pb), pc).sign;
+}
+
+// Filtered orientation sign: the double determinant decides only when it is
+// far from zero relative to its terms (rounding error of the two products
+// and the final subtraction is a few units in the last place of the terms,
+// twelve orders below the 1e-12 threshold); everything else, including an
+// exact-looking zero, goes to the exact path.
+[[nodiscard]] int orientSign(double ax, double ay, double bx, double by, double cx, double cy)
+{
+    if ((cx == ax && cy == ay) || (cx == bx && cy == by) || (bx == ax && by == ay)) {
+        return 0; // coincident points: the determinant is exactly zero
+    }
+    const double dx1 = bx - ax;
+    const double dy1 = by - ay;
+    const double dx2 = cx - ax;
+    const double dy2 = cy - ay;
+    const double term1 = dx1 * dy2;
+    const double term2 = dx2 * dy1;
+    const double det = term1 - term2;
+    const double scale = std::fabs(term1) + std::fabs(term2);
+    if (!std::isfinite(det) || !std::isfinite(scale)) {
+        return orientSignExact(ax, ay, bx, by, cx, cy);
+    }
+    if (scale == 0.0) {
+        return 0;
+    }
+    if (std::fabs(det) > 1e-12 * scale) {
+        return det > 0.0 ? 1 : -1;
+    }
+    return orientSignExact(ax, ay, bx, by, cx, cy);
+}
+
+// Filter-only front end of orientSign, forced inline at the pair-test call
+// sites where it runs tens of millions of times per chart set: identical
+// filter arithmetic (same expressions in the same order, so the same
+// decisions), delegating to orientSign — which recomputes the filter and
+// takes the exact path — whenever the filter cannot decide. The exact
+// fallback stays rare (near-degenerate determinants only), so the
+// recomputation costs nothing measurable and every sign is still the
+// exact sign orientSign would return.
+[[nodiscard]] inline int orientSignFast(double ax, double ay, double bx, double by, double cx,
+                                        double cy)
+{
+    if ((cx == ax && cy == ay) || (cx == bx && cy == by) || (bx == ax && by == ay)) {
+        return 0; // coincident points: the determinant is exactly zero
+    }
+    const double dx1 = bx - ax;
+    const double dy1 = by - ay;
+    const double dx2 = cx - ax;
+    const double dy2 = cy - ay;
+    const double term1 = dx1 * dy2;
+    const double term2 = dx2 * dy1;
+    const double det = term1 - term2;
+    const double scale = std::fabs(term1) + std::fabs(term2);
+    if (!std::isfinite(det) || !std::isfinite(scale) || scale == 0.0 ||
+        std::fabs(det) <= 1e-12 * scale) {
+        return orientSign(ax, ay, bx, by, cx, cy);
+    }
+    return det > 0.0 ? 1 : -1;
+}
+
+struct Tri2 {
+    double x[3] = {0.0, 0.0, 0.0};
+    double y[3] = {0.0, 0.0, 0.0};
+    double minX = 0.0;
+    double maxX = 0.0;
+    double minY = 0.0;
+    double maxY = 0.0;
+    int areaSign = 0;
+};
+
+[[nodiscard]] Tri2 makeTri2(double ax, double ay, double bx, double by, double cx, double cy)
+{
+    Tri2 tri;
+    tri.x[0] = ax;
+    tri.y[0] = ay;
+    tri.x[1] = bx;
+    tri.y[1] = by;
+    tri.x[2] = cx;
+    tri.y[2] = cy;
+    tri.minX = std::min({ax, bx, cx});
+    tri.maxX = std::max({ax, bx, cx});
+    tri.minY = std::min({ay, by, cy});
+    tri.maxY = std::max({ay, by, cy});
+    tri.areaSign = orientSignFast(ax, ay, bx, by, cx, cy);
+    return tri;
+}
+
+[[nodiscard]] bool bboxTouchOrDisjoint(const Tri2& a, const Tri2& b)
+{
+    // Intersection inside a strip of zero width has zero area.
+    return a.maxX <= b.minX || b.maxX <= a.minX || a.maxY <= b.minY || b.maxY <= a.minY;
+}
+
+
+// Exact rational clipping fallback for configurations the sign rules cannot
+// settle (vertex-on-edge contacts that still enclose area). Returns true
+// iff the clipped polygon has non-zero signed area.
+[[nodiscard]] bool clipIntersectionHasArea(const Tri2& subject, const Tri2& clip)
+{
+    std::vector<HTriple> polygon;
+    for (int corner = 0; corner < 3; ++corner) {
+        polygon.push_back(hPointFromDoubles(subject.x[corner], subject.y[corner]));
+    }
+    int clipOrder[3] = {0, 1, 2};
+    if (clip.areaSign < 0) {
+        clipOrder[1] = 2;
+        clipOrder[2] = 1;
+    }
+    for (int edge = 0; edge < 3 && !polygon.empty(); ++edge) {
+        const HTriple edgeStart = hPointFromDoubles(clip.x[clipOrder[edge]],
+                                                    clip.y[clipOrder[edge]]);
+        const HTriple edgeEnd =
+            hPointFromDoubles(clip.x[clipOrder[(edge + 1) % 3]],
+                              clip.y[clipOrder[(edge + 1) % 3]]);
+        const HTriple line = hCross(edgeStart, edgeEnd);
+        std::vector<HTriple> clipped;
+        const std::size_t count = polygon.size();
+        for (std::size_t index = 0; index < count; ++index) {
+            const HTriple& current = polygon[index];
+            const HTriple& previous = polygon[(index + count - 1) % count];
+            const int currentSign = hDot(line, current).sign;
+            const int previousSign = hDot(line, previous).sign;
+            const bool currentIn = currentSign >= 0;
+            const bool previousIn = previousSign >= 0;
+            const auto intersection = [&]() {
+                HTriple point = hCross(hCross(previous, current), line);
+                if (point[2].sign < 0) {
+                    point[0] = bigNeg(point[0]);
+                    point[1] = bigNeg(point[1]);
+                    point[2] = bigNeg(point[2]);
+                }
+                return point;
+            };
+            if (currentIn) {
+                if (!previousIn) {
+                    clipped.push_back(intersection());
+                }
+                clipped.push_back(current);
+            } else if (previousIn) {
+                clipped.push_back(intersection());
+            }
+        }
+        polygon = std::move(clipped);
+    }
+    const std::size_t count = polygon.size();
+    if (count < 3) {
+        return false;
+    }
+    // Fan area from vertex 0. Cartesian orient(0, i, i+1) equals the
+    // homogeneous determinant divided by w0 * wi * wi+1 (all weights > 0),
+    // so the signed area sum is zero iff the weighted integer sum is.
+    std::vector<BigInt> prefix(count);
+    std::vector<BigInt> suffix(count + 1);
+    prefix[0] = bigFromInt64(1);
+    for (std::size_t index = 1; index < count; ++index) {
+        prefix[index] = bigMul(prefix[index - 1], polygon[index][2]);
+    }
+    suffix[count] = bigFromInt64(1);
+    for (std::size_t index = count; index-- > 1;) {
+        suffix[index] = bigMul(polygon[index][2], suffix[index + 1]);
+    }
+    BigInt total;
+    for (std::size_t index = 1; index + 1 < count; ++index) {
+        const BigInt determinant =
+            hDot(hCross(polygon[0], polygon[index]), polygon[index + 1]);
+        if (determinant.sign == 0) {
+            continue;
+        }
+        const BigInt multiplier = bigMul(prefix[index - 1], suffix[index + 2]);
+        total = bigAdd(total, bigMul(determinant, multiplier));
+    }
+    return total.sign != 0;
+}
+
+// Positive-area intersection test for two closed triangles (both of positive
+// area). Exact orientation signs throughout. The 18 edge-versus-point
+// orientation signs (each triangle's edges against the other triangle's
+// points) decide containment, proper crossing and separation; a shared
+// full edge is settled by one additional sign. Only the residual
+// vertex-on-edge configurations go to exact rational clipping.
+[[nodiscard]] bool trianglesOverlapPositiveArea(const Tri2& a, const Tri2& b)
+{
+    if (a.areaSign == 0 || b.areaSign == 0 || bboxTouchOrDisjoint(a, b)) {
+        return false;
+    }
+    // Triangles sharing a full edge (the common mesh-adjacency case):
+    // identical point sets overlap positively; otherwise the intersection
+    // has positive area exactly when the third points lie strictly on the
+    // same side of the shared edge line.
+    int matchA[3] = {-1, -1, -1};
+    int matchB[3] = {-1, -1, -1};
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            if (matchB[j] < 0 && a.x[i] == b.x[j] && a.y[i] == b.y[j]) {
+                matchA[i] = j;
+                matchB[j] = i;
+                break;
+            }
+        }
+    }
+    int matches = 0;
+    for (int i = 0; i < 3; ++i) {
+        matches += matchA[i] >= 0 ? 1 : 0;
+    }
+    if (matches == 3) {
+        return true; // identical triangles
+    }
+    if (matches == 2) {
+        int shared0 = -1;
+        int shared1 = -1;
+        int aThird = -1;
+        int bThird = -1;
+        for (int i = 0; i < 3; ++i) {
+            if (matchA[i] >= 0) {
+                if (shared0 < 0) {
+                    shared0 = i;
+                } else {
+                    shared1 = i;
+                }
+            } else {
+                aThird = i;
+            }
+        }
+        for (int j = 0; j < 3; ++j) {
+            if (matchB[j] < 0) {
+                bThird = j;
+            }
+        }
+        const int ownSide = shared1 == (shared0 + 1) % 3 ? a.areaSign : -a.areaSign;
+        // orient(shared0, shared1, bThird) is B's own area determinant up to
+        // the cyclic order in which B traverses the shared edge: forward
+        // keeps the sign, reversed negates it. orientSign returns the exact
+        // sign for every ordering, so the signed areaSign carries the same
+        // value without a second determinant evaluation.
+        const int bShared0 = matchA[shared0];
+        const int otherSide =
+            matchA[shared1] == (bShared0 + 1) % 3 ? b.areaSign : -b.areaSign;
+        if (ownSide != 0 && otherSide != 0) {
+            return ownSide == otherSide;
+        }
+    }
+    if (matches == 1) {
+        // Exactly one shared point: both triangles lie in their wedges at
+        // that point, and positive-area overlap is exactly positive-angle
+        // overlap of the two direction intervals (points close enough to
+        // the shared vertex along a common interior direction lie in both
+        // triangles; disjoint or ray-touching intervals confine the
+        // intersection to a ray). An endpoint of one interval lies
+        // strictly inside the other exactly when the overlap has positive
+        // angle, equal intervals included via the collinear fall-through.
+        int ai = -1;
+        for (int i = 0; i < 3; ++i) {
+            if (matchA[i] >= 0) {
+                ai = i;
+            }
+        }
+        const int bj = matchA[ai];
+        const double sx = a.x[ai];
+        const double sy = a.y[ai];
+        int aOther[2] = {(ai + 1) % 3, (ai + 2) % 3};
+        int bOther[2] = {(bj + 1) % 3, (bj + 2) % 3};
+        if (a.areaSign < 0) {
+            std::swap(aOther[0], aOther[1]);
+        }
+        if (b.areaSign < 0) {
+            std::swap(bOther[0], bOther[1]);
+        }
+        // The four endpoint-inside tests reuse orientation signs by
+        // antisymmetry (orient(S,X,Y) == -orient(S,Y,X) exactly, filter and
+        // exact path alike): with A0/A1 and B1/B2 the wedge endpoints in
+        // counter-clockwise order, the tests need only x1 = orient(S,B1,A0),
+        // x2 = orient(S,A0,B2), x3 = orient(S,B1,A1), x4 = orient(S,A1,B2) --
+        // the B-endpoint tests are (-x1, x3) and (x2, -x4). Evaluation
+        // order and the collinear flag match the direct form exactly.
+        const double b1x = b.x[bOther[0]];
+        const double b1y = b.y[bOther[0]];
+        const double b2x = b.x[bOther[1]];
+        const double b2y = b.y[bOther[1]];
+        const double a1x = a.x[aOther[0]];
+        const double a1y = a.y[aOther[0]];
+        const double a2x = a.x[aOther[1]];
+        const double a2y = a.y[aOther[1]];
+        const int x1 = orientSignFast(sx, sy, b1x, b1y, a1x, a1y);
+        const int x2 = orientSignFast(sx, sy, a1x, a1y, b2x, b2y);
+        bool collinear = x1 == 0 || x2 == 0;
+        bool inside = x1 > 0 && x2 > 0; // A0 strictly inside the B wedge
+        if (!inside) {
+            const int x3 = orientSignFast(sx, sy, b1x, b1y, a2x, a2y);
+            const int x4 = orientSignFast(sx, sy, a2x, a2y, b2x, b2y);
+            collinear = collinear || x3 == 0 || x4 == 0;
+            inside = x3 > 0 && x4 > 0; // A1 strictly inside the B wedge
+            if (!inside) {
+                inside = (x1 < 0 && x3 > 0) || (x2 > 0 && x4 < 0); // B endpoints in A wedge
+            }
+        }
+        if (!collinear) {
+            return inside;
+        }
+        // Collinear ray coincidences fall through to the exact matrix test.
+    }
+    if (matches == 0) {
+        // Separating-axis filter in double precision: it may only prove
+        // separation, and only with a gap a million times the rounding
+        // error bound of the projections; every undecided pair falls
+        // through to the exact signs below.
+        const auto separatedOnAxis = [](double nx, double ny, const Tri2& ta, const Tri2& tb) {
+            double pa[3];
+            double pb[3];
+            double errScale = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                pa[k] = nx * ta.x[k] + ny * ta.y[k];
+                pb[k] = nx * tb.x[k] + ny * tb.y[k];
+                errScale = std::max(errScale, std::fabs(nx * ta.x[k]) + std::fabs(ny * ta.y[k]));
+                errScale = std::max(errScale, std::fabs(nx * tb.x[k]) + std::fabs(ny * tb.y[k]));
+            }
+            const double minA = std::min({pa[0], pa[1], pa[2]});
+            const double maxA = std::max({pa[0], pa[1], pa[2]});
+            const double minB = std::min({pb[0], pb[1], pb[2]});
+            const double maxB = std::max({pb[0], pb[1], pb[2]});
+            double gap = 0.0;
+            if (maxA < minB) {
+                gap = minB - maxA;
+            } else if (maxB < minA) {
+                gap = minA - maxB;
+            } else {
+                return false;
+            }
+            return gap > 1e-9 * errScale;
+        };
+        const Tri2* tris[2] = {&a, &b};
+        for (const Tri2* tri : tris) {
+            for (int e = 0; e < 3; ++e) {
+                const int e2 = (e + 1) % 3;
+                const double nx = -(tri->y[e2] - tri->y[e]);
+                const double ny = tri->x[e2] - tri->x[e];
+                if (nx == 0.0 && ny == 0.0) {
+                    continue;
+                }
+                if (separatedOnAxis(nx, ny, a, b)) {
+                    return false;
+                }
+            }
+        }
+    }
+    int oa[3][3];
+    int ob[3][3];
+    for (int e = 0; e < 3; ++e) {
+        const int e2 = (e + 1) % 3;
+        for (int k = 0; k < 3; ++k) {
+            oa[e][k] = orientSignFast(a.x[e], a.y[e], a.x[e2], a.y[e2], b.x[k], b.y[k]);
+            ob[e][k] = orientSignFast(b.x[e], b.y[e], b.x[e2], b.y[e2], a.x[k], a.y[k]);
+        }
+    }
+    bool allAinB = true;
+    bool allBinA = true;
+    bool anyAinB = false;
+    bool anyBinA = false;
+    for (int k = 0; k < 3; ++k) {
+        bool inB = true;
+        bool inA = true;
+        for (int e = 0; e < 3; ++e) {
+            if (oa[e][k] != 0 && oa[e][k] != a.areaSign) {
+                inA = false;
+            }
+            if (ob[e][k] != 0 && ob[e][k] != b.areaSign) {
+                inB = false;
+            }
+        }
+        anyBinA = anyBinA || inA;
+        anyAinB = anyAinB || inB;
+        allBinA = allBinA && inA;
+        allAinB = allAinB && inB;
+    }
+    if (allAinB || allBinA) {
+        return true; // nested (or identical, handled above)
+    }
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            const int o1 = oa[i][j];
+            const int o2 = oa[i][(j + 1) % 3];
+            if (o1 == 0 || o2 == 0 || o1 == o2) {
+                continue;
+            }
+            const int o3 = ob[j][i];
+            const int o4 = ob[j][(i + 1) % 3];
+            if (o3 != 0 && o4 != 0 && o3 != o4) {
+                return true; // edges cross at interior points of both
+            }
+        }
+    }
+    // A separating edge line (the other triangle wholly in the closed
+    // opposite half-plane) confines the intersection to that line.
+    for (int e = 0; e < 3; ++e) {
+        bool separated = true;
+        for (int k = 0; k < 3; ++k) {
+            if (oa[e][k] == a.areaSign) {
+                separated = false;
+                break;
+            }
+        }
+        if (separated) {
+            return false;
+        }
+    }
+    for (int e = 0; e < 3; ++e) {
+        bool separated = true;
+        for (int k = 0; k < 3; ++k) {
+            if (ob[e][k] == b.areaSign) {
+                separated = false;
+                break;
+            }
+        }
+        if (separated) {
+            return false;
+        }
+    }
+    if (!anyAinB && !anyBinA) {
+        return false;
+    }
+    return clipIntersectionHasArea(a, b);
+}
+
+struct OverlapHit {
+    bool found = false;
+    std::size_t first = 0;
+    std::size_t second = 0;
+};
+
+// First positive-area overlapping pair in a set of triangles, by an
+// x-sweep: triangles are visited in bounding-box minX order and only
+// tested against the active set whose x-interval still overlaps the
+// current triangle with positive width (plus a y-interval test before the
+// exact pair test). For a chart-sized tiling the active set is one column
+// of triangles, so the scan is linear in the number of neighbouring pairs
+// rather than quadratic in the chart size; memory is one index per live
+// triangle. Visit order is fully deterministic (ties by minY, then index),
+// and each unordered pair is tested at most once.
+[[nodiscard]] OverlapHit findFirstOverlap(const std::vector<Tri2>& triangles)
+{
+    OverlapHit hit;
+    // Sweep keys carry their sort keys by value: the visit order (minX, then
+    // minY, then index) is identical to sorting indices through the triangle
+    // array, without two random-access loads per comparison.
+    struct SweepKey {
+        double minX = 0.0;
+        double minY = 0.0;
+        std::size_t index = 0;
+    };
+    std::vector<SweepKey> keys;
+    keys.reserve(triangles.size());
+    for (std::size_t index = 0; index < triangles.size(); ++index) {
+        if (triangles[index].areaSign != 0) {
+            keys.push_back({triangles[index].minX, triangles[index].minY, index});
+        }
+    }
+    if (keys.size() < 2) {
+        return hit;
+    }
+    std::sort(keys.begin(), keys.end(), [](const SweepKey& a, const SweepKey& b) {
+        if (a.minX != b.minX) {
+            return a.minX < b.minX;
+        }
+        if (a.minY != b.minY) {
+            return a.minY < b.minY;
+        }
+        return a.index < b.index;
+    });
+    // Banded active set: the plain scan below visits every live entry for
+    // every current triangle (one chart column of dead y-disjoint entries
+    // per test), so when triangles have a usable mean height the active
+    // set is also indexed into uniform y bands (cell sized by the mean
+    // triangle height). A triangle is inserted
+    // into every band its y-interval touches and a query scans every band
+    // the current triangle touches, so every y-overlapping live pair is
+    // still found; candidates are then tested in insertion (seq) order —
+    // exactly the order the plain scan tests them — so the first hit is
+    // identical. Band choice affects only speed, never the candidate set.
+    // Falls back to the plain scan for degenerate heights, tiny band
+    // counts, very tall triangles on average, or huge charts (whose band
+    // storage would dwarf the scan it saves).
+    {
+        struct BandEntry {
+            double maxX = 0.0;
+            double minY = 0.0;
+            double maxY = 0.0;
+            std::size_t index = 0;
+            std::size_t seq = 0;
+        };
+        double yLo = std::numeric_limits<double>::infinity();
+        double yHi = -std::numeric_limits<double>::infinity();
+        double heightSum = 0.0;
+        for (const SweepKey& key : keys) {
+            const Tri2& tri = triangles[key.index];
+            yLo = std::min(yLo, tri.minY);
+            yHi = std::max(yHi, tri.maxY);
+            heightSum += tri.maxY - tri.minY;
+        }
+        const double meanHeight = heightSum / static_cast<double>(keys.size());
+        if (keys.size() <= 262144 && std::isfinite(yLo) && std::isfinite(yHi) && yHi > yLo &&
+            std::isfinite(meanHeight) && meanHeight > 0.0) {
+            std::size_t bandCount = static_cast<std::size_t>(
+                std::ceil((yHi - yLo) / meanHeight));
+            bandCount = std::clamp<std::size_t>(bandCount, 1, 4096);
+            const double cellH = (yHi - yLo) / static_cast<double>(bandCount);
+            const auto bandOf = [yLo, cellH, bandCount](double y) {
+                const std::size_t band =
+                    static_cast<std::size_t>(std::floor((y - yLo) / cellH));
+                return std::min(band, bandCount - 1);
+            };
+            std::size_t totalSpan = 0;
+            for (const SweepKey& key : keys) {
+                const Tri2& tri = triangles[key.index];
+                totalSpan += bandOf(tri.maxY) - bandOf(tri.minY) + 1;
+                if (totalSpan > 6 * keys.size()) {
+                    break;
+                }
+            }
+            if (bandCount >= 2 && totalSpan <= 6 * keys.size()) {
+                std::vector<std::vector<BandEntry>> bands(bandCount);
+                std::vector<BandEntry> cand;
+                cand.reserve(64);
+                for (std::size_t seqPos = 0; seqPos < keys.size(); ++seqPos) {
+                    const std::size_t current = keys[seqPos].index;
+                    const Tri2& b = triangles[current];
+                    const std::size_t qb0 = bandOf(b.minY);
+                    const std::size_t qb1 = bandOf(b.maxY);
+                    cand.clear();
+                    for (std::size_t bandIdx = qb0; bandIdx <= qb1; ++bandIdx) {
+                        std::vector<BandEntry>& vec = bands[bandIdx];
+                        std::size_t write = 0;
+                        for (std::size_t read = 0; read < vec.size(); ++read) {
+                            const BandEntry entry = vec[read];
+                            if (entry.maxX <= b.minX) {
+                                continue; // expired: dropped from this band
+                            }
+                            if (write != read) {
+                                vec[write] = entry;
+                            }
+                            ++write;
+                            if (entry.maxY <= b.minY || b.maxY <= entry.minY) {
+                                continue;
+                            }
+                            cand.push_back(entry);
+                        }
+                        vec.resize(write);
+                    }
+                    // One band: entries are already in insertion order and
+                    // appear once, so neither the sort nor the dedupe runs.
+                    if (qb0 != qb1) {
+                        std::sort(cand.begin(), cand.end(),
+                                  [](const BandEntry& x, const BandEntry& y) { return x.seq < y.seq; });
+                    }
+                    std::size_t prevSeq = std::numeric_limits<std::size_t>::max();
+                    for (const BandEntry& entry : cand) {
+                        if (entry.seq == prevSeq) {
+                            continue; // same triangle reached through two bands
+                        }
+                        prevSeq = entry.seq;
+                        if (trianglesOverlapPositiveArea(triangles[entry.index], b)) {
+                            hit.found = true;
+                            hit.first = std::min(entry.index, current);
+                            hit.second = std::max(entry.index, current);
+                            return hit;
+                        }
+                    }
+                    for (std::size_t bandIdx = qb0; bandIdx <= qb1; ++bandIdx) {
+                        bands[bandIdx].push_back({b.maxX, b.minY, b.maxY, current, seqPos});
+                    }
+                }
+                return hit;
+            }
+        }
+    }
+    // Active entries carry the three bounds the scan tests by value, in
+    // insertion order: the scan touches every live entry for every current
+    // triangle, so gathering them through the triangle array cost more than
+    // the pair tests the scan exists to find. Kept set, visit order and
+    // pair-test order are exactly as with indices into `triangles`.
+    struct ActiveEntry {
+        double maxX = 0.0;
+        double minY = 0.0;
+        double maxY = 0.0;
+        std::size_t index = 0;
+    };
+    std::vector<ActiveEntry> active;
+    active.reserve(std::min<std::size_t>(keys.size(), 1024));
+    for (const SweepKey& key : keys) {
+        const std::size_t current = key.index;
+        const Tri2& b = triangles[current];
+        std::size_t write = 0;
+        for (std::size_t read = 0; read < active.size(); ++read) {
+            ActiveEntry entry = active[read];
+            if (entry.maxX <= b.minX) {
+                continue; // x-intervals touch or are disjoint: zero-width intersection
+            }
+            active[write++] = entry;
+            if (entry.maxY <= b.minY || b.maxY <= entry.minY) {
+                continue;
+            }
+            if (trianglesOverlapPositiveArea(triangles[entry.index], b)) {
+                hit.found = true;
+                hit.first = std::min(entry.index, current);
+                hit.second = std::max(entry.index, current);
+                return hit;
+            }
+        }
+        active.resize(write);
+        active.push_back({b.maxX, b.minY, b.maxY, current});
+    }
+    return hit;
+}
 
 // Fragments are grouped into charts of at most this many islands, so one rectangle pays for
 // one gutter instead of one per fragment.
@@ -490,10 +1371,23 @@ struct ChartMask {
 }
 
 
-[[nodiscard]] ChartPlane fitChartPlane(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
-                                       const std::vector<std::uint32_t>& triangles,
-                                       const Vec3& seedNormal)
+// Core of fitChartPlane. With earlyExit set (merge acceptance only), the
+// measurement loop returns at the first triangle that settles the predicate
+// — inverted, or distortion past earlyExitDistortionLimit — leaving the
+// extents and projected area partial. Callers that read those fields (split
+// scoring, island planes, refinement plane) use the full fit; the merge
+// predicate only reads usable/distortion on the reject path and discards
+// the plane, and a passing fit runs the loop to completion either way, so
+// accepted planes are identical.
+[[nodiscard]] ChartPlane fitChartPlaneCore(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
+                                           const std::vector<std::uint32_t>& triangles,
+                                           const Vec3& seedNormal, bool earlyExit,
+                                           double earlyExitDistortionLimit,
+                                           std::vector<std::array<double, 6>>* collectedCoords)
 {
+    if (collectedCoords != nullptr) {
+        collectedCoords->reserve(triangles.size());
+    }
     ChartPlane plane;
     plane.normal = seedNormal;
     Vec3 normalSum{0.0, 0.0, 0.0};
@@ -546,6 +1440,10 @@ struct ChartMask {
             minV = std::min(minV, projected[corner].y);
             maxV = std::max(maxV, projected[corner].y);
         }
+        if (collectedCoords != nullptr) {
+            collectedCoords->push_back({projected[0].x, projected[0].y, projected[1].x,
+                                        projected[1].y, projected[2].x, projected[2].y});
+        }
         const double twiceArea = (projected[1].x - projected[0].x) * (projected[2].y - projected[0].y) -
                                  (projected[1].y - projected[0].y) * (projected[2].x - projected[0].x);
         plane.projectedArea += 0.5 * twiceArea;
@@ -557,10 +1455,16 @@ struct ChartMask {
                                                 projected[1], projected[2]);
         if (!map.defined || map.inverted || !(twiceArea > 0.0)) {
             plane.usable = false;
+            if (earlyExit) {
+                return plane;
+            }
             continue;
         }
         if (area32 > distortionLimit) {
             plane.distortion = std::max(plane.distortion, map.distortion);
+            if (earlyExit && plane.distortion > earlyExitDistortionLimit) {
+                return plane;
+            }
         }
     }
     plane.minU = minU;
@@ -575,6 +1479,59 @@ struct ChartMask {
         plane.usable = false;
     }
     return plane;
+}
+
+[[nodiscard]] ChartPlane fitChartPlane(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
+                                       const std::vector<std::uint32_t>& triangles,
+                                       const Vec3& seedNormal)
+{
+    return fitChartPlaneCore(mesh, infos, triangles, seedNormal, false, 0.0, nullptr);
+}
+
+// Does this chart, projected on the plane it was fitted with
+// (the same projection arithmetic fitChartPlane uses), contain two triangles
+// whose projections intersect with positive area? Per-triangle orientation
+// (plane.usable) cannot see this: a chart that wraps or folds in 3D projects
+// distant arms onto the same plane region while every single triangle keeps
+// a positive projected area. Used for charts too large to collect fit
+// projections (see coordsHasPositiveOverlap): re-projection keeps peak
+// memory at the Tri2 array alone there.
+[[nodiscard]] bool chartHasPositiveOverlap(const Mesh& mesh,
+                                           const std::vector<std::uint32_t>& triangles,
+                                           const ChartPlane& plane)
+{
+    std::vector<Tri2> projected;
+    projected.reserve(triangles.size());
+    for (const auto triangle : triangles) {
+        const auto& corners = mesh.triangles[triangle];
+        double px[3];
+        double py[3];
+        for (int corner = 0; corner < 3; ++corner) {
+            const Vec3 delta =
+                mesh.vertices[corners[static_cast<std::size_t>(corner)]].position - plane.origin;
+            px[corner] = dot(delta, plane.axisU);
+            py[corner] = dot(delta, plane.axisV);
+        }
+        projected.push_back(makeTri2(px[0], py[0], px[1], py[1], px[2], py[2]));
+    }
+    return findFirstOverlap(projected).found;
+}
+
+// Overlap test over projections a fit already computed (one
+// {x0,y0,x1,y1,x2,y2} per triangle, input order): builds the same Tri2s
+// makeTri2 built from a re-projection (identical coordinates, identical
+// order) and runs the same sweep, so the verdict and — where the caller
+// reads it — the first hit are identical to re-projecting the chart on the
+// same plane. The saving is only the avoided second projection (vertex
+// loads and dots), which acceptance fits had already paid for.
+[[nodiscard]] bool coordsHasPositiveOverlap(const std::vector<std::array<double, 6>>& coords)
+{
+    std::vector<Tri2> tris;
+    tris.reserve(coords.size());
+    for (const auto& c : coords) {
+        tris.push_back(makeTri2(c[0], c[1], c[2], c[3], c[4], c[5]));
+    }
+    return findFirstOverlap(tris).found;
 }
 
 // Dominant eigenvector of a symmetric 3x3 matrix by power iteration from three fixed
@@ -745,12 +1702,32 @@ struct PendingChart {
     while (!pending.empty()) {
         PendingChart chart = std::move(pending.back());
         pending.pop_back();
-        const ChartPlane plane = fitChartPlane(mesh, infos, chart.triangles, chart.seedNormal);
-        if ((plane.usable && plane.distortion <= distortionLimit) || chart.triangles.size() <= 1) {
+        std::vector<std::array<double, 6>> coords;
+        const bool collectCoords = chart.triangles.size() <= 262144;
+        const ChartPlane plane =
+            fitChartPlaneCore(mesh, infos, chart.triangles, chart.seedNormal, false, 0.0,
+                              collectCoords ? &coords : nullptr);
+        // a chart is only accepted when its projection is also
+        // free of positive-area triangle overlap. Overlap rejections are
+        // counted in overlapSplits, and it sends the chart through the
+        // same narrowing-cone / bisection machinery below,
+        // which terminates because every split hands down strictly smaller
+        // charts and a single triangle cannot overlap itself.
+        bool overlaps = false;
+        bool acceptable = (plane.usable && plane.distortion <= distortionLimit) ||
+                          chart.triangles.size() <= 1;
+        if (acceptable && chart.triangles.size() > 1) {
+            overlaps = collectCoords ? coordsHasPositiveOverlap(coords)
+                                     : chartHasPositiveOverlap(mesh, chart.triangles, plane);
+            acceptable = !overlaps;
+        }
+        if (acceptable) {
             accepted.push_back({std::move(chart.triangles), chart.seedNormal});
             continue;
         }
-        if (plane.usable) {
+        if (overlaps) {
+            ++stats.overlapSplits;
+        } else if (plane.usable) {
             ++stats.distortionSplits;
         } else {
             ++stats.inversionSplits;
@@ -780,6 +1757,92 @@ struct PendingChart {
     return accepted;
 }
 
+// Per-chart plane sums (the first loop of fitChartPlaneCore over one chart's
+// triangles, in the same order with the same terms), cached so a merge
+// attempt can form the combined plane in O(1). Summing two charts' cached
+// sums regroups the fit's additions (fit interleaves by triangle id), which
+// moves the plane by ~1e-10 rad at most — the prefilter below only rejects
+// with margins three orders wider than that, and everything it passes still
+// runs the full fit.
+struct ChartSums {
+    double area = 0.0;
+    Vec3 normalSum{0.0, 0.0, 0.0};
+    Vec3 centroidSum{0.0, 0.0, 0.0};
+    float maxArea32 = 0.0f;
+};
+
+// Sound merge pre-rejection: if any triangle of the small chart already
+// fails the fit's orientation/distortion gates on the combined plane,
+// the full fit rejects too, so the attempt can be refused without fitting
+// the target's triangles. The combined plane here is formed from cached
+// sums (regrouped additions, see ChartSums), so a rejection is returned
+// only with wide margins -- determinant relative margin 1e-7 against a
+// ~1e-10 perturbation, distortion margin 1e-4 against Jacobian rounding --
+// and only when the combined normal is well defined. Everything else
+// passes through to the unchanged full fit + overlap predicate.
+[[nodiscard]] bool mergeClearlyRejected(const Mesh& mesh, const std::vector<TriangleInfo>& infos,
+                                        const std::vector<std::uint32_t>& smallTriangles,
+                                        const ChartSums& target, const ChartSums& small,
+                                        double distortionLimit)
+{
+    const double totalArea = target.area + small.area;
+    if (!(totalArea > 0.0)) {
+        return false;
+    }
+    const Vec3 normalSum = target.normalSum + small.normalSum;
+    const double normalLength = norm(normalSum);
+    if (!(normalLength > 1e-9 * totalArea) || !std::isfinite(normalLength)) {
+        return false;
+    }
+    const Vec3 normal = normalSum / normalLength;
+    const Vec3 origin = (target.centroidSum + small.centroidSum) / totalArea;
+    const std::array<Vec3, 2> basis = planeBasis(normal);
+    const double maxArea32 =
+        static_cast<double>(std::max(target.maxArea32, small.maxArea32));
+    const double orientationLimit = kOrientationAreaRatio * maxArea32;
+    const double distortionGate = kDistortionAreaRatio * maxArea32;
+    for (const auto triangle : smallTriangles) {
+        const double area32 = static_cast<double>(infos[triangle].area32);
+        if (!(area32 > orientationLimit)) {
+            continue;
+        }
+        const auto& corners = mesh.triangles[triangle];
+        Vec3 points[3];
+        Vec2 projected[3];
+        for (int corner = 0; corner < 3; ++corner) {
+            points[corner] = mesh.vertices[corners[static_cast<std::size_t>(corner)]].position;
+            projected[corner] = {dot(points[corner] - origin, basis[0]),
+                                 dot(points[corner] - origin, basis[1])};
+        }
+        const double term1 = (projected[1].x - projected[0].x) * (projected[2].y - projected[0].y);
+        const double term2 = (projected[1].y - projected[0].y) * (projected[2].x - projected[0].x);
+        const double det = term1 - term2;
+        const double scale = std::fabs(term1) + std::fabs(term2);
+        const bool wellConditioned =
+            std::isfinite(det) && std::isfinite(scale) && std::fabs(det) > 1e-7 * scale;
+        if (!wellConditioned) {
+            continue;
+        }
+        if (!(det > 0.0)) {
+            return true; // projected inverted on the combined plane
+        }
+        // Distortion witness by tilt: an orthographic projection's singular
+        // ratio is exactly sec(tilt) - 1 for tilt the angle between the
+        // triangle normal and the plane normal, and measureTriangle's
+        // Jacobian agrees with it to rounding on well-conditioned triangles
+        // (det relative margin above); the 1e-4 margin covers both that and
+        // the regrouped-plane shift. (An undefined Jacobian also rejects in
+        // the fit via usable=false, so no defined check is needed here.)
+        if (area32 > distortionGate) {
+            const double tiltCos = dot(infos[triangle].normal, normal);
+            if (tiltCos > 0.0 && 1.0 / tiltCos - 1.0 > distortionLimit + 1e-4) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Absorbs charts that are too small to deserve their own rectangle into a chart whose plane
 // they fit. A fragment of a fused reconstruction is usually its own connected component, so
 // adjacency is measured in space: two charts are candidates when their bounding boxes,
@@ -798,19 +1861,30 @@ struct PendingChart {
         Vec3 lower{0.0, 0.0, 0.0};
         Vec3 upper{0.0, 0.0, 0.0};
         double radius = 0.0;
+        ChartSums sums;
     };
-    const auto boxOf = [&mesh](const RawChart& chart) {
+    const auto boxOf = [&mesh, &infos](const RawChart& chart) {
         ChartBox box;
         Vec3 lower{1e300, 1e300, 1e300};
         Vec3 upper{-1e300, -1e300, -1e300};
         for (const auto triangle : chart.triangles) {
-            for (const auto corner : mesh.triangles[triangle]) {
-                const Vec3& position = mesh.vertices[corner].position;
+            const TriangleInfo& info = infos[triangle];
+            Vec3 points[3];
+            for (int corner = 0; corner < 3; ++corner) {
+                const Vec3& position =
+                    mesh.vertices[mesh.triangles[triangle][static_cast<std::size_t>(corner)]]
+                        .position;
+                points[corner] = position;
                 lower = {std::min(lower.x, position.x), std::min(lower.y, position.y),
                          std::min(lower.z, position.z)};
                 upper = {std::max(upper.x, position.x), std::max(upper.y, position.y),
                          std::max(upper.z, position.z)};
             }
+            box.sums.area += info.area;
+            box.sums.maxArea32 = std::max(box.sums.maxArea32, info.area32);
+            box.sums.normalSum = box.sums.normalSum + info.normal * info.area;
+            const Vec3 centroid = (points[0] + points[1] + points[2]) / 3.0;
+            box.sums.centroidSum = box.sums.centroidSum + centroid * info.area;
         }
         box.lower = lower;
         box.upper = upper;
@@ -846,6 +1920,10 @@ struct PendingChart {
             if (charts[target].triangles.size() < charts[current].triangles.size()) {
                 continue; // a fragment grows into a chart at least as large as itself
             }
+            if (charts[target].triangles.size() + charts[current].triangles.size() >
+                kMaxMergeCombinedTriangles) {
+                continue; // verifying this combined chart costs more than the merge saves
+            }
             const ChartBox& other = boxes[target];
             const bool overlap = grown.upper.x + grown.radius >= other.lower.x &&
                                  other.upper.x + grown.radius >= grown.lower.x &&
@@ -856,18 +1934,50 @@ struct PendingChart {
             if (!overlap) {
                 continue;
             }
+            if (mergeClearlyRejected(mesh, infos, charts[current].triangles, boxes[target].sums,
+                                     boxes[current].sums, distortionLimit)) {
+                ++stats.mergeRefusals;
+                continue;
+            }
             std::vector<std::uint32_t> combined;
             combined.reserve(charts[target].triangles.size() + charts[current].triangles.size());
             std::merge(charts[target].triangles.begin(), charts[target].triangles.end(),
                        charts[current].triangles.begin(), charts[current].triangles.end(),
                        std::back_inserter(combined));
-            const ChartPlane plane = fitChartPlane(mesh, infos, combined, charts[target].seedNormal);
-            if (!plane.usable || plane.distortion > distortionLimit) {
+            std::vector<std::array<double, 6>> coords;
+            const bool collectCoords = combined.size() <= 262144;
+            const ChartPlane plane =
+                fitChartPlaneCore(mesh, infos, combined, charts[target].seedNormal, true,
+                                  distortionLimit, collectCoords ? &coords : nullptr);
+            // the merged chart must also stay overlap-free on
+            // the target plane; two individually clean charts can fold onto
+            // each other when merged onto one plane.
+            if (!plane.usable || plane.distortion > distortionLimit ||
+                (collectCoords ? coordsHasPositiveOverlap(coords)
+                               : chartHasPositiveOverlap(mesh, combined, plane))) {
                 ++stats.mergeRefusals;
                 continue;
             }
             charts[target].triangles = std::move(combined);
-            boxes[target] = boxOf(charts[target]);
+            // O(1) box/sums update: the union box is bit-identical to
+            // recomputing it (min/max over the union), while the sums add
+            // regroups the fit's additions — those feed only the margin-
+            // guarded prefilter, never the fit itself.
+            {
+                ChartBox& grownBox = boxes[target];
+                const ChartBox& smallBox = boxes[current];
+                grownBox.lower = {std::min(grownBox.lower.x, smallBox.lower.x),
+                                  std::min(grownBox.lower.y, smallBox.lower.y),
+                                  std::min(grownBox.lower.z, smallBox.lower.z)};
+                grownBox.upper = {std::max(grownBox.upper.x, smallBox.upper.x),
+                                  std::max(grownBox.upper.y, smallBox.upper.y),
+                                  std::max(grownBox.upper.z, smallBox.upper.z)};
+                grownBox.radius = 0.5 * norm(grownBox.upper - grownBox.lower);
+                grownBox.sums.area += smallBox.sums.area;
+                grownBox.sums.normalSum = grownBox.sums.normalSum + smallBox.sums.normalSum;
+                grownBox.sums.centroidSum = grownBox.sums.centroidSum + smallBox.sums.centroidSum;
+                grownBox.sums.maxArea32 = std::max(grownBox.sums.maxArea32, smallBox.sums.maxArea32);
+            }
             absorbed[current] = 1;
             ++stats.merged;
             break;
@@ -1119,9 +2229,22 @@ struct ChartShape {
     return {static_cast<float>(u), static_cast<float>(v)};
 }
 
-}
+// Size-independent chart preparation: chart topology, island planes and fragment grouping
+// depend only on the mesh and the charting options (cone angle, distortion limit, minimum
+// chart size) - never on the canvas side, the gutter or the density - so the canvas search
+// pays for them once. Private to this file.
+struct ChartPreparation {
+    bool empty = false;
+    std::vector<TriangleInfo> infos;
+    std::vector<std::vector<std::uint32_t>> adjacency;
+    std::vector<ChartShape> shapes;
+    double totalWorldArea = 0.0;
+    AtlasChartingStats stats;
+};
 
-AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
+
+[[nodiscard]] ChartPreparation prepareCharts(const Mesh& mesh,
+                                               const AtlasOptions& options)
 {
     if (!std::isfinite(options.maxChartAngleDegrees) || !std::isfinite(options.texelsPerUnit) ||
         !std::isfinite(options.maxDistortion)) {
@@ -1129,20 +2252,17 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
     }
     checkMesh(mesh);
 
-    AtlasLayout layout;
+    ChartPreparation prep;
     if (mesh.triangles.empty()) {
-        return layout; // nothing to unwrap: an atlas of no size and no charts
+        prep.empty = true;
+        return prep; // nothing to unwrap: no charts at all
     }
 
-    const std::uint32_t gutter = options.gutter;
-    const std::uint32_t baseSide = atlasSide(options.targetAtlasSize, gutter);
-    const std::uint32_t maxSide = std::max(options.maxAtlasSize, baseSide);
-
-    const std::vector<TriangleInfo> infos = triangleInfos(mesh);
+    std::vector<TriangleInfo> infos = triangleInfos(mesh);
     std::uint32_t nonManifoldEdges = 0;
-    const std::vector<std::vector<std::uint32_t>> adjacency = triangleAdjacency(mesh, &nonManifoldEdges);
+    std::vector<std::vector<std::uint32_t>> adjacency = triangleAdjacency(mesh, &nonManifoldEdges);
     const double splitLimit = std::max(options.maxDistortion, 0.0) * kDistortionMargin;
-    AtlasChartingStats& charting = layout.charting;
+    AtlasChartingStats charting;
     charting.nonManifoldEdges = nonManifoldEdges;
 
     // The distortion limit is a tilt limit: |1 / cos(t) - 1| <= maxDistortion admits no
@@ -1268,6 +2388,41 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
             });
         }
     }
+
+    prep.infos = std::move(infos);
+    prep.adjacency = std::move(adjacency);
+    prep.shapes = std::move(shapes);
+    prep.totalWorldArea = totalWorldArea;
+    prep.stats = std::move(charting);
+    return prep;
+}
+
+// The size-dependent half of the atlas build, run on a prepared chart set: the canvas-side
+// density search, the packing and the layout emission. Preparation and packing are private
+// to this file; the public entry points are buildAtlas (one-shot) and buildAtlasCompact.
+[[nodiscard]] AtlasLayout packPrepared(const ChartPreparation& prep, const Mesh& mesh,
+                                       const AtlasOptions& options,
+                                       std::vector<ChartShape>& shapes)
+{
+    if (prep.empty) {
+        return AtlasLayout(); // nothing to unwrap: an atlas of no size and no charts
+    }
+
+    const std::uint32_t gutter = options.gutter;
+    const std::uint32_t baseSide = atlasSide(options.targetAtlasSize, gutter);
+
+    const std::uint32_t maxSide = std::max(options.maxAtlasSize, baseSide);
+
+    // chartSlots rewrites the island placements in place, so the caller hands
+    // in its own copy of the prepared shapes (packPreparedChecked
+    // may split an island after seeing the emitted float32 UVs and re-pack
+    // from the same working copy).
+    const std::vector<TriangleInfo>& infos = prep.infos;
+    const std::vector<std::vector<std::uint32_t>>& adjacency = prep.adjacency;
+    const double totalWorldArea = prep.totalWorldArea;
+    AtlasLayout layout;
+    layout.charting = prep.stats;
+    AtlasChartingStats& charting = layout.charting;
 
     // Density search. A requested density is lowered until the rectangles fit and never
     // raised. A derived one starts from the packing estimate, is lowered if that estimate
@@ -1520,6 +2675,140 @@ AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
     return layout;
 }
 
+// float32 safety net. Chart acceptance and merging are decided
+// on double plane projections; rounding the emitted UVs to float32 can in
+// principle close a sub-ulp gap between two disjoint projected triangles
+// and create a positive-area overlap that only exists in the emitted
+// coordinates. After each pack the emitted float32 UV triangles of every
+// chart are re-tested exactly (float32 widened to double is exact). When a
+// pair overlaps, the island holding both source triangles is bisected with
+// the existing splitChart machinery into two islands on the same plane;
+// packIslands then places the halves in disjoint sub-rectangles, so the
+// overlap cannot survive the re-pack, and any overlap inside a half is
+// split again on the next pass. Each split strictly reduces island sizes,
+// so the loop ends within one split per triangle; the safety cap returns
+// the layout untouched rather than looping forever (validateAtlas then
+// reports the overlap). Splits are counted in overlapSplits, like the
+// acceptance rejections.
+[[nodiscard]] AtlasLayout packPreparedChecked(const ChartPreparation& prep, const Mesh& mesh,
+                                              const AtlasOptions& options)
+{
+    std::vector<ChartShape> shapes = prep.shapes;
+    std::uint64_t packSplits = 0;
+    for (;;) {
+        AtlasLayout layout = packPrepared(prep, mesh, options, shapes);
+        const auto finish = [&layout, packSplits]() {
+            const std::uint64_t extra = std::min<std::uint64_t>(
+                packSplits, std::numeric_limits<std::uint32_t>::max());
+            layout.charting.overlapSplits += static_cast<std::uint32_t>(extra);
+            return layout;
+        };
+        if (packSplits > layout.triangles.size()) {
+            return finish();
+        }
+        bool splitDone = false;
+        for (std::size_t chartIndex = 0; chartIndex < layout.charts.size() && !splitDone;
+             ++chartIndex) {
+            const AtlasChart& chart = layout.charts[chartIndex];
+            std::vector<Tri2> emitted;
+            emitted.reserve(chart.triangleCount);
+            for (std::uint32_t slot = chart.firstTriangle;
+                 slot < chart.firstTriangle + chart.triangleCount; ++slot) {
+                const auto& corners = layout.triangles[slot];
+                double px[3];
+                double py[3];
+                for (int corner = 0; corner < 3; ++corner) {
+                    const Uv uv = layout.vertices[corners[static_cast<std::size_t>(corner)]].uv;
+                    px[corner] = static_cast<double>(uv.u) * static_cast<double>(layout.width);
+                    py[corner] = static_cast<double>(uv.v) * static_cast<double>(layout.height);
+                }
+                emitted.push_back(makeTri2(px[0], py[0], px[1], py[1], px[2], py[2]));
+            }
+            const OverlapHit hit = findFirstOverlap(emitted);
+            if (!hit.found) {
+                continue;
+            }
+            const std::uint32_t slotA = chart.firstTriangle + static_cast<std::uint32_t>(hit.first);
+            const std::uint32_t slotB =
+                chart.firstTriangle + static_cast<std::uint32_t>(hit.second);
+            const std::uint32_t sourceA = layout.chartTriangles[slotA];
+            const std::uint32_t sourceB = layout.chartTriangles[slotB];
+            if (chartIndex >= shapes.size()) {
+                continue;
+            }
+            auto& islands = shapes[chartIndex].islands;
+            for (std::size_t islandIndex = 0; islandIndex < islands.size(); ++islandIndex) {
+                ChartIsland& island = islands[islandIndex];
+                const bool hasA = std::find(island.triangles.begin(), island.triangles.end(),
+                                            sourceA) != island.triangles.end();
+                const bool hasB = std::find(island.triangles.begin(), island.triangles.end(),
+                                            sourceB) != island.triangles.end();
+                if (!hasA || !hasB || island.triangles.size() <= 1) {
+                    continue;
+                }
+                auto halves = splitChart(mesh, prep.infos, island.triangles, island.plane);
+                if (halves.first.empty() || halves.second.empty()) {
+                    continue;
+                }
+                ChartIsland first = island;
+                ChartIsland second = island;
+                first.triangles = std::move(halves.first);
+                second.triangles = std::move(halves.second);
+                islands[islandIndex] = std::move(first);
+                islands.insert(islands.begin() + static_cast<std::ptrdiff_t>(islandIndex) + 1,
+                               std::move(second));
+                ++packSplits;
+                splitDone = true;
+                break;
+            }
+        }
+        if (!splitDone) {
+            return finish();
+        }
+    }
+}
+
+} // namespace
+
+AtlasLayout buildAtlas(const Mesh& mesh, const AtlasOptions& options)
+{
+    return packPreparedChecked(prepareCharts(mesh, options), mesh, options);
+}
+
+AtlasLayout buildAtlasCompact(const Mesh& mesh, const AtlasOptions& options)
+{
+    // One call, one preparation: the canvas search below re-packs the prepared charts per
+    // probed side instead of re-charting, and is byte-identical to probing with the one-shot
+    // buildAtlas per side.
+    const ChartPreparation prep = prepareCharts(mesh, options);
+    AtlasOptions probe = options;
+    const double wanted = options.texelsPerUnit;
+    AtlasLayout layout = packPreparedChecked(prep, mesh, probe);
+    if (layout.width > kCompactSearchMinimumSide && wanted > 0.0) {
+        // The canvas was only an upper bound: the smallest side that still packs the charts
+        // at the requested density is the one worth writing. Holding the density is monotone
+        // in the side, so a bisection finds it exactly, asking the packer each time.
+        std::uint32_t tooSmall = kCompactSearchMinimumSide;
+        std::uint32_t fits = layout.width;
+        while (tooSmall + 1 < fits) {
+            const auto middle = tooSmall + (fits - tooSmall) / 2;
+            probe.targetAtlasSize = middle;
+            const AtlasLayout attempt = packPreparedChecked(prep, mesh, probe);
+            if (attempt.texelsPerUnit >= kCompactSearchDensityFactor * wanted) {
+                fits = middle;
+            } else {
+                tooSmall = middle;
+            }
+        }
+        if (fits < layout.width) {
+            probe.targetAtlasSize = fits;
+            layout = packPreparedChecked(prep, mesh, probe);
+        }
+    }
+    return layout;
+}
+
+
 std::string describeCharting(const AtlasLayout& layout)
 {
     const AtlasChartingStats& charting = layout.charting;
@@ -1533,7 +2822,8 @@ std::string describeCharting(const AtlasLayout& layout)
                        "), cone " + cone + " deg, splits cone " +
                        number(charting.coneSplits) + " distortion " +
                        number(charting.distortionSplits) + " inversion " +
-                       number(charting.inversionSplits) + " topology " +
+                       number(charting.inversionSplits) + " overlap " +
+                       number(charting.overlapSplits) + " topology " +
                        number(charting.topologySplits) + ", refusals cone " +
                        number(charting.coneRefusals) + " taken " +
                        number(charting.takenRefusals) + ", non-manifold edges " +
@@ -1686,20 +2976,64 @@ bool validateAtlas(const AtlasLayout& layout, std::string* error)
                         " atlas or its " + std::to_string(gutter) + " texel gutter");
         }
     }
-    for (std::size_t a = 0; a < layout.charts.size(); ++a) {
-        for (std::size_t b = a + 1; b < layout.charts.size(); ++b) {
+    // Rectangle separation by an x-sweep instead of all pairs (quadratic in
+    // chart count): a pair can only fail -- overlap, or closer than the
+    // gutter -- when both axis gaps are below the gutter, so those pairs are
+    // enumerated by sweeping rect.x growth and then tested in (a, b) order
+    // with the original checks. The first failure reported is identical.
+    const auto rectGaps = [&layout](std::size_t a, std::size_t b) {
+        const AtlasChart& first = layout.charts[a];
+        const AtlasChart& second = layout.charts[b];
+        const std::int64_t gapX = std::max<std::int64_t>(
+            static_cast<std::int64_t>(first.rect[0]) -
+                (static_cast<std::int64_t>(second.rect[0]) + second.rect[2]),
+            static_cast<std::int64_t>(second.rect[0]) -
+                (static_cast<std::int64_t>(first.rect[0]) + first.rect[2]));
+        const std::int64_t gapY = std::max<std::int64_t>(
+            static_cast<std::int64_t>(first.rect[1]) -
+                (static_cast<std::int64_t>(second.rect[1]) + second.rect[3]),
+            static_cast<std::int64_t>(second.rect[1]) -
+                (static_cast<std::int64_t>(first.rect[1]) + first.rect[3]));
+        return std::pair<std::int64_t, std::int64_t>{gapX, gapY};
+    };
+    {
+        std::vector<std::uint32_t> byX(layout.charts.size());
+        for (std::size_t index = 0; index < byX.size(); ++index) {
+            byX[index] = static_cast<std::uint32_t>(index);
+        }
+        std::sort(byX.begin(), byX.end(), [&layout](std::uint32_t a, std::uint32_t b) {
+            if (layout.charts[a].rect[0] != layout.charts[b].rect[0]) {
+                return layout.charts[a].rect[0] < layout.charts[b].rect[0];
+            }
+            return a < b;
+        });
+        const std::int64_t gutter64 = static_cast<std::int64_t>(gutter);
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> candidates;
+        for (std::size_t ii = 0; ii < byX.size(); ++ii) {
+            const std::uint32_t a = byX[ii];
             const AtlasChart& first = layout.charts[a];
-            const AtlasChart& second = layout.charts[b];
-            const std::int64_t gapX = std::max<std::int64_t>(
-                static_cast<std::int64_t>(first.rect[0]) -
-                    (static_cast<std::int64_t>(second.rect[0]) + second.rect[2]),
-                static_cast<std::int64_t>(second.rect[0]) -
-                    (static_cast<std::int64_t>(first.rect[0]) + first.rect[2]));
-            const std::int64_t gapY = std::max<std::int64_t>(
-                static_cast<std::int64_t>(first.rect[1]) -
-                    (static_cast<std::int64_t>(second.rect[1]) + second.rect[3]),
-                static_cast<std::int64_t>(second.rect[1]) -
-                    (static_cast<std::int64_t>(first.rect[1]) + first.rect[3]));
+            const std::int64_t firstRight =
+                static_cast<std::int64_t>(first.rect[0]) + first.rect[2];
+            for (std::size_t jj = ii + 1; jj < byX.size(); ++jj) {
+                const std::uint32_t b = byX[jj];
+                const AtlasChart& second = layout.charts[b];
+                if (static_cast<std::int64_t>(second.rect[0]) - firstRight >= gutter64) {
+                    break; // rect.x only grows: no later pair can fail in x
+                }
+                const std::pair<std::int64_t, std::int64_t> gaps =
+                    rectGaps(std::min(a, b), std::max(a, b));
+                if (gaps.first < gutter64 && gaps.second < gutter64) {
+                    candidates.emplace_back(std::min(a, b), std::max(a, b));
+                }
+            }
+        }
+        std::sort(candidates.begin(), candidates.end());
+        for (const auto& candidate : candidates) {
+            const std::size_t a = candidate.first;
+            const std::size_t b = candidate.second;
+            const std::pair<std::int64_t, std::int64_t> gaps = rectGaps(a, b);
+            const std::int64_t gapX = gaps.first;
+            const std::int64_t gapY = gaps.second;
             if (gapX < 0 && gapY < 0) {
                 return fail("chart " + std::to_string(a) + " and chart " + std::to_string(b) +
                             " rectangles overlap");
@@ -1848,6 +3182,45 @@ bool validateAtlas(const AtlasLayout& layout, std::string* error)
         return fail("the charting report claims a mean of " +
                     std::to_string(layout.charting.meanChartTriangles) +
                     " triangles per chart, the layout has " + std::to_string(meanChartTriangles));
+    }
+    // within one chart, two emitted UV triangles must not
+    // intersect with positive area. Such an overlap means one texel centre
+    // can lie strictly inside two UV triangles of the same chart, so the
+    // bake (first covering slot) and the evaluator (best barycentric
+    // candidate) read different surface points there. Shared edges and
+    // vertex touches intersect in a segment or a point and pass. The test
+    // runs on the emitted float32 UVs widened to double (exact) in texel
+    // units, with exact orientation signs, so sub-texel overlaps count the
+    // same as large ones: a texel centre can fall inside an overlap smaller
+    // than one texel. Zero-area UV triangles cannot enclose area and are
+    // skipped by the detector itself.
+    for (std::size_t index = 0; index < layout.charts.size(); ++index) {
+        const AtlasChart& chart = layout.charts[index];
+        std::vector<Tri2> emitted;
+        emitted.reserve(chart.triangleCount);
+        for (std::uint32_t slot = chart.firstTriangle;
+             slot < chart.firstTriangle + chart.triangleCount; ++slot) {
+            const auto& corners = layout.triangles[slot];
+            double px[3];
+            double py[3];
+            for (int corner = 0; corner < 3; ++corner) {
+                const Uv uv = layout.vertices[corners[static_cast<std::size_t>(corner)]].uv;
+                px[corner] = static_cast<double>(uv.u) * static_cast<double>(layout.width);
+                py[corner] = static_cast<double>(uv.v) * static_cast<double>(layout.height);
+            }
+            emitted.push_back(makeTri2(px[0], py[0], px[1], py[1], px[2], py[2]));
+        }
+        const OverlapHit hit = findFirstOverlap(emitted);
+        if (hit.found) {
+            const std::uint32_t slotA = chart.firstTriangle + static_cast<std::uint32_t>(hit.first);
+            const std::uint32_t slotB =
+                chart.firstTriangle + static_cast<std::uint32_t>(hit.second);
+            return fail("chart " + std::to_string(index) + " slots " + std::to_string(slotA) +
+                        " and " + std::to_string(slotB) + " (source triangles " +
+                        std::to_string(layout.chartTriangles[slotA]) + " and " +
+                        std::to_string(layout.chartTriangles[slotB]) +
+                        ") overlap in UV with positive area");
+        }
     }
     return true;
 }
