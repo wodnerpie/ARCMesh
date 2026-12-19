@@ -20,7 +20,7 @@ Stay within the user's scope and permissions. Never weaken acceptance criteria o
 
 # End-to-end supervision
 
-- Act as project lead and supervisor. Delegate technical investigation, design, implementation and testing to subagents. Give each a demanding, substantial mission with measurable acceptance criteria.
+- Act as project lead and supervisor. Delegate technical investigation, design, implementation and testing to subagents. Give each a demanding, substantial mission with measurable acceptance criteria. One large end-to-end mission per subagent; terminal report only, no interim status messages.
 - Start with paid Muse Ember 1.1 Max (`opencode-go/muse-ember-1.1#max`). Use **at most 3 subagents running at the same time**; launch a replacement only after a running subagent has completed (count stop-requested sessions as active until they acknowledge). Use GPT-6.3 Astra Low only if Ember struggles, then Astra Medium only if Low falls short. Hand over prior successes, artifacts, tests, failed approaches and remaining work.
 - Coordinate parallel missions before dispatch: assign one writer per file, agree on shared interfaces and dependencies, isolate builds and evidence, and sequence conflicting work. Parallel delegation does not override the single A770 workload lease. Start fresh agents for different missions or stale context; reuse them for current follow-ups.
 - Trust the subagent to choose the approach and carry it through implementation and testing without routine approvals. Require working artifacts, test results, and concrete blockers.
