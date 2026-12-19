@@ -53,9 +53,12 @@ GLB for Blender. Qualified CPU defaults (`photos-v6`,
 4. **GPU optimisation frozen.** Dense-only upside capped ~1.15× e2e by the
    CPU align floor; paced-yield is responsiveness-gated. Reopen needs the
    bf5 verdict chain plus an envelope disposition with fresh lane evidence.
-5. **Segmented-resume credit pending execution.** S1+S2 design/product/
-   collector/comparator audited lease-ready; stage-B execution in flight.
-   No resume credit until executed, audited, and marker issued.
+5. **Segmented resume: infrastructure governing, credit not yet earned.**
+   S1+S2 executed (after a test-hang diagnosis/fix), audited, and the v12.6
+   governing marker is issued (`10f92af7…`): comparator v12.6 now governs
+   segmented-resume evidence (diagnostic `RESUME_COMPATIBLE` only, never
+   speedup credit). BF5 resume credit still requires its own executed lease
+   under the pilot consumption package (≤180 s per invocation governs).
 6. **Multi-core (cap-8) contingency unmeasured.** Zero-effect on the
    governed 4-core lease by construction; needs a ≥8-core verification
    window (memory gate first) before any integration.
@@ -73,7 +76,8 @@ GLB for Blender. Qualified CPU defaults (`photos-v6`,
 
 ### Active work at snapshot time
 
-- S1+S2 stage-B execution (segmented-resume evidence run).
+- Monitor live probe-tranche execution (passive instrumentation A/B on a
+  granted quiet window; all runs timeout-bounded).
 - Everything else accepted-and-waiting-on-quiet-window, or NO-GO above.
 
 ## Update discipline
