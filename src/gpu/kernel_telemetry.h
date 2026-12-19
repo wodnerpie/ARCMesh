@@ -84,6 +84,15 @@ struct KernelTimeStats {
     double deviceDownloadSeconds = 0.0;
     double hostWaitSeconds = 0.0;
     double pacedYieldSeconds = 0.0;
+    // Draft (instrumentation tranche, not built): decomposition counts for
+    // the yield total. yieldSleeps counts pacer sleeps (one per drained
+    // batch with a positive yield); mean sleep = pacedYieldSeconds /
+    // yieldSleeps when yieldSleeps > 0. batchWaits/batchWaitMaxSeconds are
+    // drain waits (whole-batch retirements in LaunchPacer::drain).
+    std::uint64_t yieldSleeps = 0;
+    double yieldSleepMaxSeconds = 0.0;
+    std::uint64_t batchWaits = 0;
+    double batchWaitMaxSeconds = 0.0;
     std::uint64_t computeEvents = 0;
     std::uint64_t computeMeasuredEvents = 0;
     std::uint64_t uploadEvents = 0;
@@ -152,6 +161,19 @@ struct KernelTelemetry {
     void addPacedYieldNs(std::uint64_t elapsedNs) noexcept
     {
         pacedYieldNs_ = addNanosecondsSaturating(pacedYieldNs_, elapsedNs);
+        // Draft: one call site per pacer sleep (LaunchPacer::drain), so the
+        // call count is the sleep count. Saturating-free plain increments:
+        // wrap needs 2^64 sleeps, unreachable in any run.
+        ++yieldSleeps_;
+        if (elapsedNs > yieldSleepMaxNs_) { yieldSleepMaxNs_ = elapsedNs; }
+    }
+
+    // Draft: one call per whole-batch drain wait (LaunchPacer::drain).
+    // Same noexcept/single-owner contract as the other add* methods.
+    void addBatchWaitNs(std::uint64_t elapsedNs) noexcept
+    {
+        ++batchWaits_;
+        if (elapsedNs > batchWaitMaxNs_) { batchWaitMaxNs_ = elapsedNs; }
     }
 
     [[nodiscard]] KernelTimeStats snapshot() const noexcept
@@ -163,6 +185,10 @@ struct KernelTelemetry {
         stats.deviceDownloadSeconds = static_cast<double>(downloadNs_) * kNsToSeconds;
         stats.hostWaitSeconds = static_cast<double>(hostWaitNs_) * kNsToSeconds;
         stats.pacedYieldSeconds = static_cast<double>(pacedYieldNs_) * kNsToSeconds;
+        stats.yieldSleeps = yieldSleeps_;
+        stats.yieldSleepMaxSeconds = static_cast<double>(yieldSleepMaxNs_) * kNsToSeconds;
+        stats.batchWaits = batchWaits_;
+        stats.batchWaitMaxSeconds = static_cast<double>(batchWaitMaxNs_) * kNsToSeconds;
         stats.computeEvents = computeEvents_;
         stats.computeMeasuredEvents = computeMeasuredEvents_;
         stats.uploadEvents = uploadEvents_;
@@ -178,6 +204,10 @@ private:
     std::uint64_t downloadNs_ = 0;
     std::uint64_t hostWaitNs_ = 0;
     std::uint64_t pacedYieldNs_ = 0;
+    std::uint64_t yieldSleeps_ = 0;
+    std::uint64_t yieldSleepMaxNs_ = 0;
+    std::uint64_t batchWaits_ = 0;
+    std::uint64_t batchWaitMaxNs_ = 0;
     std::uint64_t computeEvents_ = 0;
     std::uint64_t computeMeasuredEvents_ = 0;
     std::uint64_t uploadEvents_ = 0;

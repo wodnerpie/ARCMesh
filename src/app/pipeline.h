@@ -135,6 +135,16 @@ struct StageRecord {
     std::string parallelGroup;
     double groupWallSeconds = 0.0;
     std::size_t groupWorkers = 0;
+    // Draft (instrumentation tranche, not built): QueryPerformanceCounter
+    // bounds of the stage BODY execution in this process (same boot epoch
+    // and frequency as the desktop sampler's scheduled_qpc, so sampler
+    // spikes can be attributed to stage windows after the fact). 0/0 means
+    // unavailable: skipped, not-started, budget-refused, legacy manifest,
+    // or a non-Windows build. QPC counts are boot-relative: a skipped
+    // stage deliberately does NOT carry its previous run's values across
+    // invocations (a reboot would silently re-epoch them).
+    std::int64_t qpcBegin = 0;
+    std::int64_t qpcEnd = 0;
 };
 
 struct PipelineResult {

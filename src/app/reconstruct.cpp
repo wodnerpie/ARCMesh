@@ -258,6 +258,19 @@ void appendGpuTelemetry(std::ostringstream& detail, const arcmesh::KernelTimeSta
            << telemetry.deviceTransferSeconds() << " s, wait " << telemetry.hostWaitSeconds
            << " s, yield " << telemetry.pacedYieldSeconds << " s, complete "
            << (telemetry.complete() ? 1 : 0);
+    // Draft (instrumentation tranche, not built): decomposition counts
+    // appended AFTER the legacy substring above, which stays byte-identical
+    // (successor parsers anchor on it with an unanchored regex search).
+    // Mean pacer sleep for arms from this instrumented binary =
+    // pacedYieldSeconds / yieldSleeps (historical arms stay ambiguous).
+    // Counts accompany complete=0 too: they remain lower-bound counts of
+    // attempted work, exactly like the seconds beside them.
+    detail << ", counts compute " << telemetry.computeMeasuredEvents << "/"
+           << telemetry.computeEvents << " transfer " << telemetry.uploadMeasuredEvents << "/"
+           << telemetry.uploadEvents << "," << telemetry.downloadMeasuredEvents << "/"
+           << telemetry.downloadEvents << " sleeps " << telemetry.yieldSleeps << " sleepmax "
+           << telemetry.yieldSleepMaxSeconds << " batches " << telemetry.batchWaits
+           << " batchwaitmax " << telemetry.batchWaitMaxSeconds;
 }
 
 // Opt-in confidence-seeded extraction mask (--extract-seed-weight W). Seeds are the voxels whose

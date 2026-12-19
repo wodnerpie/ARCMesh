@@ -40,7 +40,39 @@
 #include <system_error>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace {
+
+// Draft (instrumentation tranche, not built): explicit QPC reads for the
+// align invocation span. 0 = unavailable on non-Windows builds.
+#if defined(_WIN32)
+[[nodiscard]] std::int64_t alignQpcNow() noexcept
+{
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return static_cast<std::int64_t>(value.QuadPart);
+}
+
+[[nodiscard]] std::int64_t alignQpcFrequency() noexcept
+{
+    static const std::int64_t frequency = [] {
+        LARGE_INTEGER value{};
+        return QueryPerformanceFrequency(&value)
+                   ? static_cast<std::int64_t>(value.QuadPart)
+                   : std::int64_t{0};
+    }();
+    return frequency;
+}
+#else
+[[nodiscard]] std::int64_t alignQpcNow() noexcept { return 0; }
+[[nodiscard]] std::int64_t alignQpcFrequency() noexcept { return 0; }
+#endif
 
 [[nodiscard]] std::string narrow(std::wstring_view value)
 {
@@ -1120,6 +1152,13 @@ void writeJson(const Options& options, const arcmesh::sfm::AlignReport& report,
               << ",\"driver\":" << report.driverSeconds
               << ",\"other\":" << report.otherSeconds
               << ",\"auto_policy_seconds\":" << report.autoPolicySeconds << '}';
+    // Draft: the span end is sampled here, at report emission, so every
+    // exit path (success/rejected/caught) carries the same definition:
+    // align invocation begin -> JSON report emission. printHuman paths
+    // never reach this writer and emit no qpc object (collector reads the
+    // JSON report only, which is the monitored shape).
+    std::cout << ",\"qpc\":{\"begin\":" << report.qpcBegin << ",\"end\":" << alignQpcNow()
+              << ",\"frequency_hz\":" << report.qpcFrequencyHz << '}';
     std::cout << ",\"focal_candidate_timings\":[";
     for (std::size_t index = 0; index < report.focalCandidateTimings.size(); ++index) {
         const auto& timing = report.focalCandidateTimings[index];
@@ -1310,6 +1349,8 @@ int runAlign(int count, wchar_t* const args[])
     Options options;
     std::string deviceName = "cpu";
     AlignReport report; // Carries diagnostics out of the catch block on early failures.
+    report.qpcBegin = alignQpcNow();
+    report.qpcFrequencyHz = alignQpcFrequency();
     try {
         options = parse(count, args);
         // Never overwrite or delete a caller path: refuse a pre-existing destination up front.

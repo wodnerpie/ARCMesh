@@ -53,6 +53,34 @@ using Clock = std::chrono::steady_clock;
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
+// Draft (instrumentation tranche, not built): explicit QPC reads for stage
+// windows. steady_clock ticks are deliberately NOT reinterpreted (their
+// epoch/scale are implementation-defined); QueryPerformanceCounter shares
+// the sampler's scheduled_qpc clock on this host. Non-Windows: 0 =
+// unavailable, serialized explicitly so absence is never silent.
+#if defined(_WIN32)
+[[nodiscard]] std::int64_t qpcNow() noexcept
+{
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return static_cast<std::int64_t>(value.QuadPart);
+}
+
+[[nodiscard]] std::int64_t qpcFrequency() noexcept
+{
+    static const std::int64_t frequency = [] {
+        LARGE_INTEGER value{};
+        return QueryPerformanceFrequency(&value)
+                   ? static_cast<std::int64_t>(value.QuadPart)
+                   : std::int64_t{0};
+    }();
+    return frequency;
+}
+#else
+[[nodiscard]] std::int64_t qpcNow() noexcept { return 0; }
+[[nodiscard]] std::int64_t qpcFrequency() noexcept { return 0; }
+#endif
+
 // Bounded worker count for parallel stage groups: affinity-aware where the
 // platform offers it, always capped by the caller (memory-bounded groups).
 [[nodiscard]] std::size_t parallelWorkerCount(std::size_t cap)
@@ -361,7 +389,7 @@ struct Prediction {
     writeJsonText(out, result.failureReason);
     out << ",\"next_step\":";
     writeJsonText(out, result.nextStep);
-    out << '}';
+    out << ",\"qpc_frequency_hz\":" << qpcFrequency() << '}';
 
     std::size_t succeeded = 0;
     std::size_t skipped = 0;
@@ -437,6 +465,7 @@ struct Prediction {
         writeJsonText(out, record.parallelGroup);
         out << ",\"group_wall_seconds\":" << record.groupWallSeconds
             << ",\"group_workers\":" << record.groupWorkers;
+        out << ",\"qpc_begin\":" << record.qpcBegin << ",\"qpc_end\":" << record.qpcEnd;
         out << "}";
     }
     out << "]}";
@@ -798,6 +827,10 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
             record.peakBytes = previous.peakBytes;
             record.artifactSha256 = std::move(verifiedHashes);
             record.artifactHashOrigin = std::move(verifiedOrigin);
+            // Draft: skipped stages carry no QPC window (previous values are
+            // boot-relative and must not survive into this run's record).
+            record.qpcBegin = 0;
+            record.qpcEnd = 0;
             record.manifestSchema = kManifestSchema;
             record.message = "skipped: recorded by an earlier run with matching inputs";
             record.detail = previous.detail;
@@ -916,6 +949,8 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
                     double seconds = 0.0;
                     Clock::time_point startedAt{};
                     Clock::time_point finishedAt{};
+                    std::int64_t qpcBegin = 0;
+                    std::int64_t qpcEnd = 0;
                 };
                 std::vector<Slot> slots(groupIndices.size());
                 for (std::size_t slotIndex = 0; slotIndex < groupIndices.size(); ++slotIndex) {
@@ -934,6 +969,7 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
                         const Stage& groupStage = stages[groupIndices[slotIndex]];
                         const Clock::time_point slotStart = Clock::now();
                         slot.startedAt = slotStart;
+                        slot.qpcBegin = qpcNow();
                         try {
                             if (!groupStage.body) {
                                 slot.outcome.ok = false;
@@ -957,6 +993,7 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
                                 "treat this as a defect: the stage escaped its outcome contract";
                         }
                         slot.seconds = secondsSince(slotStart);
+                        slot.qpcEnd = qpcNow();
                         slot.finishedAt = Clock::now();
                     }
                 };
@@ -990,6 +1027,8 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
                         continue;
                     }
                     groupRecord.seconds = slot.seconds;
+                    groupRecord.qpcBegin = slot.qpcBegin;
+                    groupRecord.qpcEnd = slot.qpcEnd;
                     groupRecord.peakBytes = slot.outcome.peakBytes;
                     groupRecord.detail = slot.context.detail;
                     groupRecord.groupWallSeconds = groupWallSeconds;
@@ -1054,6 +1093,7 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
         context.artifacts = stage.artifacts;
         StageOutcome outcome;
         const Clock::time_point stageStart = Clock::now();
+        record.qpcBegin = qpcNow();
         try {
             if (!stage.body) {
                 outcome.ok = false;
@@ -1073,6 +1113,7 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
             outcome.nextStep = "treat this as a defect: the stage escaped its outcome contract";
         }
         record.seconds = secondsSince(stageStart);
+        record.qpcEnd = qpcNow();
         record.peakBytes = outcome.peakBytes;
         record.detail = context.detail;
         if (!rerunReason.empty()) {
@@ -1237,6 +1278,13 @@ std::vector<StageRecord> readManifest(const std::filesystem::path& runDirectory)
             record.groupWorkers =
                 groupWorkers > 0.0 ? static_cast<std::size_t>(groupWorkers) : 0;
         }
+        // Draft: optional in legacy manifests (absent -> 0 = unavailable).
+        // QPC counts at 10 MHz stay below 2^53 for ~28 years of uptime, so
+        // the double round trip through jsonNumber is exact on this host.
+        record.qpcBegin =
+            static_cast<std::int64_t>(jsonNumber(entry.member("qpc_begin"), 0.0));
+        record.qpcEnd =
+            static_cast<std::int64_t>(jsonNumber(entry.member("qpc_end"), 0.0));
         if (manifestSchema >= kManifestSchema && record.artifactHashOrigin.empty()) {
             record.artifactHashOrigin = "unknown";
         }

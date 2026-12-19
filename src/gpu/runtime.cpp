@@ -545,7 +545,12 @@ void LaunchPacer::drain(const DeviceContext& context)
         telemetry_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     context.wait(pending_.back().event);
     if (telemetry_) {
-        telemetry_->addHostWaitNs(elapsedNanoseconds(waitStart));
+        // Draft: one elapsed reading feeds both the existing host-wait sum
+        // and the new batch-wait count/max. No extra clock read, no
+        // control-flow change; sink-null path unchanged.
+        const auto waitedNs = elapsedNanoseconds(waitStart);
+        telemetry_->addHostWaitNs(waitedNs);
+        telemetry_->addBatchWaitNs(waitedNs);
     }
     const auto floor = context.pacingStats().launchFloor;
     std::chrono::nanoseconds total{0};

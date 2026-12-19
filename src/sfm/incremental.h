@@ -464,6 +464,14 @@ struct AlignReport {
     std::vector<std::string> skippedImages; // "name: reason".
     std::vector<std::string> rejectedPairs;  // "a-b: reason".
     std::string failure;
+    // Draft (instrumentation tranche, not built): QueryPerformanceCounter
+    // span of the whole align invocation, set by the app layer. 0 =
+    // unavailable (non-Windows or legacy report). Same clock/epoch as the
+    // desktop sampler's scheduled_qpc, so load-phase spikes can be
+    // attributed to the align window vs the reconstruct window.
+    std::int64_t qpcBegin = 0;
+    std::int64_t qpcEnd = 0;
+    std::int64_t qpcFrequencyHz = 0;
 };
 
 struct AlignOutput {
