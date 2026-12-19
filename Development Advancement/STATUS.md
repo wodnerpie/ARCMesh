@@ -69,20 +69,21 @@ GLB for Blender. Qualified CPU defaults (`photos-v6`,
 - Group-wall comparator semantics (v12.4) + audited lineage pairs (v12.5).
 - Memory probe v2.1: compiles, overhead ~0% on baseline A/B; 48 B/pixel
   accounting corrections applied.
-- Responsiveness probe tranche: stage-1 debts discharged and live stage-B
-  executed + audited ACCEPT (passive telemetry counts, QPC markers, monitor
-  census proven live under per-build sampler self-pins; yield decomposition
-  closes — mean actual sleep 12.24 ms vs 1.5 ms nominal). Integration into
-  the shared tree is the next step; any pacer/yield change itself remains
-  NO-GO pending a funded K-pair protocol.
+- Responsiveness probe tranche: stage-1 debts discharged, live stage-B
+  executed + audited ACCEPT, and passive instrumentation integrated into
+  the shared tree (committed `aa71822`; successor binary identity, sampler
+  self-pin segregated; yield decomposition closes — mean actual sleep
+  12.24 ms vs 1.5 ms nominal). Any pacer/yield change itself remains
+  NO-GO pending a funded K-pair protocol and re-baseline controls.
 - Ext5 responsiveness envelope ratified and governing; historical G3
   verdicts segregated, never pooled.
 
 ### Active work at snapshot time
 
-- Passive-probe integration into the shared tree (isolated build proven;
-  integration + staging next). Everything else accepted-and-waiting, or
-  NO-GO above.
+- Nothing forced in flight at snapshot time. Next moves are parent-owned
+  decisions (probe re-baseline controls, K-pair yield funding, any future
+  T6 attempt protocol) or commissioning the leased align-attribution /
+  memory cells. Everything else accepted-and-waiting, or NO-GO above.
 - Everything else accepted-and-waiting-on-quiet-window, or NO-GO above.
 
 ## Update discipline
