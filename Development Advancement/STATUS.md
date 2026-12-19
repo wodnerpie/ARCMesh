@@ -80,10 +80,10 @@ GLB for Blender. Qualified CPU defaults (`photos-v6`,
 
 ### Active work at snapshot time
 
-- BF5 segmented-resume lease, leased align-attribution measurement, and
-  sampler re-baseline controls: all three missions cancelled before
-  terminal results; no partial outcomes claimed. Relaunch only on explicit
-  parent/user direction, max 3 concurrent, one large mission each.
+- BF5 segmented-resume lease under the governing v12.6 marker (pilot).
+- Leased align-attribution measurement cell (dev): candidate-retention and
+  committed-remainder proof at baseline + 64×228.
+- Sampler re-baseline controls under the integrated probe identity (monitor).
 - Parent-owned decisions still open: K-pair yield funding, any future T6
   attempt protocol. Everything else accepted-and-waiting, or NO-GO above.
 
