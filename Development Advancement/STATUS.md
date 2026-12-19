@@ -80,12 +80,16 @@ GLB for Blender. Qualified CPU defaults (`photos-v6`,
 
 ### Active work at snapshot time
 
-- Comparator v12.7 successor: segmented-resume lease stopped pre-launch at
-  the lineage gate (successor pair absent from audited pairs); successor
-  build + cross-pair resume lineage proof in progress (verifier).
-- Leased align-attribution measurement cell (dev): candidate-retention and
-  committed-remainder proof at baseline + 64×228.
-- Sampler re-baseline controls under the integrated probe identity (monitor).
+- Comparator v12.7 executed proofs (verifier): design audited ACCEPT;
+  successors-pair lineage execution on the clear window after the align
+  lease. Segmented-resume lease itself stopped pre-launch at the v12.6
+  lineage gate (no attempt consumed).
+- Terminal audit of the leased align-attribution cell (audit owner).
+- Sampler re-baseline completion queued for the next clear window (monitor;
+  witness met, CPU/GPU/photos minima deferred under contention HOLDs).
+- Align lease landed: candidate-retention hypothesis refuted (≤10 MB);
+  ≥115 MB committed remainder still unattributed (sampler never wired);
+  CandidateModel calibration gate not met (27.6% > 25%, refit owed).
 - Parent-owned decisions still open: K-pair yield funding, any future T6
   attempt protocol. Everything else accepted-and-waiting, or NO-GO above.
 
