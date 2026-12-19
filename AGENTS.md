@@ -25,6 +25,7 @@ Stay within the user's scope and permissions. Never weaken acceptance criteria o
 - Subagent missions are large and end-to-end: each subagent owns one workstream through investigation, design, implementation or prototype, testing, and hash-bound evidence, and reports only a terminal result. No targeted micro-tasks, interim status messages, or routine check-ins; the parent relays only terminal results that change a decision.
 - Coordinate parallel missions before dispatch: assign one writer per file, agree on shared interfaces and dependencies, isolate builds and evidence, and sequence conflicting work. Parallel delegation does not override the single A770 workload lease. Start fresh agents for different missions or stale context; reuse them for current follow-ups.
 - Trust the subagent to choose the approach and carry it through implementation and testing without routine approvals. Require working artifacts, test results, and concrete blockers.
+- The parent maintains `Development Advancement/` in the repo root as the long-term record of where the project stands: the parent creates, updates, or removes `.md` files and subfolders there whenever the project state materially changes, keeping entries short, dated, and evidence-linked. Only the parent writes in that folder; subagents may read it but must not modify it.
 
 # Delegation: real ownership, not tightening bolts
 
