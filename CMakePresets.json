@@ -31,8 +31,11 @@
       "name": "windows-relwithdebinfo",
       "inherits": "windows-base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
-      }
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/O2 /Ob1 /DNDEBUG",
+        "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "/Qoption,link,/debug /Qoption,link,/INCREMENTAL"
+      },
+      "binaryDir": "${sourceDir}/build/windows-relwithdebinfo-bf4"
     }
   ],
   "buildPresets": [

@@ -51,8 +51,8 @@ Read-only directory/version inspection of `C:\Program Files (x86)\Intel\oneAPI`;
 From the configured `cmd.exe` prompt, build the `windows-relwithdebinfo` preset and run:
 
 ```bat
-build\windows-relwithdebinfo\arcmesh.exe doctor
-build\windows-relwithdebinfo\arcmesh.exe doctor --json > build\windows-relwithdebinfo\doctor.json
+build\windows-relwithdebinfo-bf4\arcmesh.exe doctor
+build\windows-relwithdebinfo-bf4\arcmesh.exe doctor --json > build\windows-relwithdebinfo-bf4\doctor.json
 ctest --preset windows-relwithdebinfo -L gpu
 ```
 
@@ -62,7 +62,7 @@ A successful probe exits `0`, reads `12345` back from device USM, and reports th
 
 ## Canonical optimized build directory (bf4)
 
-The preset `binaryDir` `build\windows-relwithdebinfo` is **quarantined**: its cache carries present-but-empty `CMAKE_CXX_FLAGS_RELWITHDEBINFO` (blank-flags defect — unoptimized binaries), and the CMakeLists guard now fails closed on its reconfigure. Preserve it untouched for diagnosis; do not build or time from it. The canonical optimized directory is the fresh `build\windows-relwithdebinfo-bf4`, configured preset-equivalent with an explicit binary dir (never `--preset` into the quarantined path):
+The preset `binaryDir` `build\windows-relwithdebinfo` is **quarantined**: its cache carries present-but-empty `CMAKE_CXX_FLAGS_RELWITHDEBINFO` (blank-flags defect — unoptimized binaries), and the CMakeLists guard now fails closed on its reconfigure. Preserve it untouched for diagnosis; do not build or time from it. The `windows-relwithdebinfo` preset is repointed to the canonical optimized directory `build\windows-relwithdebinfo-bf4` (preset `binaryDir` override + pinned `/O2 /Ob1 /DNDEBUG` cache variables), so the default preset workflow lands on the verified directory; manual `-B` invocations must still name the bf4 dir explicitly (never the quarantined path):
 
 ```bat
 cmake -S . -B build\windows-relwithdebinfo-bf4 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=icx-cl -DARCMESH_OPENCV_ROOT=E:/AI/ARCMesh/.tools/opencv-4.10.0
