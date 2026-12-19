@@ -80,7 +80,9 @@ GLB for Blender. Qualified CPU defaults (`photos-v6`,
 
 ### Active work at snapshot time
 
-- BF5 segmented-resume lease under the governing v12.6 marker (pilot).
+- Comparator v12.7 successor: segmented-resume lease stopped pre-launch at
+  the lineage gate (successor pair absent from audited pairs); successor
+  build + cross-pair resume lineage proof in progress (verifier).
 - Leased align-attribution measurement cell (dev): candidate-retention and
   committed-remainder proof at baseline + 64×228.
 - Sampler re-baseline controls under the integrated probe identity (monitor).
