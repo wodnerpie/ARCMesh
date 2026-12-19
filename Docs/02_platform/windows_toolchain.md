@@ -60,6 +60,17 @@ ctest --preset windows-relwithdebinfo -L gpu
 
 A successful probe exits `0`, reads `12345` back from device USM, and reports the kernel's event duration. Any selection or probe failure exits `1` and reports a status and error. In JSON, `selected_device` is a zero-based index into `devices` or `null` when selection failed. CTest also checks that exposing only OpenCL does not allow a fallback. The scalar probe establishes basic execution only; specialized hardware and long-run stability have separate checks below.
 
+## Canonical optimized build directory (bf4)
+
+The preset `binaryDir` `build\windows-relwithdebinfo` is **quarantined**: its cache carries present-but-empty `CMAKE_CXX_FLAGS_RELWITHDEBINFO` (blank-flags defect — unoptimized binaries), and the CMakeLists guard now fails closed on its reconfigure. Preserve it untouched for diagnosis; do not build or time from it. The canonical optimized directory is the fresh `build\windows-relwithdebinfo-bf4`, configured preset-equivalent with an explicit binary dir (never `--preset` into the quarantined path):
+
+```bat
+cmake -S . -B build\windows-relwithdebinfo-bf4 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=icx-cl -DARCMESH_OPENCV_ROOT=E:/AI/ARCMesh/.tools/opencv-4.10.0
+cmake --build build\windows-relwithdebinfo-bf4 --parallel 4
+```
+
+Verify the built directory with the build-provenance checker v2 (expect `OPTIMIZED`, representative preferred, `/O2 /Ob1 /DNDEBUG`) before quoting any timing from it.
+
 ## Gate matrix (save logs and output checksums)
 
 1. Device enumerate, allocation, copy, scalar kernel, async exceptions, event timestamps; prove Level Zero backend and actual discrete GPU.

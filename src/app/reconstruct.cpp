@@ -2571,6 +2571,12 @@ void claimAdoptDestination(const Options& options)
             ";sources=" + joinIds(viewSources) + ";" + sweepConfig +
             dense_backend::sweepScorerFingerprintSuffix(options.device == "gpu",
                                                         kGpuSweepKernelPaired);
+        // CPU depth bodies are independent per view (own model copy, own
+        // source views, own artifact file): run them as a bounded parallel
+        // group. GPU dispatch stays serial (device work is not parallelized).
+        if (options.device != "gpu") {
+            stage.parallelGroup = "depth";
+        }
         const std::uint64_t viewId = view.id;
         const std::vector<std::uint64_t> stageSources = viewSources;
         stage.body = [&options, &facts, viewId, stageSources, gpu](StageContext& context) {
@@ -2759,6 +2765,12 @@ void claimAdoptDestination(const Options& options)
                                 ";trim_worst=" + (options.refineTrimWorst ? "1" : "0") +
                                 ";seed=9E3779B97F4A7C15;device=" + refineDevice + refineExtraTag +
                                 ";" + sweepConfig;
+            // CPU refine bodies are independent per view (own prior/depth
+            // artifact reads, counter-hash RNG, own output file): parallel
+            // group, CPU device only (GPU dispatch stays serial).
+            if (options.device != "gpu") {
+                stage.parallelGroup = "refine";
+            }
             const std::uint64_t viewId = view.id;
             const std::vector<std::uint64_t> stageSources = viewSources;
             stage.body = [&options, viewId, stageSources, gpu](StageContext& context) {
@@ -3011,6 +3023,9 @@ void claimAdoptDestination(const Options& options)
                                 ";refine_sources=" + std::to_string(refineSourceCount) +
                                 ";trim_worst=" + (options.refineTrimWorst ? "1" : "0") +
                                 ";seed=9E3779B97F4A7C15" + refine2Tag + ";" + sweepConfig;
+            // Round-2 refine is CPU-only and independent per view: same
+            // bounded parallel-group treatment as round 1.
+            stage.parallelGroup = "refine2";
             const std::uint64_t viewId = view.id;
             const std::vector<std::uint64_t> stageSources = viewSources;
             stage.body = [&options, viewId, stageSources](StageContext& context) {

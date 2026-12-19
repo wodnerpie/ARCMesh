@@ -71,6 +71,12 @@ struct Stage {
     // today's inputs. Empty means the caller describes nothing, and a resume then
     // trusts the artifacts alone.
     std::string fingerprint;
+    // Optional concurrency group: consecutive stages sharing a non-empty group
+    // name may execute concurrently (bounded by the runner) when their bodies
+    // are independent. Empty (the default) keeps strict serial execution.
+    // Group execution never reorders records: outcomes are processed in
+    // declaration order exactly as in the serial loop.
+    std::string parallelGroup;
     // Expected cost of one run of the stage, used by the budget before the stage has
     // ever run here. Zero means unknown. Unknown cannot be refused up front - there is
     // nothing to compare - so an unknown stage is only stopped once the budget is
@@ -115,6 +121,20 @@ struct StageRecord {
     // The fingerprint the stage was run or skipped with; a later resume compares it
     // against the declared one, so it has to survive the manifest round trip.
     std::string fingerprint;
+    // Parallel-group execution record (successor-comparator schema): the
+    // declared group (empty = none), identical on every member of an executed
+    // group. groupWallSeconds is the executed group's wall (earliest member
+    // body start to latest member body end) and is > 0 only on members that
+    // were processed in declaration order after a parallel execution;
+    // groupWorkers is the bounded worker pool size actually used (> 0 under
+    // the same condition). Serial, skipped, blocked, budget-refused, and
+    // post-failure notStarted records carry the declared group name with
+    // groupWallSeconds == groupWorkers == 0, so consumers can distinguish
+    // executed groups from declarations and reconstruct wall time as
+    // serial seconds + sum of distinct executed group walls.
+    std::string parallelGroup;
+    double groupWallSeconds = 0.0;
+    std::size_t groupWorkers = 0;
 };
 
 struct PipelineResult {

@@ -5,6 +5,7 @@
 #include "json_read.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -26,6 +27,13 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace arcmesh::app {
 
 namespace {
@@ -43,6 +51,32 @@ using Clock = std::chrono::steady_clock;
 [[nodiscard]] double secondsSince(Clock::time_point start)
 {
     return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+// Bounded worker count for parallel stage groups: affinity-aware where the
+// platform offers it, always capped by the caller (memory-bounded groups).
+[[nodiscard]] std::size_t parallelWorkerCount(std::size_t cap)
+{
+    std::size_t available = 1;
+#if defined(_WIN32)
+    DWORD_PTR processMask = 0;
+    DWORD_PTR systemMask = 0;
+    if (::GetProcessAffinityMask(::GetCurrentProcess(), &processMask, &systemMask) &&
+        processMask != 0) {
+        std::size_t bits = 0;
+        for (DWORD_PTR mask = processMask; mask != 0; mask &= (mask - 1)) {
+            ++bits;
+        }
+        available = bits;
+    } else {
+        const unsigned hardware = std::thread::hardware_concurrency();
+        available = hardware == 0 ? 1 : hardware;
+    }
+#else
+    const unsigned hardware = std::thread::hardware_concurrency();
+    available = hardware == 0 ? 1 : hardware;
+#endif
+    return std::max<std::size_t>(1, std::min(cap, available));
 }
 
 [[nodiscard]] StageStatus parseStatus(const std::string& text);
@@ -399,6 +433,10 @@ struct Prediction {
         writeJsonText(out, record.artifactHashOrigin.empty()
                                ? std::string("unknown")
                                : record.artifactHashOrigin);
+        out << ",\"parallel_group\":";
+        writeJsonText(out, record.parallelGroup);
+        out << ",\"group_wall_seconds\":" << record.groupWallSeconds
+            << ",\"group_workers\":" << record.groupWorkers;
         out << "}";
     }
     out << "]}";
@@ -630,6 +668,7 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
         record.status = StageStatus::pending;
         record.fingerprint = stages[index].fingerprint;
         record.artifacts = stages[index].artifacts;
+        record.parallelGroup = stages[index].parallelGroup;
     }
 
     std::error_code directoryError;
@@ -818,6 +857,197 @@ PipelineResult runPipeline(const std::vector<Stage>& stages, const PipelineOptio
             continue;
         }
 
+        // Parallel group: consecutive stages sharing a non-empty
+        // parallelGroup may run concurrently when they are independent, no
+        // budget ceilings are in force (budgets keep exact serial semantics),
+        // the leader would run serially anyway (not a resume re-run), and no
+        // member depends on a fellow member. Outcomes are still processed in
+        // declaration order below, with the serial record/failure semantics:
+        // the first failure in declaration order stops the run, and any later
+        // group member is recorded notStarted even though its body ran (its
+        // artifacts are unrecorded, so a resume re-runs it). Stage seconds
+        // remain per-body elapsed times (their sum is total work, not wall).
+        if (!stage.parallelGroup.empty() && rerunReason.empty() &&
+            !options.budgetSeconds.has_value() && options.budgetBytes == 0) {
+            const std::string groupName = stage.parallelGroup;
+            std::vector<std::size_t> groupIndices{index};
+            std::set<std::string> groupNames{stage.name};
+            for (std::size_t look = index + 1; look < stages.size(); ++look) {
+                const Stage& candidate = stages[look];
+                if (candidate.parallelGroup != groupName) {
+                    break;
+                }
+                bool eligible = true;
+                for (const std::string& dependency : candidate.dependsOn) {
+                    if (groupNames.count(dependency) != 0) {
+                        eligible = false;
+                        break;
+                    }
+                    bool dependencyFinished = false;
+                    for (std::size_t earlier = 0; earlier < look; ++earlier) {
+                        if (result.records[earlier].name == dependency &&
+                            isFinished(result.records[earlier].status)) {
+                            dependencyFinished = true;
+                            break;
+                        }
+                    }
+                    if (!dependencyFinished) {
+                        eligible = false;
+                        break;
+                    }
+                }
+                if (!eligible) {
+                    break;
+                }
+                if (options.resume) {
+                    const auto found = prior.find(candidate.name);
+                    if (found != prior.end() && isFinished(found->second.status)) {
+                        break;
+                    }
+                }
+                groupIndices.push_back(look);
+                groupNames.insert(candidate.name);
+            }
+            const std::size_t workers = parallelWorkerCount(4);
+            if (groupIndices.size() >= 2 && workers >= 2) {
+                struct Slot {
+                    StageContext context;
+                    StageOutcome outcome;
+                    double seconds = 0.0;
+                    Clock::time_point startedAt{};
+                    Clock::time_point finishedAt{};
+                };
+                std::vector<Slot> slots(groupIndices.size());
+                for (std::size_t slotIndex = 0; slotIndex < groupIndices.size(); ++slotIndex) {
+                    slots[slotIndex].context.runDirectory = options.runDirectory;
+                    slots[slotIndex].context.options = &options;
+                    slots[slotIndex].context.artifacts = stages[groupIndices[slotIndex]].artifacts;
+                }
+                std::atomic<std::size_t> nextSlot{0};
+                const auto runSlot = [&]() {
+                    for (;;) {
+                        const std::size_t slotIndex = nextSlot.fetch_add(1);
+                        if (slotIndex >= slots.size()) {
+                            return;
+                        }
+                        Slot& slot = slots[slotIndex];
+                        const Stage& groupStage = stages[groupIndices[slotIndex]];
+                        const Clock::time_point slotStart = Clock::now();
+                        slot.startedAt = slotStart;
+                        try {
+                            if (!groupStage.body) {
+                                slot.outcome.ok = false;
+                                slot.outcome.message = "the stage has no body";
+                                slot.outcome.nextStep =
+                                    "this is a declaration bug: register a body for the stage";
+                            } else {
+                                slot.outcome = groupStage.body(slot.context);
+                            }
+                        } catch (const std::exception& error) {
+                            slot.outcome.ok = false;
+                            slot.outcome.message = std::string("threw: ") + error.what();
+                            slot.outcome.nextStep =
+                                "the stage reports the failure through StageOutcome; an "
+                                "exception escaped it, so treat this as a defect";
+                        } catch (...) {
+                            slot.outcome.ok = false;
+                            slot.outcome.message =
+                                "threw an exception that is not a std::exception";
+                            slot.outcome.nextStep =
+                                "treat this as a defect: the stage escaped its outcome contract";
+                        }
+                        slot.seconds = secondsSince(slotStart);
+                        slot.finishedAt = Clock::now();
+                    }
+                };
+                std::vector<std::thread> pool;
+                for (std::size_t threadIndex = 1; threadIndex < workers; ++threadIndex) {
+                    pool.emplace_back(runSlot);
+                }
+                runSlot();
+                for (std::thread& thread : pool) {
+                    thread.join();
+                }
+                Clock::time_point groupEarliest = slots.front().startedAt;
+                Clock::time_point groupLatest = slots.front().finishedAt;
+                for (const Slot& slot : slots) {
+                    groupEarliest = std::min(groupEarliest, slot.startedAt);
+                    groupLatest = std::max(groupLatest, slot.finishedAt);
+                }
+                const double groupWallSeconds =
+                    std::chrono::duration<double>(groupLatest - groupEarliest).count();
+                bool groupFailed = false;
+                for (std::size_t slotIndex = 0; slotIndex < groupIndices.size(); ++slotIndex) {
+                    const Stage& groupStage = stages[groupIndices[slotIndex]];
+                    StageRecord& groupRecord = result.records[groupIndices[slotIndex]];
+                    Slot& slot = slots[slotIndex];
+                    if (groupFailed) {
+                        groupRecord.status = StageStatus::notStarted;
+                        groupRecord.message = "not started: " + stopReason;
+                        groupRecord.nextStep = stopNextStep.empty()
+                            ? "fix '" + result.failedStage + "' and run again with --resume"
+                            : stopNextStep;
+                        continue;
+                    }
+                    groupRecord.seconds = slot.seconds;
+                    groupRecord.peakBytes = slot.outcome.peakBytes;
+                    groupRecord.detail = slot.context.detail;
+                    groupRecord.groupWallSeconds = groupWallSeconds;
+                    groupRecord.groupWorkers = workers;
+                    groupRecord.artifacts = slot.context.artifacts;
+                    StageOutcome outcome = slot.outcome;
+                    if (outcome.ok) {
+                        std::string hashReason;
+                        if (!computeArtifactHashes(groupRecord.artifacts, options.runDirectory,
+                                                   groupRecord.artifactSha256, hashReason)) {
+                            outcome.ok = false;
+                            outcome.message = "the stage succeeded but its artifacts cannot be verified: " +
+                                              hashReason;
+                            outcome.nextStep =
+                                "the stage contract requires every declared artifact; fix the "
+                                "stage or the run directory and run again with --resume";
+                        }
+                    }
+                    if (outcome.ok) {
+                        groupRecord.status = StageStatus::succeeded;
+                        groupRecord.manifestSchema = kManifestSchema;
+                        groupRecord.artifactHashOrigin = "producer";
+                        groupRecord.message = outcome.message;
+                        fresh.insert(groupStage.name);
+                    } else {
+                        groupRecord.status = StageStatus::failed;
+                        groupRecord.message = outcome.message.empty()
+                            ? "the stage reported failure without a reason"
+                            : outcome.message;
+                        groupRecord.nextStep = outcome.nextStep.empty()
+                            ? "read the stage message, fix the input it names, then run "
+                              "again with --resume"
+                            : outcome.nextStep;
+                        result.budgetExhausted =
+                            result.budgetExhausted || outcome.budgetExhausted;
+                        failRun(groupStage.name, groupRecord.message, groupRecord.nextStep);
+                        stop = true;
+                        stopReason = "the run stopped at '" + groupStage.name +
+                                     "' because it failed";
+                        groupFailed = true;
+                    }
+                }
+                try {
+                    (void)writeManifest(result, options);
+                } catch (const std::exception& error) {
+                    const std::string& lastName = stages[groupIndices.back()].name;
+                    failRun(lastName, std::string("could not write the manifest: ") + error.what(),
+                            "check free space and permissions on the run directory, then run again "
+                            "with --resume");
+                    stop = true;
+                    stopReason = "the run stopped at '" + lastName +
+                                 "' because the manifest could not be written";
+                }
+                index = groupIndices.back();
+                continue;
+            }
+        }
+
         StageContext context;
         context.runDirectory = options.runDirectory;
         context.options = &options;
@@ -1000,6 +1230,13 @@ std::vector<StageRecord> readManifest(const std::filesystem::path& runDirectory)
         record.manifestSchema = manifestSchema;
         record.manifestRunDirectory = manifestRunDirectory;
         record.artifactHashOrigin = jsonText(entry.member("artifact_hash_origin"));
+        record.parallelGroup = jsonText(entry.member("parallel_group"));
+        record.groupWallSeconds = jsonNumber(entry.member("group_wall_seconds"), 0.0);
+        {
+            const double groupWorkers = jsonNumber(entry.member("group_workers"), 0.0);
+            record.groupWorkers =
+                groupWorkers > 0.0 ? static_cast<std::size_t>(groupWorkers) : 0;
+        }
         if (manifestSchema >= kManifestSchema && record.artifactHashOrigin.empty()) {
             record.artifactHashOrigin = "unknown";
         }

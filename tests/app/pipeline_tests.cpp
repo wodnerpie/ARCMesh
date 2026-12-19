@@ -15,6 +15,9 @@
 // artifacts::fileSha256, so a test can publish a pair whose sidecar hash really matches.
 #include "app/stage_artifacts.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -26,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -1605,6 +1609,188 @@ void testAttemptRecordIsAtomicAndSuccessPublishesPair()
             "a verified published pair is skipped on resume");
 }
 
+void testParallelGroupRunsConcurrentlyInOrder()
+{
+    Fixture fixture("parallel-group");
+    std::atomic<int> inFlight{0};
+    std::atomic<int> maxInFlight{0};
+    const auto groupStage = [&](const std::string& name, const std::string& artifact) {
+        Stage entry;
+        entry.name = name;
+        entry.dependsOn = {"load"};
+        entry.artifacts = {artifact};
+        entry.fingerprint = name + ":v1";
+        entry.parallelGroup = "views";
+        entry.body = [&, name, artifact](StageContext& context) {
+            const int now = ++inFlight;
+            int previous = maxInFlight.load();
+            while (now > previous &&
+                   !maxInFlight.compare_exchange_weak(previous, now)) {
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            writeFile(context.runDirectory / artifact, name);
+            --inFlight;
+            context.detail = "ran " + name;
+            StageOutcome outcome;
+            outcome.ok = true;
+            return outcome;
+        };
+        return entry;
+    };
+    std::vector<Stage> stages;
+    stages.push_back(fixture.stage("load", {}, {"load.json"}));
+    stages.push_back(groupStage("view-a", "a.bin"));
+    stages.push_back(groupStage("view-b", "b.bin"));
+    stages.push_back(groupStage("view-c", "c.bin"));
+    stages.push_back(groupStage("view-d", "d.bin"));
+    stages.push_back(fixture.stage("tail", {"view-d"}, {"tail.bin"}));
+
+    const PipelineResult result = arcmesh::app::runPipeline(stages, fixture.options);
+    require(result.ok, "a parallel group graph has to run");
+    require(maxInFlight.load() >= 2, "group bodies have to overlap in time");
+    require(result.records.size() == 6, "one record per stage");
+    const char* expected[] = {"load", "view-a", "view-b", "view-c", "view-d", "tail"};
+    for (std::size_t i = 0; i < 6; ++i) {
+        require(result.records[i].name == expected[i],
+                "records stay in declaration order under parallel execution");
+        require(result.records[i].status == StageStatus::succeeded,
+                "every stage has to report success");
+    }
+    require(readFile(fixture.run / "a.bin") == "view-a" &&
+                readFile(fixture.run / "d.bin") == "view-d",
+            "each group body writes its own artifact");
+}
+
+void testParallelGroupFailureKeepsDeclarationOrderSemantics()
+{
+    Fixture fixture("parallel-group-failure");
+    const auto groupStage = [&](const std::string& name, bool shouldFail) {
+        Stage entry;
+        entry.name = name;
+        entry.dependsOn = {"load"};
+        entry.artifacts = {name + ".bin"};
+        entry.fingerprint = name + ":v1";
+        entry.parallelGroup = "views";
+        const std::string artifact = name + ".bin";
+        entry.body = [&, name, artifact, shouldFail](StageContext& context) {
+            writeFile(context.runDirectory / artifact, name);
+            StageOutcome outcome;
+            outcome.ok = !shouldFail;
+            if (shouldFail) {
+                outcome.message = "boom";
+                outcome.nextStep = "fix it";
+            }
+            return outcome;
+        };
+        return entry;
+    };
+    std::vector<Stage> stages;
+    stages.push_back(fixture.stage("load", {}, {"load.json"}));
+    stages.push_back(groupStage("view-a", false));
+    stages.push_back(groupStage("view-b", true));
+    stages.push_back(groupStage("view-c", false));
+    stages.push_back(fixture.stage("tail", {"view-c"}, {"tail.bin"}));
+
+    const PipelineResult result = arcmesh::app::runPipeline(stages, fixture.options);
+    require(!result.ok, "a failing group member fails the run");
+    require(result.failedStage == "view-b",
+            "the first failure in declaration order is the failed stage");
+    require(requireRecord(result, "view-a").status == StageStatus::succeeded,
+            "stages before the failure keep their success");
+    require(requireRecord(result, "view-b").status == StageStatus::failed,
+            "the failing member is recorded failed");
+    require(requireRecord(result, "view-c").status == StageStatus::notStarted,
+            "members after the failure are recorded notStarted, as serially");
+    require(requireRecord(result, "tail").status == StageStatus::notStarted,
+            "downstream stages do not start after a group failure");
+}
+
+void testParallelGroupInstrumentation()
+{
+    const auto makeStages = [](Fixture& fixture) {
+        std::vector<Stage> stages;
+        stages.push_back(fixture.stage("load", {}, {"load.json"}));
+        for (const char* name : {"view-a", "view-b", "view-c", "view-d"}) {
+            Stage entry;
+            entry.name = name;
+            entry.dependsOn = {"load"};
+            entry.artifacts = {std::string(name) + ".bin"};
+            entry.fingerprint = std::string(name) + ":v1";
+            entry.parallelGroup = "views";
+            const std::string artifact = std::string(name) + ".bin";
+            entry.body = [artifact, name](StageContext& context) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                writeFile(context.runDirectory / artifact, name);
+                StageOutcome outcome;
+                outcome.ok = true;
+                return outcome;
+            };
+            stages.push_back(std::move(entry));
+        }
+        return stages;
+    };
+
+    // Executed group: identical wall/workers on every member, anti-gaming
+    // bounds max(member) <= group_wall <= sum(members), manifest round trip.
+    {
+        Fixture fixture("parallel-group-instrumentation");
+        const PipelineResult result =
+            arcmesh::app::runPipeline(makeStages(fixture), fixture.options);
+        require(result.ok, "the instrumented group run has to succeed");
+        double wall = -1.0;
+        double memberMax = 0.0;
+        double memberSum = 0.0;
+        for (const char* name : {"view-a", "view-b", "view-c", "view-d"}) {
+            const StageRecord& record = requireRecord(result, name);
+            require(record.parallelGroup == "views", "the member carries its group name");
+            require(record.groupWorkers >= 2 && record.groupWorkers <= 4,
+                    "the member records the bounded worker count actually used");
+            if (wall < 0.0) {
+                wall = record.groupWallSeconds;
+            }
+            require(record.groupWallSeconds == wall,
+                    "every executed member carries the identical group wall");
+            memberMax = std::max(memberMax, record.seconds);
+            memberSum += record.seconds;
+        }
+        require(wall > 0.0, "an executed group records a positive wall");
+        require(memberMax <= wall, "group wall covers the longest member");
+        require(wall <= memberSum, "group wall does not exceed summed member work");
+        const StageRecord& load = requireRecord(result, "load");
+        require(load.parallelGroup.empty() && load.groupWallSeconds == 0.0 &&
+                    load.groupWorkers == 0,
+                "non-group stages carry zero group instrumentation");
+        const std::vector<StageRecord> manifest =
+            arcmesh::app::readManifest(fixture.run);
+        bool roundTripped = false;
+        for (const StageRecord& record : manifest) {
+            if (record.name == "view-a") {
+                roundTripped = record.parallelGroup == "views" &&
+                               record.groupWallSeconds == wall &&
+                               record.groupWorkers >= 2;
+            }
+        }
+        require(roundTripped, "the manifest round trip preserves group instrumentation");
+    }
+
+    // Serial fallback (budget ceiling disables grouping): records keep the
+    // declared group name but zero wall/workers.
+    {
+        Fixture fixture("parallel-group-serial-fallback");
+        fixture.options.budgetSeconds = 1000.0;
+        const PipelineResult result =
+            arcmesh::app::runPipeline(makeStages(fixture), fixture.options);
+        require(result.ok, "the serial-fallback run has to succeed");
+        for (const char* name : {"view-a", "view-b", "view-c", "view-d"}) {
+            const StageRecord& record = requireRecord(result, name);
+            require(record.parallelGroup == "views",
+                    "the declared group is still recorded under serial fallback");
+            require(record.groupWallSeconds == 0.0 && record.groupWorkers == 0,
+                    "serial-fallback records carry zero group instrumentation");
+        }
+    }
+}
+
 int main()
 {
     try {
@@ -1640,6 +1826,11 @@ int main()
         run("consistency covisible", testConsistencyCovisible); // W33 denominator-aware candidate seam
         run("consistency geometric independence", testConsistencyGeometricIndependence); // W34 candidate seam
         run("extract min weight", testExtractMinWeight);
+        run("parallel group runs concurrently in order", testParallelGroupRunsConcurrentlyInOrder);
+        run("parallel group failure keeps declaration-order semantics",
+            testParallelGroupFailureKeepsDeclarationOrderSemantics);
+        run("parallel group instrumentation bounds and serial fallback",
+            testParallelGroupInstrumentation);
         std::cout << "All pipeline tests passed.\n";
         return 0;
     } catch (const std::exception& error) {
